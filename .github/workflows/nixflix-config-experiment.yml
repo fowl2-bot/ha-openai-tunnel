@@ -1,0 +1,63 @@
+name: Nixflix standalone configuration experiment
+
+on:
+  pull_request:
+    paths:
+      - "experiments/nixflix-config/**"
+      - ".github/workflows/nixflix-config-experiment.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Evaluate and export Nixflix configuration scripts
+        working-directory: experiments/nixflix-config
+        run: |
+          # Fail if the pinned upstream/transitive sources drift.
+          nix flake lock
+          git diff --exit-code -- flake.lock
+          nix build -L --show-trace .#scripts --out-link result
+          find -L result/bin -maxdepth 1 -type f -printf '%f\n' | sort
+          for name in sonarr-config radarr-config prowlarr-config prowlarr-applications; do
+            test -s "result/bin/$name"
+            head -n 2 "result/bin/$name"
+          done
+      - name: Confirm independent script is standalone
+        working-directory: experiments/nixflix-config
+        run: |
+          grep -q 'Fetching existing applications' result/bin/prowlarr-applications
+          grep -q 'curl' result/bin/prowlarr-applications
+          if grep -q 'systemctl' result/bin/prowlarr-applications; then
+            echo "Prowlarr applications generator unexpectedly needs systemctl" >&2
+            exit 1
+          fi
+          if ! grep -q 'systemctl restart prowlarr' result/bin/prowlarr-config; then
+            echo "Upstream no longer restarts prowlarr; reconsider extraction" >&2
+            exit 1
+          fi
+          # Safety check: verify destructive operations are present upstream,
+          # to ensure nobody mistakes generated scripts for safe live PoC.
+          grep -q 'DELETE' result/bin/prowlarr-applications
+      - name: Test against a local fake Prowlarr API only
+        working-directory: experiments/nixflix-config
+        run: |
+          python3 mock_api.py &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            curl -sf http://127.0.0.1:19696/ready >/dev/null && break
+            sleep .25
+          done
+          printf 'test-prowlarr-key\n' > /tmp/nixflix-poc-prowlarr-key
+          printf 'test-sonarr-key\n' > /tmp/nixflix-poc-sonarr-key
+          # Only the mock API is addressed; never run this script against HAOS.
+          result/bin/prowlarr-applications
+          curl -sf http://127.0.0.1:19696/assert | python3 -m json.tool
+          rm -f /tmp/nixflix-poc-prowlarr-key /tmp/nixflix-poc-sonarr-key
