@@ -2,6 +2,12 @@
 
 Independent of the working no-auth Home Assistant app. A **different OpenAI tunnel ID** is required.
 
+## Upstream tunnel-client v0.0.21
+
+This variant now uses OpenAI's unmodified **v0.0.21** binary. It explicitly keeps `MCP_OAUTH_DISCOVERY=auto` because the experiment needs OAuth metadata and forwarded authorization flows. **Do not copy the standard app's `disabled` setting here**: it suppresses OAuth discovery and makes this experiment unusable.
+
+The upstream release improves discovery diagnostics, separates process startup from readiness, and adds native reverse-proxy admin UI path support. It does **not** by itself validate the experimental browser authorization/token flows documented below. No new regional control-plane selection is enabled. See the [upstream release notes](https://github.com/openai/tunnel-client/releases/tag/v0.0.21).
+
 ## Configuring the OAuth origin (version 0.1.13+)
 
 Set `HA_OAUTH_ORIGIN` in the add-on configuration to the URL used by your browser for Home Assistant:

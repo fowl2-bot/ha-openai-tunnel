@@ -38,7 +38,7 @@ OpenAI's [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides
 
 This repository also provides a **second, independent HAOS app**, **OpenAI Secure MCP Tunnel (OAuth Test)**, from `openai_tunnel_oauth/`. It does not replace the working no-auth app. To try it, install that app separately and configure a **new OpenAI tunnel ID**, using the same restricted runtime API key if permitted. The test variant talks to HA Core directly and forwards each caller's OAuth bearer token rather than using Supervisor admin access.
 
-The variant proxies OAuth metadata using the verified local `dawnha.local` hostname, and checks connectivity in its own logs (`oauth_probe`). The local **HTTP** authorization URL is experimental: ChatGPT OAuth compatibility, token exchange, refresh, and per-user attribution remain untested. The original app continues to work independently.
+The variant uses **upstream v0.0.21 with OAuth discovery enabled**. It proxies OAuth metadata using the configured Home Assistant origin and checks connectivity in its own logs (`oauth_probe`). The local **HTTP** authorization URL is experimental: ChatGPT OAuth compatibility, token exchange, refresh, and per-user attribution remain untested. The original app continues to work independently.
 
 ## Installation
 
@@ -55,7 +55,7 @@ The variant proxies OAuth metadata using the verified local `dawnha.local` hostn
    | `MCP_EXTRA_HEADERS` | `X-Ha-Access: env:SUPERVISOR_TOKEN` |
    | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `struct-text` |
 
-4. **Save and start** the app. In the **Logs** tab, look for `starting control-plane poller` and a successful MCP session initialization. Make sure there is no `control-plane polling disabled` error.
+4. **Save and start** the app. In the **Logs** tab, look for `OAuth discovery disabled by configuration`, `starting control-plane poller`, and a successful MCP session initialization. Make sure there is no `control-plane polling disabled` error. `/readyz` reports readiness and `/health/control-plane` reports actual polling independently.
 5. In [ChatGPT Plugins](https://chatgpt.com/plugins), choose **Add custom MCP server → Tunnel**, select the same tunnel, and choose **No auth**. Review the permission warning and create the private app.
 6. Test with a **read-only** request, such as asking ChatGPT to find an entity in Home Assistant. Successful calls produce Nginx log entries resembling `mcp_proxy "POST /mcp" status=200 upstream=200`.
 
@@ -76,10 +76,10 @@ HAOS app: official tunnel-client
 
 Nginx serves two separate purposes:
 
-- **MCP proxy:** Listens only on `127.0.0.1:8098`. Forwards `/mcp` to `http://supervisor/core/api/mcp`, passing an `X-Ha-Access` header populated by `SUPERVISOR_TOKEN`. It returns an empty-body HTTP 404 on local OAuth metadata discovery paths.
-- **Optional Ingress UI:** Port `8099` proxies the upstream client's local admin interface through authenticated Home Assistant Ingress. It rewrites root-relative URLs and JavaScript references, which is **fragile, experimental, and not verified end to end**. A broken UI does not mean the MCP tunnel is broken.
+- **MCP proxy:** Listens only on `127.0.0.1:8098`. Forwards `/mcp` to `http://supervisor/core/api/mcp`, passing an `X-Ha-Access` header populated by `SUPERVISOR_TOKEN`. It rejects unrelated paths; OAuth discovery is disabled in the client.
+- **Optional Ingress UI:** Port `8099` proxies the upstream client's local admin interface through authenticated Home Assistant Ingress. It still rewrites URLs and JavaScript references, which is **fragile, experimental, and not verified end to end**. Upstream v0.0.21 adds native base-path support, but HAOS uses a session-dependent Ingress prefix, so we have not replaced the existing proxy layout without testing. A broken UI does not mean the MCP tunnel is broken.
 
-The empty-body 404 is the configuration that worked in our deployment. **We have not established that an empty body is necessary**: upstream code intends to treat any all-404 metadata discovery as optional, and non-empty 404 variants also started the poller in our logs. See [upstream issue #109](https://github.com/openai/tunnel-client/issues/109) for the misleading discovery/readiness diagnostics.
+**Upstream v0.0.21 replaces our earlier OAuth-discovery workaround.** The standard app sets `MCP_OAUTH_DISCOVERY=disabled` because it authenticates to Home Assistant using a static Supervisor credential, not OAuth. It no longer probes well-known OAuth endpoints at startup or needs Nginx to return a specially crafted 404. Home Assistant MCP initialization and authenticated forwarding remain enabled. If you need OAuth and per-user identity, use the **separate experimental OAuth test app**, which keeps discovery enabled. See [upstream issue #109](https://github.com/openai/tunnel-client/issues/109) and the [v0.0.21 release notes](https://github.com/openai/tunnel-client/releases/tag/v0.0.21).
 
 ## Security and limitations
 
@@ -89,7 +89,7 @@ The empty-body 404 is the configuration that worked in our deployment. **We have
 - **Administrator access.** The Supervisor Core API proxy executes requests with **Home Assistant administrator privileges**. This app does **not** use a least-privileged HA user. It also cannot attribute actions to individual ChatGPT users using Home Assistant user identities. Avoid shared/untrusted workspaces.
 - **Limit exposed MCP tools.** Home Assistant's main MCP endpoint can offer broad reading and action capabilities. Review its tool selection and, where available in your HA version, configure read-only operation. This app currently hardwires the main endpoint, not individual API paths such as `/api/mcp/assist`.
 - **Protect secrets.** The runtime API key lives in HAOS app settings and the Supervisor token is available to the container. Protect backups and diagnostic exports. Don't paste credentials into issues, logs, or screenshots.
-- **Updates aren't automatic for the upstream client.** The [Dockerfile](openai_tunnel/Dockerfile) currently copies official `tunnel-client v0.0.20`. The app's own version is separate. Upstream images are tag-pinned, not digest-pinned.
+- **Updates aren't automatic for the upstream client.** The [Dockerfile](openai_tunnel/Dockerfile) now copies official `tunnel-client v0.0.21`. The app's own version is separate. Upstream images are tag-pinned, not digest-pinned.
 - **Only Home Assistant MCP tools are available.** The tunnel does not automatically provide HAOS disk administration, app installation, or other Supervisor-management operations.
 - **This is for private use.** OpenAI Secure MCP Tunnel does not provide a public plugin-submission mechanism.
 
@@ -98,7 +98,7 @@ The empty-body 404 is the configuration that worked in our deployment. **We have
 | Symptom | What it means / what to check |
 | --- | --- |
 | `🟢 tunnel-client started`, but ChatGPT fails | The process started; that line **does not prove polling is working**. Check for `control-plane polling disabled` and attempt a read-only tool call. |
-| `WARN OAuth discovery failed ... 404` | May be **normal** when a no-OAuth MCP server has no metadata. Look for subsequent polling and successful requests, not this warning alone. |
+| `OAuth discovery disabled by configuration` | Expected for the standard static-credential app on v0.0.21. OAuth discovery is still enabled in the separate OAuth test app. |
 | `POST /mcp` returns `401` | Verify the loopback URL and `X-Ha-Access: env:SUPERVISOR_TOKEN`. Don't print the actual token. |
 | An initial `POST /mcp` returns `400`, or `GET /mcp` returns `405` | Can be part of the client's startup probes, not a failed user tool call. |
 | ChatGPT says `App setup was rate limited` | The wording doesn't establish the actual cause. Check polling, workspace association, and local requests. If it persists, contact [OpenAI Support](https://help.openai.com/) with a time and timezone, not your credentials. |

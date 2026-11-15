@@ -1,5 +1,5 @@
 # OAuth experiment: OpenAI's pinned binary plus a user-authenticated Nginx proxy.
-FROM ghcr.io/openai/tunnel-client:v0.0.20 AS tunnel
+FROM ghcr.io/openai/tunnel-client:v0.0.21 AS tunnel
 
 FROM ghcr.io/home-assistant/base:3.22
 
@@ -17,6 +17,9 @@ RUN rm -f /etc/nginx/http.d/default.conf
 COPY ingress.conf /etc/nginx/http.d/default.conf.template
 COPY oauth-setup.sh /usr/local/bin/oauth-setup.sh
 COPY oauth-diagnostic.sh /usr/local/share/oauth-diagnostic.sh
+
+# Unlike the static-credential app, this variant requires OAuth discovery.
+ENV MCP_OAUTH_DISCOVERY=auto
 
 # Render a validated local proxy configuration at container startup.
 # Do not inject Supervisor credentials into the OAuth variant.
