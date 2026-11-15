@@ -102,7 +102,9 @@
         };
       };
     in {
-      packages.${system}.default = image;
-      packages.${system}.arrImage = image;
+      packages.${system} = {
+        default = image;
+        arrImage = image;
+      };
     };
 }
