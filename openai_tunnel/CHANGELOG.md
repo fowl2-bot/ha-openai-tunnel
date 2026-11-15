@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.15 - 2026-11-15
+
+- test: fix ingress entry smoke test syntax
+- fix(ingress): use relative entry path to avoid doubled session URL slashes
+
 ## 0.1.14 - 2026-11-15
 
 - test: check ingress log variable names without shell expansion
