@@ -8,6 +8,10 @@ You don't need router port forwarding, a public Home Assistant URL, or a manuall
 
 > **Status: experimental, with working read-only access.** On **9 November 2026**, ChatGPT successfully queried a Home Assistant OS 18.4 / Core 2026.11.0 installation (amd64) through this app: system information, integration status, and entity searches. Device control, configuration writes, extended uptime, and the Ingress web UI have **not** been verified end to end. This is neither an official OpenAI nor an official Home Assistant product.
 
+## Other experiments and design discussions
+
+This repository also hosts a disposable systemd/cgroup feasibility probe and a proposed Nix-based Jellyfin/*arr stack on HAOS. For Codex continuation, start with the [media-stack design handoff](docs/media-stack/README.md), including [open questions](docs/media-stack/open-questions.md). A broader repository name (e.g. `haos-apps`) has been proposed; no rename is assumed by these docs.
+
 ## Is this the right option?
 
 This is deliberately simple: **one tunnel, one MCP endpoint, one separate HAOS app**. It packages OpenAI's unmodified Go tunnel-client binary and an Nginx proxy; it installs nothing into Home Assistant Core.
