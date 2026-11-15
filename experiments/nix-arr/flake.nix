@@ -10,7 +10,7 @@
       inherit (pkgs) lib;
 
       # A small service supervisor, not full NixOS activation/systemd.
-      service = name: exe: pkgs.writeShellScript "haos-run-${name}" ''
+      service = name: exe: pkgs.writeShellScriptBin "haos-run-${name}" ''
         set -eu
         export HOME=/data/${name}
         export XDG_CONFIG_HOME=/data/${name}
@@ -23,7 +23,7 @@
       radarrRun = service "radarr" "${pkgs.radarr}/bin/Radarr";
       prowlarrRun = service "prowlarr" (lib.getExe pkgs.prowlarr);
 
-      launcher = pkgs.writeShellScript "haos-nix-arr-start" ''
+      launcher = pkgs.writeShellScriptBin "haos-nix-arr-start" ''
         set -eu
         umask 0002
 
@@ -65,9 +65,9 @@
           mkdir -p etc/service/sonarr etc/service/radarr etc/service/prowlarr
           mkdir -p data tmp run media var/empty
           chmod 1777 tmp
-          ln -s ${sonarrRun} etc/service/sonarr/run
-          ln -s ${radarrRun} etc/service/radarr/run
-          ln -s ${prowlarrRun} etc/service/prowlarr/run
+          ln -s ${sonarrRun}/bin/haos-run-sonarr etc/service/sonarr/run
+          ln -s ${radarrRun}/bin/haos-run-radarr etc/service/radarr/run
+          ln -s ${prowlarrRun}/bin/haos-run-prowlarr etc/service/prowlarr/run
 
           cat > etc/passwd <<'EOF'
           root:x:0:0:root:/root:/bin/sh
@@ -82,7 +82,7 @@
         '';
 
         config = {
-          Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "${launcher}" ];
+          Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "${launcher}/bin/haos-nix-arr-start" ];
           Env = [
             "TZ=UTC"
             "TZDIR=${pkgs.tzdata}/share/zoneinfo"
