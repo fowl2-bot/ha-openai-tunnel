@@ -9,6 +9,7 @@ Read:
 - [Systemd feasibility and test plan](systemd-feasibility.md)
 - [Prior art and reuse opportunities](prior-art.md)
 - [Open questions and next work](open-questions.md)
+- [API key provisioning and HAOS integration security](provisioning.md) — verified env-based bootstrapping, remaining secure-enrollment gap
 
 ## Working design
 
