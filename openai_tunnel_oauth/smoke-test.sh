@@ -13,5 +13,5 @@ docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
 # Guard against corrupting the v0.0.21 UI's JS route strings. A previous
 # Nginx sub_filter changed "/api/status" into "api/status" and broke adminURL().
 docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
-  'test "$(grep -c "sub_filter" /etc/nginx/http.d/default.conf || true)" = 0; \
-   grep -q "access_log /dev/stdout tunnel_ingress_safe" /etc/nginx/http.d/default.conf'
+  'test "$(grep -c "sub_filter" /etc/nginx/http.d/default.conf.template || true)" = 0; \
+   grep -q "access_log /dev/stdout tunnel_ingress_safe" /etc/nginx/http.d/default.conf.template'
