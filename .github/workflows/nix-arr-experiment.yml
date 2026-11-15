@@ -58,7 +58,7 @@ jobs:
             local service port api key status unauthorized
             for spec in "SONARR:8989:v3" "RADARR:7878:v3" "PROWLARR:9696:v1"; do
               IFS=: read -r service port api <<< "$spec"
-              key="$(sed -n "s/^\${service}__AUTH__APIKEY=//p" "$credential_file")"
+              key="$(sed -n "s/^${service}__AUTH__APIKEY=//p" "$credential_file")"
               test -n "$key"
               status="$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' \
                 -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/$api/system/status")"
