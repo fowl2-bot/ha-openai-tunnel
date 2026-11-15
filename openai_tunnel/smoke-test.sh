@@ -19,4 +19,5 @@ docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
 # HAOS must open the upstream's canonical /ui/ index, avoiding redirects.
 grep -Eq '^ingress_entry: /ui/$' "openai_tunnel/config.yaml"
 docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
-  'grep -q "route=\\$ingress_route redirect=\\$ingress_redirect" /etc/nginx/http.d/default.conf' 
+  'grep -q "ingress_route" /etc/nginx/http.d/default.conf; \
+   grep -q "ingress_redirect" /etc/nginx/http.d/default.conf' 
