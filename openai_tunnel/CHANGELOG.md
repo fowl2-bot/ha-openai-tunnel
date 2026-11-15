@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.14 - 2026-11-15
+
+- test: check ingress log variable names without shell expansion
+- fix(ingress): open canonical UI route and classify redirects safely
+
 ## 0.1.13 - 2026-11-15
 
 - fix(ingress): stop rewriting upstream v0.0.21 admin UI routes
