@@ -44,4 +44,14 @@ if [ "${HA_OAUTH_SCHEME:-http}" = "https" ]; then
     fi
 fi
 
+# Check external HTTPS reachability with normal certificate validation.
+# This sends no credentials; failures may be routing, TLS, or HTTP problems.
+if [ "${HA_OAUTH_SCHEME:-http}" = "https" ]; then
+    if wget -q -T 5 -O /dev/null "$HA_OAUTH_ORIGIN/.well-known/oauth-authorization-server" 2>/dev/null; then
+        printf 'oauth_https auth_server_reachable=ok host=%s\n' "${HA_OAUTH_ORIGIN#https://}"
+    else
+        printf 'oauth_https auth_server_reachable=failed host=%s\n' "${HA_OAUTH_ORIGIN#https://}"
+    fi
+fi
+
 exit 0
