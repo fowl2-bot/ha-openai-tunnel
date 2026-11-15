@@ -72,6 +72,9 @@ jobs:
           docker run --rm --entrypoint sh \
             ha-openai-tunnel-oauth:ci -n /usr/local/share/oauth-diagnostic.sh
           docker run --rm --entrypoint sh \
+            ha-openai-tunnel-oauth:ci -ec \
+            'command -v nslookup; command -v timeout; grep -q "oauth_dns magicdns_resolver" /usr/local/share/oauth-diagnostic.sh'
+          docker run --rm --entrypoint sh \
             ha-openai-tunnel-oauth:ci -n /usr/local/bin/oauth-setup.sh
           docker run --rm --entrypoint /usr/local/bin/tunnel-client \
             ha-openai-tunnel-oauth:ci --version

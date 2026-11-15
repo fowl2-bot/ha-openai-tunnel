@@ -23,3 +23,9 @@ The `MCP_SERVER_URL` is derived automatically. Existing saved `MCP_SERVER_URL` v
 2. Enter a separate OpenAI tunnel ID and restricted runtime API key.
 3. For an external URL, set `HA_OAUTH_ORIGIN` before starting. Leave the default to retain local-HTTP behavior.
 4. Start the app and inspect `oauth_setup` / `oauth_probe` logs, then try ChatGPT OAuth discovery.
+
+## Diagnostic: private Tailscale DNS
+
+For HTTPS origins the startup diagnostic performs **read-only** DNS lookups of the configured hostname through (a) the container default resolver and (b) Tailscale MagicDNS at `100.100.100.100`, each with a five-second timeout. It logs `oauth_dns default_resolver=ok|failed` and `oauth_dns magicdns_resolver=ok|failed`.
+
+This does **not** change DNS routing, configure or install Tailscale, or expose tokens. If both fail, the HAOS container likely cannot access the tailnet DNS service; if only default resolution fails, a narrowly scoped DNS override may be possible. Even successful DNS resolution does not establish HTTPS reachability.
