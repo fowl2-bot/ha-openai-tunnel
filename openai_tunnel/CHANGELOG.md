@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12 - 2026-11-15
+
+- build: upgrade both tunnel apps to upstream v0.0.21
+- ci: discover and release any number of HAOS apps (#5)
+
 ## 0.1.11 - 2026-11-10
 
 - Feat: add isolated OAuth test tunnel add-on (#3)

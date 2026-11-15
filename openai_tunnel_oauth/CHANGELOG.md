@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17 - 2026-11-15
+
+- build: upgrade both tunnel apps to upstream v0.0.21
+
 ## 0.1.16 - 2026-11-15
 
 - test(oauth): probe Docker DNS and Tailscale MagicDNS at startup (#12)
