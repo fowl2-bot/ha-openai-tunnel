@@ -23,4 +23,25 @@ for name in oauth-authorization-server oauth-protected-resource; do
         printf 'oauth_probe %s failed for configured origin %s\n' "$name" "$HA_OAUTH_ORIGIN"
     fi
 done
+# DNS diagnostic only: test Docker's configured resolver and Tailscale MagicDNS
+# independently. Do not change /etc/resolv.conf, routing, or app credentials.
+if [ "${HA_OAUTH_SCHEME:-http}" = "https" ]; then
+    dns_host="${HA_OAUTH_ORIGIN#https://}"
+    dns_host="${dns_host%%:*}"
+    if ! command -v nslookup >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+        printf 'oauth_dns diagnostic_unavailable (nslookup or timeout missing)\n'
+    else
+        if timeout 5 nslookup "$dns_host" >/dev/null 2>&1; then
+            printf 'oauth_dns default_resolver=ok host=%s\n' "$dns_host"
+        else
+            printf 'oauth_dns default_resolver=failed host=%s\n' "$dns_host"
+        fi
+        if timeout 5 nslookup "$dns_host" 100.100.100.100 >/dev/null 2>&1; then
+            printf 'oauth_dns magicdns_resolver=ok host=%s dns=100.100.100.100\n' "$dns_host"
+        else
+            printf 'oauth_dns magicdns_resolver=failed host=%s dns=100.100.100.100\n' "$dns_host"
+        fi
+    fi
+fi
+
 exit 0
