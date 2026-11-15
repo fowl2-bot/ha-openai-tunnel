@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22 - 2026-11-15
+
+- fix(oauth): resolve configured Tailscale issuer via MagicDNS (#14)
+
 ## 0.1.21 - 2026-11-15
 
 - docs: confirm Ingress Web UI works for both tunnel apps on HAOS
