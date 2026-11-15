@@ -18,11 +18,6 @@ docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
 
 # Supervisor builds ingress_url as "/api/hassio_ingress/TOKEN/" + ingress_entry.
 # A leading slash produces //ui/ and breaks browser URL routing.
-grep -Eq '^ingress_entry: ui/ "openai_tunnel/config.yaml"
+grep -Fxq 'ingress_entry: ui/' "openai_tunnel/config.yaml"
 docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
-  'grep -q "ingress_route" /etc/nginx/http.d/default.conf; \
-   grep -q "ingress_redirect" /etc/nginx/http.d/default.conf' 
- "openai_tunnel/config.yaml"
-docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
-  'grep -q "ingress_route" /etc/nginx/http.d/default.conf; \
-   grep -q "ingress_redirect" /etc/nginx/http.d/default.conf' 
+  'grep -q "ingress_route" /etc/nginx/http.d/default.conf; grep -q "ingress_redirect" /etc/nginx/http.d/default.conf'
