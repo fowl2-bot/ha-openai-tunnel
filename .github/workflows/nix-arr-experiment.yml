@@ -1,0 +1,119 @@
+name: Nix arr image experiment
+
+on:
+  pull_request:
+    paths:
+      - "experiments/nix-arr/**"
+      - ".github/workflows/nix-arr-experiment.yml"
+  push:
+    branches: [main]
+    paths:
+      - "experiments/nix-arr/**"
+      - ".github/workflows/nix-arr-experiment.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix-arr-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve pinned Nix inputs
+        working-directory: experiments/nix-arr
+        run: |
+          # Ensure we only build the committed, pinned nixpkgs revision.
+          git cat-file -e HEAD:experiments/nix-arr/flake.lock
+          nix flake metadata --json >/dev/null
+          git diff --exit-code -- flake.lock
+      - name: Build layered Nix image
+        working-directory: experiments/nix-arr
+        run: |
+          nix build --show-trace -L .#arrImage --out-link result
+          docker load -i result
+          docker image inspect haos-nix-arr-probe:ci --format '{{.Id}} {{.Size}} bytes'
+      - name: Smoke test three services in one container
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/arr-data"
+          docker run -d --name arr-experiment \
+            --mount "type=bind,src=$RUNNER_TEMP/arr-data,dst=/data" \
+            -p 127.0.0.1:8989:8989 \
+            -p 127.0.0.1:7878:7878 \
+            -p 127.0.0.1:9696:9696 \
+            haos-nix-arr-probe:ci
+          for port in 8989 7878 9696; do
+            ready=0
+            for attempt in $(seq 1 75); do
+              if curl --silent --max-time 2 --output /dev/null "http://127.0.0.1:$port/"; then
+                ready=1
+                break
+              fi
+              if [[ "$(docker inspect -f '{{.State.Running}}' arr-experiment)" != true ]]; then
+                break
+              fi
+              sleep 2
+            done
+            if [[ "$ready" != 1 ]]; then
+              echo "Service HTTP port $port not ready"
+              docker logs --tail 200 arr-experiment || true
+              exit 1
+            fi
+            echo "HTTP port $port ready"
+          done
+          for name in sonarr radarr prowlarr; do
+            test -d "$RUNNER_TEMP/arr-data/$name"
+            # Check service-owned state from inside the container; the runner
+            # user is intentionally not a member of the private media group.
+            docker exec arr-experiment /bin/sh -ec "test -s /data/$name/config.xml"
+          done
+
+          # Stop Sonarr independently; the other two services stay available.
+          docker exec arr-experiment /bin/sh -ec 'sv -w 15 down /etc/service/sonarr'
+          for port in 7878 9696; do
+            curl --fail --silent --max-time 3 --output /dev/null "http://127.0.0.1:$port/"
+          done
+          docker exec arr-experiment /bin/sh -ec 'sv -w 15 up /etc/service/sonarr'
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --silent --max-time 2 --output /dev/null "http://127.0.0.1:8989/"; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = 1
+
+          # Recreate the container with its previous persistent data.
+          docker stop --time 25 arr-experiment
+          docker rm arr-experiment
+          docker run -d --name arr-experiment \
+            --mount "type=bind,src=$RUNNER_TEMP/arr-data,dst=/data" \
+            -p 127.0.0.1:8989:8989 \
+            -p 127.0.0.1:7878:7878 \
+            -p 127.0.0.1:9696:9696 \
+            haos-nix-arr-probe:ci
+          for port in 8989 7878 9696; do
+            ready=0
+            for attempt in $(seq 1 60); do
+              if curl --silent --max-time 2 --output /dev/null "http://127.0.0.1:$port/"; then
+                ready=1
+                break
+              fi
+              sleep 2
+            done
+            test "$ready" = 1
+          done
+          docker stop --time 25 arr-experiment
+      - name: Diagnostics on failure
+        if: always()
+        run: |
+          docker logs --tail 200 arr-experiment 2>&1 || true
+          docker inspect arr-experiment --format '{{json .State}}' || true
+          docker rm -f arr-experiment || true
