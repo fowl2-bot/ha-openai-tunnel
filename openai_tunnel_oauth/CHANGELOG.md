@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.18 - 2026-11-15
+
+- test(oauth): inspect Nginx config template before runtime rendering
+- fix(ingress): stop rewriting upstream v0.0.21 admin UI routes
+
 ## 0.1.17 - 2026-11-15
 
 - build: upgrade both tunnel apps to upstream v0.0.21
