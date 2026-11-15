@@ -41,10 +41,9 @@ This does **not** change DNS routing, configure or install Tailscale, or expose 
 For v0.0.21, the Nginx Ingress proxy no longer rewrites JavaScript API route
 literals or HTML asset URLs. Upstream now emits relative asset paths and
 resolves API routes against the document's application root, which supports
-HAOS's prefix-stripping Ingress layout. The `ingress_ui` access log records
-only method, status and timing, not session paths or OAuth credentials.
+HAOS's prefix-stripping Ingress layout. The `ingress_ui` access log records route and redirect categories, method,
+status and timing, not session paths or OAuth credentials.
 
-**Live HAOS/browser verification remains outstanding.** The tunnel and its
-OAuth authentication flow are independent of the embedded admin Web UI.
+**Verified on HAOS:** On **16 November 2026**, the OAuth test app's **v0.1.20** Ingress Web UI successfully opened in Home Assistant. This confirms the UI loads, **not** that the OAuth authorization, token exchange, refresh, or per-user attribution flows work. Those are being investigated separately. The tunnel and its OAuth authentication flow remain independent of the embedded admin Web UI.
 
-The HAOS `ingress_entry` is now the **relative** `ui/` without a leading slash. Supervisor already appends it to a URL ending in `/`; the previous `/ui/` mistakenly generated `//ui/`. This fixes the generated Ingress URL; the embedded UI still needs a browser test. The safe `ingress_ui` log identifies only the route and redirect classes, not the Ingress token.
+The HAOS `ingress_entry` is now the **relative** `ui/` without a leading slash. Supervisor already appends it to a URL ending in `/`; the previous `/ui/` mistakenly generated `//ui/`. This fixes the generated Ingress URL and was confirmed working for the embedded UI on HAOS v0.1.20. The safe `ingress_ui` log identifies only the route and redirect classes, not the Ingress token.

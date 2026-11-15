@@ -6,7 +6,7 @@ This community HAOS app runs the [official OpenAI Secure MCP Tunnel client](http
 
 You don't need router port forwarding, a public Home Assistant URL, or a manually created Home Assistant access token. You **do** need an OpenAI tunnel and a runtime API key.
 
-> **Status: experimental, with working read-only access.** On **9 November 2026**, ChatGPT successfully queried a Home Assistant OS 18.4 / Core 2026.11.0 installation (amd64) through this app: system information, integration status, and entity searches. Device control, configuration writes, extended uptime, and the Ingress web UI have **not** been verified end to end. This is neither an official OpenAI nor an official Home Assistant product.
+> **Status: experimental, with verified read-only MCP access and a working Ingress Web UI.** On **9 November 2026**, ChatGPT successfully queried Home Assistant OS 18.4 / Core 2026.11.0 (amd64) through the standard tunnel: system information, integration status, and entity searches. On **16 November 2026**, the Home Assistant Ingress Web UI was confirmed to open in **both** the standard app (**v0.1.15**) and the OAuth test app (**v0.1.20**). Opening the UI is verified; individual admin actions, OAuth authorization/token flows, device control, configuration writes, and long-running reliability have not been validated by these checks. Neither app is an official OpenAI or Home Assistant product.
 
 ## Other experiments and design discussions
 
@@ -18,7 +18,7 @@ This is deliberately simple: **one tunnel, one MCP endpoint, one separate HAOS a
 
 | Option | Why choose it | Trade-off |
 | --- | --- | --- |
-| **This app** | Keep the tunnel in a separate HAOS container, with straightforward configuration and logs | Extra Nginx layer, one tunnel, experimental web UI, manually managed upstream client version, high-privilege Home Assistant access |
+| **This app** | Keep the tunnel in a separate HAOS container, with straightforward configuration and logs | Extra Nginx layer, one tunnel per app, manually managed upstream client version, high-privilege Home Assistant access (Ingress UI has been manually verified) |
 | [Home Assistant MCP Tunnel](https://github.com/lukkezen/home-assistant-mcp-tunnel) | Manage **multiple independent tunnels** from one HAOS add-on | A different community-managed add-on, with a broader configuration and lifecycle model |
 | [OpenAI Tunnel for HA-MCP](https://github.com/norpol/hass-codex-tunnel-mcp) | Prefer **native Home Assistant entities and controls**, plus verified binary downloads, automatic updates, and rollback | A HACS custom integration running inside Home Assistant Core; it supervises a Go subprocess and uses an HA token or OAuth |
 | [Official tunnel-client](https://github.com/openai/tunnel-client) on another host | Already have an always-on machine that can reach HA, and want no HAOS app | You manage its service, credentials, updates, and HA authentication yourself |
@@ -38,7 +38,7 @@ OpenAI's [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides
 
 This repository also provides a **second, independent HAOS app**, **OpenAI Secure MCP Tunnel (OAuth Test)**, from `openai_tunnel_oauth/`. It does not replace the working no-auth app. To try it, install that app separately and configure a **new OpenAI tunnel ID**, using the same restricted runtime API key if permitted. The test variant talks to HA Core directly and forwards each caller's OAuth bearer token rather than using Supervisor admin access.
 
-The variant uses **upstream v0.0.21 with OAuth discovery enabled**. It proxies OAuth metadata using the configured Home Assistant origin and checks connectivity in its own logs (`oauth_probe`). The local **HTTP** authorization URL is experimental: ChatGPT OAuth compatibility, token exchange, refresh, and per-user attribution remain untested. The original app continues to work independently.
+The variant uses **upstream v0.0.21 with OAuth discovery enabled**. It proxies OAuth metadata using the configured Home Assistant origin and checks connectivity in its own logs (`oauth_probe`). The local **HTTP** authorization URL and OAuth flow remain experimental: the Web UI opening successfully on v0.1.20 **does not validate** ChatGPT OAuth compatibility, token exchange, refresh, or per-user attribution. The standard app works independently.
 
 ## Installation
 
@@ -77,7 +77,7 @@ HAOS app: official tunnel-client
 Nginx serves two separate purposes:
 
 - **MCP proxy:** Listens only on `127.0.0.1:8098`. Forwards `/mcp` to `http://supervisor/core/api/mcp`, passing an `X-Ha-Access` header populated by `SUPERVISOR_TOKEN`. It rejects unrelated paths; OAuth discovery is disabled in the client.
-- **Optional Ingress UI:** Port `8099` proxies the upstream client's local admin interface through authenticated Home Assistant Ingress. Upstream v0.0.21 supplies relative asset and API URLs for a prefix-stripping proxy, so we removed Nginx's old JavaScript/HTML string rewrites (they corrupted API route literals and could leave the UI stuck loading). The Ingress entry now uses the **relative** value `ui/` (no leading slash). Home Assistant Supervisor already appends it to a session URL ending in `/`; our earlier `/` and `/ui/` entries accidentally produced doubled slashes and redirect/404 failures. HAOS uses a session-dependent Ingress prefix, so native fixed base-path mode is not used. This still needs **live HAOS/browser verification**. A broken UI does not mean the MCP tunnel is broken.
+- **Optional Ingress UI:** Port `8099` proxies the upstream client's local admin interface through authenticated Home Assistant Ingress. Upstream v0.0.21 supplies relative asset and API URLs for a prefix-stripping proxy, so we removed Nginx's old JavaScript/HTML string rewrites (they corrupted API route literals and could leave the UI stuck loading). The Ingress entry now uses the **relative** value `ui/` (no leading slash). Home Assistant Supervisor already appends it to a session URL ending in `/`; our earlier `/` and `/ui/` entries accidentally produced doubled slashes and redirect/404 failures. HAOS uses a session-dependent Ingress prefix, so native fixed base-path mode is not used. The Ingress Web UI was **confirmed to open on a live HAOS installation on 16 November 2026** (standard app v0.1.15; OAuth test app v0.1.20). Browser-level admin actions and broader compatibility remain untested. A Web UI failure does not necessarily mean the MCP tunnel is broken.
 
 **Upstream v0.0.21 replaces our earlier OAuth-discovery workaround.** The standard app sets `MCP_OAUTH_DISCOVERY=disabled` because it authenticates to Home Assistant using a static Supervisor credential, not OAuth. It no longer probes well-known OAuth endpoints at startup or needs Nginx to return a specially crafted 404. Home Assistant MCP initialization and authenticated forwarding remain enabled. If you need OAuth and per-user identity, use the **separate experimental OAuth test app**, which keeps discovery enabled. See [upstream issue #109](https://github.com/openai/tunnel-client/issues/109) and the [v0.0.21 release notes](https://github.com/openai/tunnel-client/releases/tag/v0.0.21).
 
@@ -97,14 +97,14 @@ Nginx serves two separate purposes:
 
 | Symptom | What it means / what to check |
 | --- | --- |
-| `🟢 tunnel-client started`, but ChatGPT fails | The process started; that line **does not prove polling is working**. Check for `control-plane polling disabled` and attempt a read-only tool call. |
+| `tunnel-client process started`, but ChatGPT fails | Since upstream v0.0.21, this message means the process launched, **not** that it is ready or polling. Check `/readyz` and `/health/control-plane`, then try a read-only tool call. |
 | `OAuth discovery disabled by configuration` | Expected for the standard static-credential app on v0.0.21. OAuth discovery is still enabled in the separate OAuth test app. |
 | `POST /mcp` returns `401` | Verify the loopback URL and `X-Ha-Access: env:SUPERVISOR_TOKEN`. Don't print the actual token. |
 | An initial `POST /mcp` returns `400`, or `GET /mcp` returns `405` | Can be part of the client's startup probes, not a failed user tool call. |
 | ChatGPT says `App setup was rate limited` | The wording doesn't establish the actual cause. Check polling, workspace association, and local requests. If it persists, contact [OpenAI Support](https://help.openai.com/) with a time and timezone, not your credentials. |
-| Ingress UI stays on Home Assistant's loading screen | The new Ingress entry directly requests `/ui/`. Check `ingress_ui` status, `route`, and `redirect` classifications (no session paths are logged). A recurring 307 without any 200 indicates a redirect/navigation failure, not an MCP failure. |
+| Ingress Web UI shows a loading screen or 404 | Verify the standard app is v0.1.15+ (OAuth test app v0.1.20+) and that its `ingress_entry` is **`ui/`**, without a leading slash. Supervisor already appends a slash to the Ingress session URL; `/ui/` created `//ui/` and could lead to redirects or 404s. Check the safe `ingress_ui` status/route/redirect logs if this recurs. |
 
-To investigate further, set `LOG_LEVEL: debug` and `LOG_FORMAT: struct-text` (or `json`). The Nginx access log includes request paths, methods, status codes, and durations, **not headers or query strings**. Other logs can contain sensitive information; review before sharing.
+To investigate further, set `LOG_LEVEL: debug` and `LOG_FORMAT: struct-text` (or `json`). The Nginx MCP log includes the local request path; the Ingress Web UI log records **route categories**, methods, HTTP status codes, and timings without the Ingress session path, headers, or query strings. Other logs can contain sensitive information; review before sharing.
 
 ## Repository apps and CI
 
@@ -123,6 +123,6 @@ These are packaging checks, **not live HAOS integration tests**.
 
 Refresh the app repository in HAOS, then select **Update**. See the [app changelog](openai_tunnel/CHANGELOG.md).
 
-GitHub Actions validates app metadata, builds each app for its declared architectures, runs per-app AMD64 smoke checks, and releases only changed apps. **It does not test real HAOS runtime behavior, the ARM64 runtime, device control, or Ingress UI functionality.**
+GitHub Actions validates app metadata, builds each app for its declared architectures, runs per-app AMD64 smoke checks, and releases only changed apps. **CI does not test real HAOS runtime behavior, ARM64 runtime behavior, device control, or browser-level Ingress UI functionality.** The Ingress UI has instead been **manually verified to open on HAOS** in both tunnel apps (16 November 2026).
 
 Source: [HAOS app configuration](openai_tunnel/config.yaml) · [Dockerfile](openai_tunnel/Dockerfile) · [Nginx configuration](openai_tunnel/ingress.conf) · [release workflow](.github/workflows/release.yml).
