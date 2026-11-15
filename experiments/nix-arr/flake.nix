@@ -85,6 +85,7 @@
           Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "${launcher}/bin/haos-nix-arr-start" ];
           Env = [
             "TZ=UTC"
+            "PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.runit pkgs.bash ]}"
             "TZDIR=${pkgs.tzdata}/share/zoneinfo"
             "LANG=C.UTF-8"
             "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
