@@ -35,3 +35,14 @@ The `MCP_SERVER_URL` is derived automatically. Existing saved `MCP_SERVER_URL` v
 For HTTPS origins the startup diagnostic performs **read-only** DNS lookups of the configured hostname through (a) the container default resolver and (b) Tailscale MagicDNS at `100.100.100.100`, each with a five-second timeout. It logs `oauth_dns default_resolver=ok|failed` and `oauth_dns magicdns_resolver=ok|failed`.
 
 This does **not** change DNS routing, configure or install Tailscale, or expose tokens. If both fail, the HAOS container likely cannot access the tailnet DNS service; if only default resolution fails, a narrowly scoped DNS override may be possible. Even successful DNS resolution does not establish HTTPS reachability.
+
+## HAOS Ingress Web UI
+
+For v0.0.21, the Nginx Ingress proxy no longer rewrites JavaScript API route
+literals or HTML asset URLs. Upstream now emits relative asset paths and
+resolves API routes against the document's application root, which supports
+HAOS's prefix-stripping Ingress layout. The `ingress_ui` access log records
+only method, status and timing, not session paths or OAuth credentials.
+
+**Live HAOS/browser verification remains outstanding.** The tunnel and its
+OAuth authentication flow are independent of the embedded admin Web UI.
