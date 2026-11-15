@@ -27,12 +27,10 @@ jobs:
       - name: Resolve pinned Nix inputs
         working-directory: experiments/nix-arr
         run: |
-          nix flake lock
-          echo "----- flake.lock (commit this after first green build) -----"
-          cat flake.lock
-          if git ls-files --error-unmatch flake.lock >/dev/null 2>&1; then
-            git diff --exit-code -- flake.lock
-          fi
+          # Ensure we only build the committed, pinned nixpkgs revision.
+          git cat-file -e HEAD:experiments/nix-arr/flake.lock
+          nix flake metadata --json >/dev/null
+          git diff --exit-code -- flake.lock
       - name: Build layered Nix image
         working-directory: experiments/nix-arr
         run: |
@@ -71,6 +69,45 @@ jobs:
           done
           for name in sonarr radarr prowlarr; do
             test -d "$RUNNER_TEMP/arr-data/$name"
+            # Each service must initialize persistent files (not only directories).
+            test -n "$(find "$RUNNER_TEMP/arr-data/$name" -type f -print -quit)"
+          done
+
+          # Stop Sonarr independently; the other two services stay available.
+          docker exec arr-experiment /bin/sh -ec 'sv -w 15 down /etc/service/sonarr'
+          for port in 7878 9696; do
+            curl --fail --silent --max-time 3 --output /dev/null "http://127.0.0.1:$port/"
+          done
+          docker exec arr-experiment /bin/sh -ec 'sv -w 15 up /etc/service/sonarr'
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --silent --max-time 2 --output /dev/null "http://127.0.0.1:8989/"; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = 1
+
+          # Recreate the container with its previous persistent data.
+          docker stop --time 25 arr-experiment
+          docker rm arr-experiment
+          docker run -d --name arr-experiment \
+            --mount "type=bind,src=$RUNNER_TEMP/arr-data,dst=/data" \
+            -p 127.0.0.1:8989:8989 \
+            -p 127.0.0.1:7878:7878 \
+            -p 127.0.0.1:9696:9696 \
+            haos-nix-arr-probe:ci
+          for port in 8989 7878 9696; do
+            ready=0
+            for attempt in $(seq 1 60); do
+              if curl --silent --max-time 2 --output /dev/null "http://127.0.0.1:$port/"; then
+                ready=1
+                break
+              fi
+              sleep 2
+            done
+            test "$ready" = 1
           done
           docker stop --time 25 arr-experiment
       - name: Diagnostics on failure
