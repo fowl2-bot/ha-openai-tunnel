@@ -16,8 +16,13 @@ docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
   'test "$(grep -c "sub_filter" /etc/nginx/http.d/default.conf.template || true)" = 0; \
    grep -q "access_log /dev/stdout tunnel_ingress_safe" /etc/nginx/http.d/default.conf.template'
 
-# HAOS must open the upstream's canonical /ui/ index, avoiding redirects.
-grep -Eq '^ingress_entry: /ui/$' "openai_tunnel_oauth/config.yaml"
+# Supervisor builds ingress_url as "/api/hassio_ingress/TOKEN/" + ingress_entry.
+# A leading slash produces //ui/ and breaks browser URL routing.
+grep -Eq '^ingress_entry: ui/ "openai_tunnel_oauth/config.yaml"
+docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
+  'grep -q "ingress_route" /etc/nginx/http.d/default.conf.template; \
+   grep -q "ingress_redirect" /etc/nginx/http.d/default.conf.template' 
+ "openai_tunnel_oauth/config.yaml"
 docker run --rm --entrypoint /bin/sh "$IMAGE_TAG" -ec \
   'grep -q "ingress_route" /etc/nginx/http.d/default.conf.template; \
    grep -q "ingress_redirect" /etc/nginx/http.d/default.conf.template' 

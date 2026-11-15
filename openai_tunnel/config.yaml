@@ -9,7 +9,7 @@ arch:
 legacy: true
 ingress: true
 ingress_port: 8099
-ingress_entry: /ui/
+ingress_entry: ui/
 ingress_stream: true
 panel_admin: true
 stage: experimental
