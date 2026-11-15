@@ -76,5 +76,29 @@ jobs:
             'command -v nslookup; command -v timeout; grep -q "oauth_dns magicdns_resolver" /usr/local/share/oauth-diagnostic.sh'
           docker run --rm --entrypoint sh \
             ha-openai-tunnel-oauth:ci -n /usr/local/bin/oauth-setup.sh
+          # A mocked MagicDNS response must map exactly the configured .ts.net
+          # hostname inside the app container; no system DNS is changed.
+          docker run --rm --add-host homeassistant:127.0.0.1 \
+            -e HA_OAUTH_ORIGIN=https://home.example.ts.net \
+            --entrypoint sh ha-openai-tunnel-oauth:ci -ec '
+              mkdir -p /tmp/mock
+              printf "#!/bin/sh\necho Name: home.example.ts.net\necho Address: 100.87.10.33\n" > /tmp/mock/nslookup
+              chmod +x /tmp/mock/nslookup
+              PATH="/tmp/mock:$PATH"; export PATH
+              . /usr/local/bin/oauth-setup.sh
+              grep -q "^100.87.10.33 home.example.ts.net$" /etc/hosts
+              nginx -t
+            '
+          # Reject non-tailnet DNS answers, even from the nominated resolver.
+          docker run --rm --add-host homeassistant:127.0.0.1 \
+            -e HA_OAUTH_ORIGIN=https://home.example.ts.net \
+            --entrypoint sh ha-openai-tunnel-oauth:ci -ec '
+              mkdir -p /tmp/mock
+              printf "#!/bin/sh\necho Name: home.example.ts.net\necho Address: 192.168.1.4\n" > /tmp/mock/nslookup
+              chmod +x /tmp/mock/nslookup
+              PATH="/tmp/mock:$PATH"; export PATH
+              . /usr/local/bin/oauth-setup.sh
+              if grep -q "home.example.ts.net" /etc/hosts; then exit 1; fi
+            '
           docker run --rm --entrypoint /usr/local/bin/tunnel-client \
             ha-openai-tunnel-oauth:ci --version

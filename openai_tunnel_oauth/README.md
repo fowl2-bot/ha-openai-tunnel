@@ -47,3 +47,17 @@ status and timing, not session paths or OAuth credentials.
 **Verified on HAOS:** On **16 November 2026**, the OAuth test app's **v0.1.20** Ingress Web UI successfully opened in Home Assistant. This confirms the UI loads, **not** that the OAuth authorization, token exchange, refresh, or per-user attribution flows work. Those are being investigated separately. The tunnel and its OAuth authentication flow remain independent of the embedded admin Web UI.
 
 The HAOS `ingress_entry` is now the **relative** `ui/` without a leading slash. Supervisor already appends it to a URL ending in `/`; the previous `/ui/` mistakenly generated `//ui/`. This fixes the generated Ingress URL and was confirmed working for the embedded UI on HAOS v0.1.20. The safe `ingress_ui` log identifies only the route and redirect classes, not the Ingress token.
+
+## Tailscale MagicDNS compatibility
+
+For a configured HTTPS origin ending in `.ts.net`, the OAuth app queries
+Tailscale MagicDNS at `100.100.100.100` at startup and adds the returned
+tailnet IPv4 address **only for the configured hostname** to the container's
+`/etc/hosts`. It accepts only CGNAT tailnet addresses (`100.64.0.0/10`).
+This does not alter Home Assistant, Docker, other app DNS, or certificate
+validation. The mapping is refreshed when the app restarts; an address
+change requires a restart until split-DNS forwarding is implemented.
+
+Startup logs include `oauth_dns hosts_override=enabled|skipped` and
+`oauth_https auth_server_reachable=ok|failed`. Successful DNS resolution
+does not guarantee that the app can reach HTTPS over the tailnet.

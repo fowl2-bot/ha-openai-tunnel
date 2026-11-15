@@ -40,6 +40,39 @@ if [ "$HA_OAUTH_SCHEME" = "https" ] && [ "$authority" = "$host" ]; then
     upstream_authority="$host:443"
 fi
 
+# MagicDNS is reachable from the HAOS app, but Docker's embedded resolver
+# does not resolve tailnet hostnames. Pin only the configured HTTPS .ts.net
+# issuer in this container. Never change Docker/HAOS DNS or disable TLS checks.
+# Re-resolved on every app start; a changed tailnet address needs a restart.
+if [ "$HA_OAUTH_SCHEME" = "https" ]; then
+    case "$host" in
+        *.ts.net)
+            magicdns_reply="$(timeout 5 nslookup "$host" 100.100.100.100 2>/dev/null || true)"
+            tailnet_ip="$(printf '%s\n' "$magicdns_reply" | awk '
+                /^Name:[[:space:]]/ { seen = 1; next }
+                seen && /^Address:[[:space:]]/ {
+                    ip = $2
+                    count = split(ip, octet, ".")
+                    valid = count == 4 && octet[1] == 100 && octet[2] >= 64 && octet[2] <= 127
+                    if (valid) {
+                        for (i = 1; i <= 4; i++) {
+                            if (octet[i] !~ /^[0-9]+$/ || octet[i] < 0 || octet[i] > 255)
+                                valid = 0
+                        }
+                    }
+                    if (valid) { print ip; exit }
+                }
+            ')"
+            if [ -n "$tailnet_ip" ]; then
+                printf '%s %s\n' "$tailnet_ip" "$host" >> /etc/hosts
+                printf 'oauth_dns hosts_override=enabled source=magicdns host=%s\n' "$host"
+            else
+                printf 'oauth_dns hosts_override=skipped reason=no_valid_tailnet_ipv4 host=%s\n' "$host"
+            fi
+            ;;
+    esac
+fi
+
 if [ "$HA_OAUTH_SCHEME" = "http" ]; then
     listen_port="$port"
     # Container-only hostname override (does not affect browsers/HAOS).
