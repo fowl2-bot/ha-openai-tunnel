@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21 - 2026-11-15
+
+- docs: confirm Ingress Web UI works for both tunnel apps on HAOS
+
 ## 0.1.20 - 2026-11-15
 
 - test: fix ingress entry smoke test syntax
