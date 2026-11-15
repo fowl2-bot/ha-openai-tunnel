@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 - 2026-11-15
+
+- test(oauth): probe Docker DNS and Tailscale MagicDNS at startup (#12)
+
 ## 0.1.15 - 2026-11-11
 
 - fix(oauth): preserve external HTTPS issuer port in upstream Host header (#9)
