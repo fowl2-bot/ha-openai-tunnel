@@ -42,7 +42,38 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/arr-data"
+          # Generate three distinct temporary API keys. They are for this
+          # disposable test only; never write real API keys to git/CI logs.
+          credential_file="$RUNNER_TEMP/arr-bootstrap.env"
+          umask 077
+          : > "$credential_file"
+          for service in SONARR RADARR PROWLARR; do
+            printf '%s__AUTH__APIKEY=%s\n' "$service" "$(openssl rand -hex 32)" >> "$credential_file"
+            printf '%s__AUTH__METHOD=Forms\n' "$service" >> "$credential_file"
+            printf '%s__AUTH__REQUIRED=Enabled\n' "$service" >> "$credential_file"
+          done
+
+          # The same image works with API keys injected at app startup.
+          verify_auth() {
+            local service port api key status unauthorized
+            for spec in "SONARR:8989:v3" "RADARR:7878:v3" "PROWLARR:9696:v1"; do
+              IFS=: read -r service port api <<< "$spec"
+              key="$(sed -n "s/^\${service}__AUTH__APIKEY=//p" "$credential_file")"
+              test -n "$key"
+              status="$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' \
+                -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/$api/system/status")"
+              test "$status" = 200 || { echo "$service authorized status: $status" >&2; return 1; }
+              unauthorized="$(curl --silent --max-time 5 -o /dev/null -w '%{http_code}' \
+                -H "X-Api-Key: invalid" "http://127.0.0.1:$port/api/$api/system/status")"
+              case "$unauthorized" in
+                401|403) ;;
+                *) echo "$service unexpected invalid-key status: $unauthorized" >&2; return 1 ;;
+              esac
+              echo "$service: startup-supplied API key works and invalid key is denied"
+            done
+          }
           docker run -d --name arr-experiment \
+            --env-file "$credential_file" \
             --mount "type=bind,src=$RUNNER_TEMP/arr-data,dst=/data" \
             -p 127.0.0.1:8989:8989 \
             -p 127.0.0.1:7878:7878 \
@@ -67,6 +98,7 @@ jobs:
             fi
             echo "HTTP port $port ready"
           done
+          verify_auth
           for name in sonarr radarr prowlarr; do
             test -d "$RUNNER_TEMP/arr-data/$name"
             # Check service-owned state from inside the container; the runner
@@ -94,6 +126,7 @@ jobs:
           docker stop --time 25 arr-experiment
           docker rm arr-experiment
           docker run -d --name arr-experiment \
+            --env-file "$credential_file" \
             --mount "type=bind,src=$RUNNER_TEMP/arr-data,dst=/data" \
             -p 127.0.0.1:8989:8989 \
             -p 127.0.0.1:7878:7878 \
@@ -110,7 +143,9 @@ jobs:
             done
             test "$ready" = 1
           done
+          verify_auth
           docker stop --time 25 arr-experiment
+          rm -f "$credential_file"
       - name: Diagnostics on failure
         if: always()
         run: |
