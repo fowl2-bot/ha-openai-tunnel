@@ -46,3 +46,5 @@ only method, status and timing, not session paths or OAuth credentials.
 
 **Live HAOS/browser verification remains outstanding.** The tunnel and its
 OAuth authentication flow are independent of the embedded admin Web UI.
+
+The HAOS `ingress_entry` is now `/ui/`, avoiding an observed upstream HTTP 307 when opening the embedded panel. The safe `ingress_ui` log identifies only the route and redirect classes, not the Ingress token.
