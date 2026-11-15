@@ -69,8 +69,9 @@ jobs:
           done
           for name in sonarr radarr prowlarr; do
             test -d "$RUNNER_TEMP/arr-data/$name"
-            # Each service must initialize persistent files (not only directories).
-            test -n "$(find "$RUNNER_TEMP/arr-data/$name" -type f -print -quit)"
+            # Check service-owned state from inside the container; the runner
+            # user is intentionally not a member of the private media group.
+            docker exec arr-experiment /bin/sh -ec "test -s /data/$name/config.xml"
           done
 
           # Stop Sonarr independently; the other two services stay available.
