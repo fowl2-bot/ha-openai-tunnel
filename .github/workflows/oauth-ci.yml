@@ -82,7 +82,7 @@ jobs:
             -e HA_OAUTH_ORIGIN=https://home.example.ts.net \
             --entrypoint sh ha-openai-tunnel-oauth:ci -ec '
               mkdir -p /tmp/mock
-              printf "#!/bin/sh\\nprintf \\"Server: 100.100.100.100\\\\nAddress: 100.100.100.100:53\\\\n\\\\nName: home.example.ts.net\\\\nAddress: 100.87.10.33\\\\n\\"\\n" > /tmp/mock/nslookup
+              printf "#!/bin/sh\necho Name: home.example.ts.net\necho Address: 100.87.10.33\n" > /tmp/mock/nslookup
               chmod +x /tmp/mock/nslookup
               PATH="/tmp/mock:$PATH"; export PATH
               . /usr/local/bin/oauth-setup.sh
@@ -94,7 +94,7 @@ jobs:
             -e HA_OAUTH_ORIGIN=https://home.example.ts.net \
             --entrypoint sh ha-openai-tunnel-oauth:ci -ec '
               mkdir -p /tmp/mock
-              printf "#!/bin/sh\\nprintf \\"Name: home.example.ts.net\\\\nAddress: 192.168.1.4\\\\n\\"\\n" > /tmp/mock/nslookup
+              printf "#!/bin/sh\necho Name: home.example.ts.net\necho Address: 192.168.1.4\n" > /tmp/mock/nslookup
               chmod +x /tmp/mock/nslookup
               PATH="/tmp/mock:$PATH"; export PATH
               . /usr/local/bin/oauth-setup.sh
