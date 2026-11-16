@@ -67,6 +67,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/", "/index.html", "/ui/", "/ui"):
             return self.respond(404, b"Not found\n", "text/plain; charset=utf-8")
 
+        # Identity comes from Supervisor, not a browser-provided header.
+        # Safe to use only after the strict trusted-peer check above.
+        identity = (self.headers.get("X-Remote-User-Display-Name")
+                    or self.headers.get("X-Remote-User-Name"))
+        identity_line = (
+            "<p>Signed in through Home Assistant as "
+            + html.escape(identity, quote=True) + "</p>"
+            if identity else ""
+        )
         items = "".join(
             f"<li><span>{html.escape(name)}</span><code>:{port}</code>"
             f"<em>{'Running' if available(port) else 'Starting / unavailable'}</em></li>"
@@ -83,6 +92,7 @@ code {{color:#b9d6f4}} em {{font-size:.75rem;color:#8fe3b1;font-style:normal}}
 small {{color:#a9b5bf}}
 </style></head><body><h1>Media Stack</h1>
 <p>One Supervisor app, six independently supervised services.</p>
+{identity_line}
 <p>Automatic provisioning: <strong>{html.escape(provisioning_state())}</strong></p>
 <ul>{items}</ul><p><small>The component UIs use the ports shown above, and
 are not exposed to the LAN by default. To open them, enable the ports in

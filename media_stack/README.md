@@ -84,7 +84,10 @@ See [media-stack design](../docs/media-stack/README.md) and [credential provisio
 
 The built-in ingress dashboard is protected by Home Assistant and requires no
 additional login; the server only accepts the Supervisor ingress proxy as its
-client. No application password is required to install or start the stack.
+client. Where available it displays the logged-in HA user name from the
+Supervisor-verified `X-Remote-User-Display-Name` header, not from an untrusted
+browser-provided identity. Future state-changing controls must additionally
+require a nonempty `X-Remote-User-Id` and enforce explicit permissions. No application password is required to install or start the stack.
 Internal service-to-service tokens are generated and stored privately.
 
 **Do not confuse this with automatic SSO into Jellyfin, Seerr or the *arr
