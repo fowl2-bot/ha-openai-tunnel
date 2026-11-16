@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24 - 2026-11-16
+
+- feat(oauth): opt-in loopback TLS bridge for Tailscale HTTPS issuer (#20)
+
 ## 0.1.23 - 2026-11-16
 
 - feat(oauth): opt-in loopback TLS bridge for an externally advertised Tailscale HTTPS issuer
