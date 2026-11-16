@@ -29,11 +29,24 @@ def apply(src: str) -> str:
     return src.replace(old_token, new_token)
 
 
+def adapt_mock_test(src: str) -> str:
+    # Upstream's unit fixture requires the legacy header. In our CI, require
+    # the new standards-compatible Authorization header instead.
+    old = 'r.Header.Get("X-Emby-Authorization") == ""'
+    new = '!strings.HasPrefix(r.Header.Get("Authorization"), "MediaBrowser Client=")'
+    if src.count(old) != 1:
+        raise ValueError("Expected one legacy header assertion in pinned upstream test")
+    return src.replace(old, new)
+
+
 def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: patch_jellyfin12.py path/to/internal/wire/jellyfin.go")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("Usage: patch_jellyfin12.py jellyfin.go [jellyfin_test.go]")
     path = Path(sys.argv[1])
     path.write_text(apply(path.read_text(encoding="utf-8")), encoding="utf-8")
+    if len(sys.argv) == 3:
+        test_path = Path(sys.argv[2])
+        test_path.write_text(adapt_mock_test(test_path.read_text(encoding="utf-8")), encoding="utf-8")
     print("Applied Jellyfin 12 Authorization: MediaBrowser compatibility changes")
 
 
