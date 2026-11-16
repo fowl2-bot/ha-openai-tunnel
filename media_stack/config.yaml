@@ -36,4 +36,4 @@ options:
   auto_configure: true
 schema:
   auto_configure: bool
-  admin_password: password(16,)
+  admin_password: password(16,)?

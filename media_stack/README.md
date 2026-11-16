@@ -23,10 +23,10 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - Supervisor's Ingress protects the status dashboard; it does **not** automatically protect published component ports.
 - *arr API authentication is supplied from private files under `/data/internal` at startup.
 - qBittorrent bootstrap generates a PBKDF2 WebUI password in private state, but a real WebUI login test is still required.
-- **One administrator password is required in HAOS Configuration** (`admin_password`, minimum 16 characters), entered once at installation. It initializes Jellyfin, qBittorrent, and Sonarr/Radarr/Prowlarr Forms logins, all with the `admin` username. Seerr uses the Jellyfin login. A masked HAOS `password` option also accepts `!secret` references. For disposable Docker without Supervisor, randomly generated credentials are retained.
+- **An administrator password is optional in HAOS Configuration** (`admin_password`, minimum 16 characters). When supplied, it is used once at installation. It initializes Jellyfin, qBittorrent, and Sonarr/Radarr/Prowlarr Forms logins, all with the `admin` username. Seerr uses the Jellyfin login. A masked HAOS `password` option also accepts `!secret` references. For disposable Docker without Supervisor, randomly generated credentials are retained.
 - **Jellyfin and Seerr first-run onboarding runs automatically** when the HAOS `auto_configure` option is enabled (default `true`). It waits for six services' APIs before invoking the pinned Arrsenal adapter. Existing configured instances are adopted, not reset; configuration failures are reported in `/data/status/provisioning.json` and app logs. The toggle can disable further runs without disabling playback or the other services.
 - For ordinary Docker use without Supervisor options, provisioning defaults to **off** unless `MEDIA_STACK_AUTO_CONFIGURE=true` is explicitly set.
-- Credentials never appear in the ingress page or status file. The chosen initial password is also stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
+- Credentials never appear in the ingress page or status file. An optional chosen initial password is stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
 - The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The web UIs remain opt-in *published* ports, requiring their own login. Never expose these directly to the public internet.
 - Seerr has **no officially supported base URL** and cannot reliably be nested under a single ingress subpath. Providing six fully functional web UIs through one ingress URL is therefore **not implemented**.
 - Shared media paths live under `/media/media-stack/{downloads,movies,tv}`. HAOS maps the media folder read/write. Don't migrate any real media without storage/permissions review and backups.
@@ -61,7 +61,7 @@ The adapter is now packaged inside the Nix OCI closure, and tested against dispo
 1. CI validates all six processes on cold and recreated containers, then a disposable HAOS installation confirms startup.
 2. Wire Prowlarr to Sonarr/Radarr and the *arrs to qBittorrent, libraries/downloads and sensible profiles. Reuse Nixflix or Arrsenal's existing API patterns.
 3. Initialize Jellyfin admin/library and Seerr Jellyfin/*arr connections securely, retaining existing state.
-4. For the PoC, expose required UI ports only on a trusted LAN/Tailscale network. Per-app auth is provisioned from the one masked HAOS password option. A complete ingress-only, multi-app UI remains blocked by Seerr's unsupported base-path deployment.
+4. Prefer the Home Assistant-authenticated ingress panel for normal operation. If direct component UIs are needed, publish only necessary ports on a trusted LAN/Tailscale network; supply the optional masked password to initialize their separate Forms accounts. A complete ingress-only, multi-app UI remains blocked by Seerr's unsupported base-path deployment.
 5. Verify qBittorrent WebUI login; later design VPN isolation carefully.
 6. Test app/image upgrades, database migration, consistent backup, restore and rollback.
 
@@ -79,3 +79,28 @@ The adapter is now packaged inside the Nix OCI closure, and tested against dispo
 **The useful gap is a single, pinned, tested and preconnected HAOS app — not a new media API framework.** The first image is a packaging/bootstrapping PoC, not yet the final preconnected experience.
 
 See [media-stack design](../docs/media-stack/README.md) and [credential provisioning research](../docs/media-stack/provisioning.md).
+
+## Home Assistant authentication (primary UX)
+
+The built-in ingress dashboard is protected by Home Assistant and requires no
+additional login; the server only accepts the Supervisor ingress proxy as its
+client. No application password is required to install or start the stack.
+Internal service-to-service tokens are generated and stored privately.
+
+**Do not confuse this with automatic SSO into Jellyfin, Seerr or the *arr
+applications.** HAOS offers one ingress endpoint per app and forwards paths;
+Seerr currently does not support a configurable subpath. Ingress therefore
+protects the stack control panel, *not* each original application interface.
+App-specific interfaces remain opt-in ports with their own authentication,
+with the optional `admin_password` only used for first-run initialization.
+The Jellyfin TV/mobile clients continue to require Jellyfin-specific credentials
+or a supported client authentication mechanism.
+
+Home Assistant also supports `auth_api`, but that validates a fresh username
+and password and is not a seamless browser SSO mechanism. We deliberately do
+not enable the privileged HA Core API or Supervisor manager role.
+
+Further work: investigate a HA-authenticated API dashboard for routine actions
+(requesting media, tracking downloads and playback) without trying to rewrite
+Seerr's unsupported URL paths. A full multi-app SSO proxy must pass explicit
+identity mapping, cookie isolation, CSRF, websocket and path tests before use.
