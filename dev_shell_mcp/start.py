@@ -33,7 +33,7 @@ def read_options() -> dict[str, str]:
     else:
         # Portable OCI image (wslc / Docker): credentials are supplied with
         # --env-file, not committed into the image or persisted in /data.
-        content = os.environ
+        content = dict(os.environ)
         source = "container environment"
     if not isinstance(content, dict):
         raise RuntimeError("configuration must be a JSON object")
