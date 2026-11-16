@@ -88,8 +88,9 @@ def main() -> None:
     for name in ("sonarr", "radarr", "prowlarr"):
         secret(INTERNAL / f"{name}.key")
 
-    # The Jellyfin admin account is not silently created until a tested,
-    # authorized initial-setup flow is implemented.
+    # The password is generated once, never embedded in image layers or logs.
+    # The wiring adapter only uses it if explicitly opted into --apply.
+    secret(INTERNAL / "jellyfin.admin-password")
     qb_password = secret(INTERNAL / "qbittorrent.password")
     qb_dir = DATA_ROOT / "qbittorrent" / "qBittorrent" / "config"
     mkdir(DATA_ROOT / "qbittorrent" / "qBittorrent", 0o2770, USERS["qbittorrent"])
