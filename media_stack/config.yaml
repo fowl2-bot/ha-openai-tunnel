@@ -31,5 +31,7 @@ ports_description:
   7878/tcp: Radarr (requires authentication setup)
   9696/tcp: Prowlarr (requires authentication setup)
   8080/tcp: qBittorrent (WebUI password under /data/internal)
-options: {}
-schema: {}
+options:
+  auto_configure: true
+schema:
+  auto_configure: bool
