@@ -1,4 +1,4 @@
-# Launch a native-Wsl relay-shell + outbound tunnel, using wslc.env without
+# Launch a native-WSL tmux MCP server + outbound stdio tunnel, using wslc.env without
 # putting the token in the command line or on the Linux filesystem.
 [CmdletBinding()]
 param(
@@ -49,7 +49,7 @@ try {
     $add = $forward -join ':'
     $previous = $saved['WSLENV']
     [Environment]::SetEnvironmentVariable('WSLENV', $(if ($previous) { "$($previous):$add" } else { $add }), 'Process')
-    Write-Host 'Starting native WSL shell MCP. No GitHub login required.'
+    Write-Host 'Starting native WSL tmux MCP. No GitHub login required.'
     Write-Warning 'Do not run this and the wslc container simultaneously with the same tunnel ID.'
     $args = @()
     if ($Distribution) { $args += @('--distribution', $Distribution) }

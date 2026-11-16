@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native WSL USB-capable MCP shell. Runs as the distro's default user, not root.
+# Native WSL USB-capable tmux MCP shell. Runs as the distro's default user.
 set -euo pipefail
 umask 077
 
@@ -7,26 +7,31 @@ umask 077
 : "${CONTROL_PLANE_API_KEY:?Missing CONTROL_PLANE_API_KEY from wslc.env}"
 unset DEV_SHELL_WSL_SCRIPT
 
-version=0.5.3
+tmux_mcp_version=v0.6.0
 tunnel_version=v0.0.21
-port=8098
 state="${HOME}/.local/share/dev-shell-mcp-native"
-venv="${state}/venv"
 tunnel="${state}/bin/tunnel-client-runtime"
-audit="${state}/audit/relay-shell.jsonl"
-mkdir -p "${state}/bin" "${state}/audit"
-
-if ! python3 -c 'import sys; assert sys.version_info >= (3, 12)' 2>/dev/null; then
-    echo 'Python 3.12+ is required in native WSL (e.g. Ubuntu 24.04).' >&2
+mkdir -p "${state}/bin"
+chmod 700 "${state}" "${state}/bin"
+# Prevent a second native tunnel client claiming the same stdio tunnel ID.
+# The lock descriptor is inherited by the final exec'd tunnel process.
+command -v flock >/dev/null || { echo 'flock (util-linux) is required in WSL.' >&2; exit 1; }
+exec 9>"${state}/tunnel.lock"
+if ! flock -n 9; then
+    echo 'A native WSL MCP tunnel is already running. Close it before starting another.' >&2
     exit 1
 fi
-if [[ ! -x "${venv}/bin/relay-shell" ]]; then
-    echo 'Installing relay-shell in a private WSL virtual environment...'
-    python3 -m venv "${venv}" || {
-        echo 'Python venv is missing; install the python3-venv package in WSL.' >&2
-        exit 1
-    }
-    "${venv}/bin/python" -m pip install --disable-pip-version-check --no-input "relay-shell==${version}"
+tmux_binary="${state}/bin/tmux-mcp-rs"
+socket="${state}/tmux.sock"
+config="${state}/tmux-mcp.toml"
+
+if ! command -v tmux >/dev/null 2>&1; then
+    echo 'tmux 3.0+ is required. In Ubuntu WSL: sudo apt update && sudo apt install tmux' >&2
+    exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+    echo 'python3 is required to extract the official tunnel runtime.' >&2
+    exit 1
 fi
 
 # Download only the small official runtime, pinned and verified against its
@@ -69,53 +74,100 @@ PY
     trap - EXIT
 fi
 
-relay="${venv}/bin/relay-shell"
-relay_pid=
-tunnel_pid=
-cleanup() {
-    trap - EXIT INT TERM
-    [[ -z "${tunnel_pid}" ]] || kill "${tunnel_pid}" 2>/dev/null || true
-    [[ -z "${relay_pid}" ]] || kill "${relay_pid}" 2>/dev/null || true
-    [[ -z "${tunnel_pid}" ]] || wait "${tunnel_pid}" 2>/dev/null || true
-    [[ -z "${relay_pid}" ]] || wait "${relay_pid}" 2>/dev/null || true
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
-# MCP shell has no tunnel token in its own environment, but as both processes
-# run under the same Linux UID, native WSL is NOT an isolation/security boundary.
-export RELAY_SHELL_TRANSPORT=http
-export RELAY_SHELL_HTTP_HOST=127.0.0.1
-export RELAY_SHELL_HTTP_PORT="${port}"
-export RELAY_SHELL_AUTH_ENABLED=false
-export RELAY_SHELL_POLICY_MODE=open
-export RELAY_SHELL_AUDIT_PATH="${audit}"
-export RELAY_SHELL_AUDIT_INTENT=true
-export RELAY_SHELL_SSH_KNOWN_HOSTS=strict
-export RELAY_SHELL_SSH_ALLOW_WEAKER_KNOWN_HOSTS=false
-
-env -u CONTROL_PLANE_API_KEY -u CONTROL_PLANE_TUNNEL_ID "${relay}" --check-config
-echo "Starting USB-capable relay-shell in native WSL (user: $(id -un))"
-env -u CONTROL_PLANE_API_KEY -u CONTROL_PLANE_TUNNEL_ID "${relay}" &
-relay_pid=$!
-for attempt in {1..100}; do
-    if ! kill -0 "${relay_pid}" 2>/dev/null; then
-        echo 'relay-shell exited unexpectedly' >&2
+# Install a pinned official tmux-mcp-rs release with a verified digest.
+# This binary controls a real tmux server rather than maintaining private PTYs.
+if [[ ! -x "${tmux_binary}" ]]; then
+    case "$(uname -m)" in
+        x86_64)
+            architecture=x86_64
+            checksum=6d2042b74bb1f35ef6e274a15d72a99a621fcd178c26367ed076dfd92dba786d
+            ;;
+        aarch64)
+            architecture=aarch64
+            checksum=7afd734bbec5dc825031c94181ae944bd5511c574967bae5e8f0a694db0607d9
+            ;;
+        *)
+            echo 'Unsupported Linux architecture for tmux-mcp-rs' >&2
+            exit 1
+            ;;
+    esac
+    command -v curl >/dev/null || { echo 'Install curl in WSL first.' >&2; exit 1; }
+    archive="tmux-mcp-rs-${tmux_mcp_version}-${architecture}-unknown-linux-musl.tar.gz"
+    base="https://github.com/bnomei/tmux-mcp/releases/download/${tmux_mcp_version}"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "${tmp}"' EXIT
+    echo "Installing pinned tmux-mcp-rs ${tmux_mcp_version}..."
+    curl --fail --location --silent --show-error --retry 3 "${base}/${archive}" -o "${tmp}/${archive}"
+    printf '%s  %s\n' "${checksum}" "${tmp}/${archive}" | sha256sum --check --status || {
+        echo 'tmux-mcp-rs SHA-256 verification failed; refusing to run.' >&2
         exit 1
-    fi
-    if (echo >/dev/tcp/127.0.0.1/"${port}") 2>/dev/null; then break; fi
-    if [[ "${attempt}" == 100 ]]; then echo 'relay-shell did not open its port' >&2; exit 1; fi
-    sleep 0.1
-done
+    }
+    tar -xzf "${tmp}/${archive}" -C "${tmp}" tmux-mcp-rs
+    install -m 0700 "${tmp}/tmux-mcp-rs" "${tmux_binary}"
+    rm -rf "${tmp}"
+    trap - EXIT
+fi
 
-export MCP_SERVER_URL="http://127.0.0.1:${port}/mcp"
+# This dedicated socket contains only agent-created sessions. Other user tmux
+# servers and their sessions remain untouched. Config is generated if missing
+# and can be edited by the local operator afterwards.
+if [[ ! -e "${config}" ]]; then
+    python3 - "${socket}" "${config}" <<'PYCONFIG'
+import json
+import pathlib
+import sys
+socket, filename = sys.argv[1:]
+config = f"""[shell]
+type = "bash"
+
+[security]
+enabled = true
+allowed_sockets = [{json.dumps(socket)}]
+allow_raw_mode = false
+
+[security.tools]
+mode = "allow"
+items = ["@read", "@execute", "@create", "@split", "@rename", "@move", "@interactive", "@special-keys", "@kill"]
+
+[tracking]
+completed_retention_minutes = 240
+completed_max_entries = 1000
+tracking_deadline_seconds = 600
+"""
+pathlib.Path(filename).write_text(config)
+PYCONFIG
+    chmod 0600 "${config}"
+fi
+
+# tmux daemon survives MCP or tunnel restarts; no shared terminal pane is
+# reused between separate agent tasks unless the agent explicitly chooses it.
+if ! tmux -S "${socket}" has-session -t =workspace 2>/dev/null; then
+    tmux -S "${socket}" -f /dev/null new-session -d -s workspace -c "${HOME}"
+fi
+
+# A no-arguments entrypoint avoids quoting paths in MCP_COMMAND. The wrapper
+# removes tunnel credentials before starting the model-facing stdio process.
+cat > "${state}/bin/tmux-mcp-launch" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+unset CONTROL_PLANE_API_KEY CONTROL_PLANE_TUNNEL_ID
+state="${HOME}/.local/share/dev-shell-mcp-native"
+exec "${state}/bin/tmux-mcp-rs" --socket "${state}/tmux.sock" --config "${state}/tmux-mcp.toml"
+SH
+chmod 0700 "${state}/bin/tmux-mcp-launch"
+export PATH="${state}/bin:${PATH}"
+
+unset MCP_SERVER_URL
+export MCP_COMMAND=tmux-mcp-launch
 export MCP_OAUTH_DISCOVERY=disabled
+export MCP_STDIO_FAILURE_POLICY=restart
 export HEALTH_LISTEN_ADDR=127.0.0.1:8081
 export ALLOW_REMOTE_UI=false
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 export LOG_FORMAT="${LOG_FORMAT:-struct-text}"
-echo 'Starting outbound MCP tunnel. Press Ctrl+C to stop both processes.'
-"${tunnel}" run &
-tunnel_pid=$!
-wait -n "${relay_pid}" "${tunnel_pid}"
+echo 'Ready: tmux MCP will run over tunnel stdio.'
+echo 'You can watch the workspace session using wslc/watch-wsl.cmd.'
+echo 'For parallel work, create a separate tmux session or pane for each task.'
+echo 'Starting outbound tunnel. Press Ctrl+C to stop the tunnel (tmux sessions persist).'
+exec "${tunnel}" run
