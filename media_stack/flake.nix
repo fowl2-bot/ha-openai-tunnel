@@ -21,7 +21,7 @@
           rev = "76651e4078f8c9b6117fdc7337b4df644ae1ba15";
           hash = "sha256-CiLoUDK/5ACGlCywWg4JU389PopN6itydVrjEf8Eop4=";
         };
-        vendorHash = lib.fakeHash;
+        vendorHash = "sha256-IQRGqkFIFro4ynIV7zT85VdL29MvhydVyg9iuCPnalg=";
         postPatch = ''
           mkdir -p cmd/haos-wire
           cp ${./arrsenal-adapter/main.go} cmd/haos-wire/main.go
