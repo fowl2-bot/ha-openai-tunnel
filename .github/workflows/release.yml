@@ -9,7 +9,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: haos-release-main
+  # CI runs for different PRs do not block the serial main release queue.
+  # GitHub's default single pending slot replaces older runs, silently
+  # skipping app release/tag generation under concurrent PR activity.
+  group: ${{ github.event_name == 'push' && 'haos-release-main' || format('haos-validate-pr-{0}', github.event.pull_request.number) }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
