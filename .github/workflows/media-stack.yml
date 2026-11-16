@@ -59,8 +59,10 @@ jobs:
           git diff --exit-code -- flake.lock
           nix build -L --show-trace .#mediaImage --out-link result
           docker load -i result
-      - name: Boot and exercise six-service image
+      - name: Boot and exercise six-service image without password
         run: IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
+      - name: Exercise optional standalone-UI password setup
+        run: MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD=true IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
 
   publish:
     if: >-
