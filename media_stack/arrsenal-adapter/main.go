@@ -140,6 +140,9 @@ func apply(ctx context.Context) error {
 		address := fmt.Sprintf("http://%s:%d", loopback, a.port)
 		client := wire.NewClient(address, key, "X-Api-Key")
 		report.emit(wire.EnsureRootFolder(ctx, client, "/api/v3", a.name, a.root))
+		// Prowlarr can echo the connected app's key in validation errors;
+		// ensure Arrsenal's redactor knows that secondary credential.
+		prowlarr.WithRedaction(key)
 		report.emit(wire.EnsureApplication(ctx, prowlarr, wire.ArrTarget{
 			Name: a.name, Implementation: a.name,
 			URL: address, APIKey: key, ProwlarrURL: prowlarrURL,
