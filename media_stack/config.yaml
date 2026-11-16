@@ -1,0 +1,35 @@
+name: "Media Stack (Nix, experimental)"
+version: "0.1.0"
+slug: media_stack
+description: "One experimental HAOS app with Jellyfin, Seerr, Sonarr, Radarr, Prowlarr and qBittorrent"
+url: "https://github.com/fowl2-bot/ha-openai-tunnel/tree/main/media_stack"
+arch:
+  - amd64
+stage: experimental
+startup: services
+boot: manual_only
+init: false
+image: "ghcr.io/fowl2-bot/haos-media-stack-{arch}"
+ingress: true
+ingress_port: 8099
+panel_admin: true
+panel_icon: mdi:multimedia
+panel_title: Media Stack
+map:
+  - media:rw
+ports:
+  5055/tcp: null
+  8096/tcp: null
+  8989/tcp: null
+  7878/tcp: null
+  9696/tcp: null
+  8080/tcp: null
+ports_description:
+  5055/tcp: Seerr (requires authentication setup)
+  8096/tcp: Jellyfin (requires first-run setup)
+  8989/tcp: Sonarr (requires authentication setup)
+  7878/tcp: Radarr (requires authentication setup)
+  9696/tcp: Prowlarr (requires authentication setup)
+  8080/tcp: qBittorrent (WebUI password under /data/internal)
+options: {}
+schema: {}
