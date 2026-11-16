@@ -137,8 +137,6 @@
           ln -s ${qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
           ln -s ${seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
           ln -s ${dashboardRun}/bin/media-stack-run-dashboard etc/service/dashboard/run
-          mkdir -p bin
-          ln -s ${haosWire}/bin/haos-wire bin/haos-wire
 
           cat > etc/passwd <<'EOF'
           root:x:0:0:root:/root:/bin/sh
