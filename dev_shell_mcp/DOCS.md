@@ -1,0 +1,43 @@
+# Dev Shell MCP for HAOS
+
+An isolated, persistent development shell with GitHub CLI, accessible to ChatGPT through the [OpenAI Secure MCP Tunnel](https://github.com/openai/tunnel-client). Uses the existing [relay-shell MCP server](https://github.com/rmednitzer/relay-shell) v0.5.3.
+
+This is a shell **inside the app container**, not a shell on the Home Assistant host. No privileged mode, Supervisor API, host networking or host mounts.
+
+## Install from Home Assistant UI
+
+1. Under **Settings → Apps → ⋮ → Repositories**, add `https://github.com/fowl2-bot/ha-openai-tunnel` if you haven't already.
+2. Install **Dev Shell MCP** from that repository.
+3. Create a **new tunnel**, separate from your existing Home Assistant tunnel, at [OpenAI Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels).
+4. Supply a runtime API key with **Tunnels Read + Use** and its tunnel ID in the app configuration. Start the app.
+5. Add the new tunnel to ChatGPT as a separate MCP app. Verify `server_info`, then `pwd`, `git --version`, and `gh --version` through `shell_exec`.
+
+## Sign in to GitHub
+
+From ChatGPT, use `shell_spawn` to execute:
+
+```sh
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+Use the printed GitHub device URL and code in your own browser, signing in as the dedicated development account. Follow progress with `session_recv` / `session_send`. Then execute `gh auth setup-git` and verify `gh auth status`.
+
+GitHub auth config persists in `/data/home/.config/gh`. Git repositories persist in `/data/workspace`. Audit records persist in `/data/audit`.
+
+The app runs the shell as UID 10001 and the tunnel client as UID 10002. The tunnel runtime credential is not passed into the shell environment. The MCP listener is on container loopback only; the tunnel is outbound-only. The GitHub credential remains accessible to the shell user by design.
+
+**Backup warning:** HAOS app backups include `/data` and therefore the GitHub CLI authentication. Protect backup archives accordingly.
+
+## Scope and limitations
+
+- Initial toolchain: Bash, Git, GitHub CLI, Python, curl, SSH client and jq.
+- No Docker socket or Docker-in-Docker; build and test container images through GitHub Actions.
+- `relay-shell` is deliberately permissive. Model-issued commands can delete workspace files or use the dedicated account's GitHub access. Limit the account's repository permissions.
+- PTY sessions do not survive app restarts. Workspace and credentials do.
+- No credential broker; optional future enhancement.
+- CI builds amd64 and aarch64 and runs an amd64 smoke test.
+
+### Upstream pins
+
+- Relay Shell v0.5.3, signed release commit `5657aeda770c87d9d77f7158658dbbd72bd768eb`.
+- OpenAI tunnel-client image `ghcr.io/openai/tunnel-client:v0.0.21`, matching the existing tunnel app.
