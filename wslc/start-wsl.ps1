@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $envFile = Join-Path $PSScriptRoot 'wslc.env'
 $scriptFile = Join-Path $PSScriptRoot 'start-wsl.sh'
+$compatFile = Join-Path $PSScriptRoot 'mcp-legacy-stdio.py'
 $names = @('CONTROL_PLANE_TUNNEL_ID', 'CONTROL_PLANE_API_KEY', 'LOG_LEVEL', 'LOG_FORMAT')
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     throw 'WSL not found. Install and configure a WSL2 Linux distro first.'
@@ -37,8 +38,9 @@ foreach ($required in @('CONTROL_PLANE_TUNNEL_ID', 'CONTROL_PLANE_API_KEY')) {
 # Restore inherited Windows variables when the WSL process exits.
 $forward = @($names | Where-Object { $settings.ContainsKey($_) } | ForEach-Object { "$_/u" })
 $forward += 'DEV_SHELL_WSL_SCRIPT/pu'
+$forward += 'DEV_SHELL_WSL_COMPAT_SCRIPT/pu'
 $saved = @{}
-foreach ($key in @($names) + @('DEV_SHELL_WSL_SCRIPT', 'WSLENV')) {
+foreach ($key in @($names) + @('DEV_SHELL_WSL_SCRIPT', 'DEV_SHELL_WSL_COMPAT_SCRIPT', 'WSLENV')) {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
@@ -46,6 +48,7 @@ try {
         if ($settings.ContainsKey($key)) { [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process') }
     }
     [Environment]::SetEnvironmentVariable('DEV_SHELL_WSL_SCRIPT', $scriptFile, 'Process')
+    [Environment]::SetEnvironmentVariable('DEV_SHELL_WSL_COMPAT_SCRIPT', $compatFile, 'Process')
     $add = $forward -join ':'
     $previous = $saved['WSLENV']
     [Environment]::SetEnvironmentVariable('WSLENV', $(if ($previous) { "$($previous):$add" } else { $add }), 'Process')

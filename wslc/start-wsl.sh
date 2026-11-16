@@ -163,6 +163,13 @@ if ! flock -n 9; then
     exit 1
 fi
 
+# The shipped stdio wrapper returns method-not-found for modern discovery
+# before rmcp 2.x sees it, allowing standard legacy initialize fallback.
+# Read it from the repository through WSLENV and install into the local state.
+: "${DEV_SHELL_WSL_COMPAT_SCRIPT:?Missing stdio compatibility script from Windows launcher}"
+install -m 0700 "${DEV_SHELL_WSL_COMPAT_SCRIPT}" "${state}/bin/mcp-legacy-stdio.py"
+unset DEV_SHELL_WSL_COMPAT_SCRIPT
+
 # A no-arguments entrypoint avoids quoting paths in MCP_COMMAND. The wrapper
 # removes tunnel credentials before starting the model-facing stdio process.
 cat > "${state}/bin/tmux-mcp-launch" <<'SH'
@@ -170,7 +177,7 @@ cat > "${state}/bin/tmux-mcp-launch" <<'SH'
 set -euo pipefail
 unset CONTROL_PLANE_API_KEY CONTROL_PLANE_TUNNEL_ID
 state="${HOME}/.local/share/dev-shell-mcp-native"
-exec "${state}/bin/tmux-mcp-rs" --socket "${state}/tmux.sock" --config "${state}/tmux-mcp.toml"
+exec python3 "${state}/bin/mcp-legacy-stdio.py" "${state}/bin/tmux-mcp-rs" --socket "${state}/tmux.sock" --config "${state}/tmux-mcp.toml"
 SH
 chmod 0700 "${state}/bin/tmux-mcp-launch"
 export PATH="${state}/bin:${PATH}"

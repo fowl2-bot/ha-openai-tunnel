@@ -63,6 +63,7 @@ esac
                 PATH=f"{fakebin}:" + env["PATH"],
                 CONTROL_PLANE_API_KEY="test-key",
                 CONTROL_PLANE_TUNNEL_ID="test-id",
+                DEV_SHELL_WSL_COMPAT_SCRIPT=str(LAUNCHER.parent / "mcp-legacy-stdio.py"),
             )
 
             # Simulate an old orphaned flock held by a persistent tmux daemon.
