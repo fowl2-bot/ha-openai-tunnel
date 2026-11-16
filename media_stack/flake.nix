@@ -89,14 +89,22 @@
         exec ${pkgs.python3}/bin/python3 ${./bootstrap.py}
       '';
 
+      configurator = pkgs.writeShellScriptBin "media-stack-configure" ''
+        exec ${pkgs.python3}/bin/python3 ${./configure.py}
+      '';
+
       launcher = pkgs.writeShellScriptBin "media-stack-start" ''
         set -eu
         umask 0027
         ${bootstrap}/bin/media-stack-bootstrap
         ${pkgs.runit}/bin/runsvdir /etc/service &
         supervisor=$!
+        ${configurator}/bin/media-stack-configure &
+        provisioner=$!
         stop() {
           trap - INT TERM
+          kill "$provisioner" 2>/dev/null || true
+          wait "$provisioner" 2>/dev/null || true
           for svc in dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
             ${pkgs.runit}/bin/sv -w 15 down "/etc/service/$svc" || true
           done
@@ -123,7 +131,7 @@
           haosWire
           pkgs.bash pkgs.cacert pkgs.tzdata pkgs.dockerTools.binSh
           sonarrRun radarrRun prowlarrRun
-          jellyfinRun qbittorrentRun seerrRun dashboardRun bootstrap launcher
+          jellyfinRun qbittorrentRun seerrRun dashboardRun bootstrap configurator launcher
         ];
 
         extraCommands = ''
