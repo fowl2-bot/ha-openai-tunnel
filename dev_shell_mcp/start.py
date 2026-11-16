@@ -23,17 +23,25 @@ def log(message: str) -> None:
 
 
 def read_options() -> dict[str, str]:
-    try:
-        content = json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise RuntimeError(f"cannot load Supervisor options: {exc}") from exc
+    if OPTIONS_FILE.exists():
+        # HAOS: Supervisor owns the configured credentials.
+        try:
+            content = json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"cannot load Supervisor options: {exc}") from exc
+        source = "Home Assistant app Configuration tab"
+    else:
+        # Portable OCI image (wslc / Docker): credentials are supplied with
+        # --env-file, not committed into the image or persisted in /data.
+        content = os.environ
+        source = "container environment"
     if not isinstance(content, dict):
-        raise RuntimeError("Supervisor options must be a JSON object")
+        raise RuntimeError("configuration must be a JSON object")
     options = {}
     for key in ("CONTROL_PLANE_TUNNEL_ID", "CONTROL_PLANE_API_KEY"):
         value = content.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise RuntimeError(f"configure {key} in the app Configuration tab")
+            raise RuntimeError(f"configure {key} in {source}")
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
@@ -55,7 +63,8 @@ def setup_folders() -> None:
         os.chown(path, 10001, 10001)
         path.chmod(mode)
     # Only root's launcher should ever read Supervisor-managed tunnel secrets.
-    OPTIONS_FILE.chmod(0o600)
+    if OPTIONS_FILE.exists():
+        OPTIONS_FILE.chmod(0o600)
 
 
 def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:

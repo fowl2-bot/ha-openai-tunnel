@@ -21,3 +21,21 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   RELAY_SHELL_HTTP_PORT=8098 \
   relay-shell --check-config
 '
+
+# Portable (non-HAOS) startup path reads --env-file variables when options.json is absent.
+docker run --rm --entrypoint /bin/bash \
+    -e CONTROL_PLANE_TUNNEL_ID=test-id \
+    -e CONTROL_PLANE_API_KEY=test-key \
+    "$IMAGE_TAG" -euc '
+  python - <<PY
+import runpy
+ns = runpy.run_path("/usr/local/bin/dev-shell-start.py")
+options = ns["read_options"]()
+assert options["CONTROL_PLANE_TUNNEL_ID"] == "test-id"
+assert options["CONTROL_PLANE_API_KEY"] == "test-key"
+shell, tunnel = ns["environments"](options)
+assert "CONTROL_PLANE_API_KEY" not in shell
+assert tunnel["CONTROL_PLANE_API_KEY"] == "test-key"
+print("Portable configuration and shell secret isolation OK")
+PY
+'
