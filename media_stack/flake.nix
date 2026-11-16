@@ -19,7 +19,7 @@
           owner = "Haroutio";
           repo = "arrsenal";
           rev = "76651e4078f8c9b6117fdc7337b4df644ae1ba15";
-          hash = lib.fakeHash;
+          hash = "sha256-CiLoUDK/5ACGlCywWg4JU389PopN6itydVrjEf8Eop4=";
         };
         vendorHash = lib.fakeHash;
         postPatch = ''
