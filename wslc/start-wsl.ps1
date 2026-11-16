@@ -53,7 +53,7 @@ try {
     Write-Warning 'Do not run this and the wslc container simultaneously with the same tunnel ID.'
     $args = @()
     if ($Distribution) { $args += @('--distribution', $Distribution) }
-    $args += @('--exec', 'bash', '-c', 'exec bash "$DEV_SHELL_WSL_SCRIPT"')
+    $args += @('--exec', 'bash', '-c', 'set -o pipefail; sed ''s/\r$//'' "$DEV_SHELL_WSL_SCRIPT" | bash')
     & wsl.exe @args
     if ($LASTEXITCODE -ne 0) { throw "Native WSL launcher exited with code $LASTEXITCODE" }
 } finally {

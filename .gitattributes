@@ -1,0 +1,2 @@
+# POSIX scripts must remain LF even when cloned with core.autocrlf=true.
+*.sh text eol=lf

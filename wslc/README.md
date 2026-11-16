@@ -68,3 +68,7 @@ The native WSL launcher requires a WSL2 distro with **Python 3.12+, `python3-ven
 **Important:** Both launchers read `wslc.env`. If running both simultaneously, **give native WSL a separate tunnel ID and runtime key** (or stop the WSL container) to avoid two clients claiming the same tunnel. Native WSL's shell runs as your normal Linux account and has access to that account's filesystem, network, and USB devices passed through with `usbipd-win`. Unlike the isolated `wslc` container, it is **not a security sandbox**, and processes of the same Linux user may inspect each other's credentials. Restrict use to a trusted dedicated WSL distro if possible.
 
 `wslc.env` is parsed as literal `KEY=value` entries on Windows (not executed as a shell script). Only four expected keys are forwarded using `WSLENV`; the credential is not placed into the command line or written to disk by the launcher. The WSL distribution's normal environment remains accessible to the MCP shell.
+
+### Windows line endings
+
+The native WSL launcher strips Windows CRLF characters from the Bash script while launching. The repository also forces LF for `*.sh` through `.gitattributes` so future checkouts work with `core.autocrlf=true`. A GitHub CLI update in the shared development image is also picked up by rerunning `start.cmd`; its existing named volume keeps your GitHub login.
