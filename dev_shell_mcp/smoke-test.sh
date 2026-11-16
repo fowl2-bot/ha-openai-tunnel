@@ -36,6 +36,8 @@ assert options["CONTROL_PLANE_API_KEY"] == "test-key"
 shell, tunnel = ns["environments"](options)
 assert "CONTROL_PLANE_API_KEY" not in shell
 assert tunnel["CONTROL_PLANE_API_KEY"] == "test-key"
+assert tunnel["HOME"] == "/data/tunnel-home"
+assert "CONTROL_PLANE_TUNNEL_ID" not in shell
 print("Portable configuration and shell secret isolation OK")
 PY
 '
