@@ -37,6 +37,18 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - AMD64 only for now. Existing tunnel apps remain unchanged.
 - HAOS Ingress displays the status dashboard. It does not yet proxy the six web UIs.
 
+## Reusing Arrsenal's provisioning library (in progress)
+
+We inspected both candidate controllers. [Arrsenal](https://github.com/Haroutio/arrsenal) provides a Go `internal/wire` package largely independent of Docker. Its functions already know the live API schemas for Prowlarr connections, qBittorrent download clients, Sonarr/Radarr root folders, Jellyfin first-run setup and Seerr onboarding. Its code is MIT licensed. [Media Stack](https://github.com/mploschiavo/mediaserver) has broader service contracts and verification, but its controller also carries more Compose/Kubernetes and platform orchestration assumptions; its source is AGPL-3.0.
+
+**Decision for this PoC:** reuse Arrsenal's existing API code, not its installer and not a wholesale fork. We pin upstream source to commit `76651e4078f8c9b6117fdc7337b4df644ae1ba15`. Because Go's `internal` import rules prevent a foreign module importing `internal/wire`, CI places [our adapter](arrsenal-adapter/main.go) under the pinned upstream checkout's `cmd/haos-wire` directory before compiling. It cannot launch Docker or change Supervisor settings.
+
+The adapter currently maps Prowlarr→Sonarr/Radarr, Sonarr/Radarr→qBittorrent, and movie/TV root folders to our single-container loopback ports and shared `/media/media-stack` paths. The existing Arrsenal operations are **additive by name**, so the adapter does not delete other app connections. The adapter's `--plan` mode is read-only and needs no credentials. Applying changes requires both `--apply` and `MEDIA_WIRING_APPLY=true` intentionally; it is not wired into the running image. The CI build proves source compatibility, **not** live API wiring.
+
+Remaining integration work: package a pinned build of the adapter in the OCI closure, run a mocked API integration test and qBittorrent login check, then adapt Arrsenal's `EnsureJellyfin` and `EnsureSeerr` lanes with explicitly provisioned admin credentials. Do not silently enable automatic setup, expose UIs, or clobber adopted state before those security and rollback tests. Retain the upstream MIT attribution in any distributed image.
+
+**Possible upstream improvement:** extract the Go wiring package into a reusable public module with configurable service URLs and paths, removing the need for an adapter to live inside the upstream module. A downstream whole-repository fork would be justified only if upstream rejects a required change.
+
 ## Required before claiming a fully configured distribution
 
 1. CI validates all six processes on cold and recreated containers, then a disposable HAOS installation confirms startup.
