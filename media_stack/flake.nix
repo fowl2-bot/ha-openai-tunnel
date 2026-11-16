@@ -26,6 +26,7 @@
           mkdir -p cmd/haos-wire
           cp ${./arrsenal-adapter/main.go} cmd/haos-wire/main.go
           ${pkgs.python3}/bin/python3 ${./arrsenal-adapter/patch_jellyfin12.py} internal/wire/jellyfin.go
+          ${pkgs.python3}/bin/python3 ${./arrsenal-adapter/patch_seerr35.py} internal/wire/jellyseerr.go
         '';
         subPackages = [ "cmd/haos-wire" ];
         doCheck = false; # Upstream Go tests run independently in CI.
