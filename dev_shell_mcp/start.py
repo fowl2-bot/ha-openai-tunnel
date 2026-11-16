@@ -62,6 +62,11 @@ def setup_folders() -> None:
         path.mkdir(parents=True, exist_ok=True)
         os.chown(path, 10001, 10001)
         path.chmod(mode)
+    # Keep the tunnel's own state separate from model-visible workspace/config.
+    tunnel_home = DATA_DIR / "tunnel-home"
+    tunnel_home.mkdir(parents=True, exist_ok=True)
+    os.chown(tunnel_home, 10002, 10002)
+    tunnel_home.chmod(0o700)
     # Only root's launcher should ever read Supervisor-managed tunnel secrets.
     if OPTIONS_FILE.exists():
         OPTIONS_FILE.chmod(0o600)
@@ -89,6 +94,8 @@ def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str
         "RELAY_SHELL_SSH_ALLOW_WEAKER_KNOWN_HOSTS": "false",
     }
     tunnel = {**base,
+        "HOME": "/data/tunnel-home",
+        "XDG_CONFIG_HOME": "/data/tunnel-home/.config",
         "CONTROL_PLANE_TUNNEL_ID": options["CONTROL_PLANE_TUNNEL_ID"],
         "CONTROL_PLANE_API_KEY": options["CONTROL_PLANE_API_KEY"],
         "MCP_SERVER_URL": f"http://127.0.0.1:{PORT}/mcp",
