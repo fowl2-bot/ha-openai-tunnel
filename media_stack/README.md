@@ -1,0 +1,62 @@
+# Media Stack: one Home Assistant OS app (experimental)
+
+**One versioned Supervisor app / one Nix-built OCI image / six separate supervised processes.**
+**Status: experimental. Do not replace existing media apps or libraries.**
+
+The first image contains:
+
+| Component | Port | State | Purpose |
+| --- | --- | --- | --- |
+| Seerr | 5055 | /data/seerr | Requests |
+| Jellyfin | 8096 | /data/jellyfin | Playback |
+| Sonarr | 8989 | /data/sonarr | TV |
+| Radarr | 7878 | /data/radarr | Movies |
+| Prowlarr | 9696 | /data/prowlarr | Indexers |
+| qBittorrent-nox | 8080 | /data/qbittorrent | Download client |
+| HAOS ingress dashboard | 8099 | stateless | Status |
+
+Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-root UID and shares group 2100 for media files. Bootstrap creates persistent directories and random per-*arr API keys **only once**. Keys do not appear in Git, the Nix store or image layers. The dashboard is HAOS administrator Ingress only and never displays credentials.
+
+## First-run and security
+
+- **Component TCP ports are UNPUBLISHED by default** in the HAOS manifest. Enable only a needed port in HAOS Network settings after checking authentication and LAN exposure.
+- Supervisor's Ingress protects the status dashboard; it does **not** automatically protect published component ports.
+- *arr API authentication is supplied from private files under `/data/internal` at startup.
+- qBittorrent bootstrap generates a PBKDF2 WebUI password in private state, but a real WebUI login test is still required.
+- **Jellyfin and Seerr first-run user setup are not yet automated.** Do not expose their UIs beyond trusted networks until configured.
+- Shared media paths live under `/media/media-stack/{downloads,movies,tv}`. HAOS maps the media folder read/write. Don't migrate any real media without storage/permissions review and backups.
+- The prototype has **no VPN or torrent kill switch**; do not assume download traffic is protected.
+- No privileged Docker, Docker socket, host PID access or writable host cgroups requested.
+
+## Build and release
+
+- The committed `flake.lock` pins nixpkgs. `flake.nix` produces one OCI archive.
+- The dedicated [image CI](../.github/workflows/media-stack.yml) checks six services, API authorization, persistence and recreation.
+- The shared HAOS release workflow versions the app; after a successful main release, the media workflow builds/tests the image, labels it with the exact app version, and publishes `ghcr.io/fowl2-bot/haos-media-stack-amd64:<version>`.
+- **The GHCR package needs public visibility for anonymous HAOS pulls.** Verify visibility after first publication.
+- AMD64 only for now. Existing tunnel apps remain unchanged.
+- HAOS Ingress displays the status dashboard. It does not yet proxy the six web UIs.
+
+## Required before claiming a fully configured distribution
+
+1. CI validates all six processes on cold and recreated containers, then a disposable HAOS installation confirms startup.
+2. Wire Prowlarr to Sonarr/Radarr and the *arrs to qBittorrent, libraries/downloads and sensible profiles. Reuse Nixflix or Arrsenal's existing API patterns.
+3. Initialize Jellyfin admin/library and Seerr Jellyfin/*arr connections securely, retaining existing state.
+4. Make UIs accessible safely through authenticated ingress routing or explicitly protected, opt-in network ports.
+5. Verify qBittorrent WebUI login; later design VPN isolation carefully.
+6. Test app/image upgrades, database migration, consistent backup, restore and rollback.
+
+## Prior art reviewed (2026-11-16)
+
+| Project | Reuse | Main distinction |
+| --- | --- | --- |
+| [Arrsenal](https://github.com/Haroutio/arrsenal) (MIT, Go) | Automatic wiring of Jellyfin, *arrs, Seerr and download clients; TRaSH profiles | Installs separate Docker Compose services, not one Supervisor app; excellent wiring reference |
+| [Media Stack](https://github.com/mploschiavo/mediaserver) (AGPL-3.0) | Declarative controller with tested integration and SSO | Targets Compose/Kubernetes; check license before copying code |
+| [arr-in-one](https://github.com/thespad/docker-arr-in-one) | Multi-process *arr packaging precedent | Doesn't bundle the complete request/player/downloader stack |
+| [Nixflix](https://github.com/kiriwalawren/nixflix) | Nix modules and declarative API configuration | NixOS/systemd assumptions; [our extraction experiment](../experiments/nixflix-config/README.md) works without systemd |
+| [Nixarr](https://github.com/nix-media-server/nixarr) | Media modules and declarative Nix integration | A NixOS stack |
+| [alexbelgium HAOS apps](https://github.com/alexbelgium/hassio-addons) | Existing individual HAOS packaging and ingress precedent | Several separate Supervisor apps requiring inter-app configuration |
+
+**The useful gap is a single, pinned, tested and preconnected HAOS app — not a new media API framework.** The first image is a packaging/bootstrapping PoC, not yet the final preconnected experience.
+
+See [media-stack design](../docs/media-stack/README.md) and [credential provisioning research](../docs/media-stack/provisioning.md).
