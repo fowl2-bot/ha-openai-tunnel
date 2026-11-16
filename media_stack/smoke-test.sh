@@ -14,6 +14,7 @@ trap cleanup EXIT
 mkdir -p "$test_dir/data" "$test_dir/media"
 start() {
   docker run -d --name "$name" \
+    -e MEDIA_STACK_AUTO_CONFIGURE=true \
     --mount "type=bind,src=$test_dir/data,dst=/data" \
     --mount "type=bind,src=$test_dir/media,dst=/media/media-stack" \
     -p 127.0.0.1:18099:8099 \
@@ -89,7 +90,22 @@ test_wiring() {
     [[ "$ready" == 1 ]] || { echo "HTTP $port$path not ready" >&2; return 1; }
   done
 
-  docker exec -e MEDIA_WIRING_APPLY=true "$name" /bin/haos-wire --apply
+  # Real HAOS startup must launch onboarding automatically, without docker exec.
+  # Do not invoke --apply directly here: that would mask a broken startup hook.
+  local provision_state=""
+  for attempt in $(seq 1 150); do
+    provision_state="$(docker exec "$name" cat /data/status/provisioning.json 2>/dev/null || true)"
+    if [[ "$provision_state" == *'"complete"'* ]]; then
+      echo "Automatic first-run provisioning completed"
+      break
+    fi
+    if [[ "$provision_state" == *'"failed"'* ]]; then
+      echo "Automatic provisioning reported failure" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  [[ "$provision_state" == *'"complete"'* ]] || { echo "Automatic provisioning timeout" >&2; return 1; }
 
   # Verify persisted first-run onboarding and cross-service API configuration.
   curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
