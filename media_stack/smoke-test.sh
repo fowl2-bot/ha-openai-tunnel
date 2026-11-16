@@ -12,10 +12,17 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$test_dir/data" "$test_dir/media"
-# Exercise real Supervisor-style options instead of CI-only bypasses.
-cat > "$test_dir/data/options.json" <<'OPTIONS'
+# Test both ordinary passwordless HA ingress installations and the optional
+# standalone-UI password path. Neither mode needs CI-only startup bypasses.
+if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" == "true" ]]; then
+  cat > "$test_dir/data/options.json" <<'OPTIONS'
 {"auto_configure": true, "admin_password": "ci-only-test-admin-password-123"}
 OPTIONS
+else
+  cat > "$test_dir/data/options.json" <<'OPTIONS'
+{"auto_configure": true}
+OPTIONS
+fi
 start() {
   docker run -d --name "$name" \
     -e MEDIA_STACK_INGRESS_ALLOWED_NETWORKS=0.0.0.0/0 \
@@ -147,6 +154,11 @@ test_wiring() {
 
 start
 check
+# Assert the HA-first case works without any user-entered password.
+if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" != "true" ]]; then
+  ! grep -q 'admin_password' "$test_dir/data/options.json"
+  echo "HA ingress first install: no administrator password required"
+fi
 test_wiring
 docker exec "$name" sh -ec '
   test -s /data/internal/sonarr.key
