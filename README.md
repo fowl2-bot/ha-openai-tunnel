@@ -10,7 +10,7 @@ You don't need router port forwarding, a public Home Assistant URL, or a manuall
 
 ## Other experiments and design discussions
 
-This repository also hosts a disposable systemd/cgroup feasibility probe and a proposed Nix-based Jellyfin/*arr stack on HAOS. For Codex continuation, start with the [media-stack design handoff](docs/media-stack/README.md), including [open questions](docs/media-stack/open-questions.md). A broader repository name (e.g. `haos-apps`) has been proposed; no rename is assumed by these docs.
+This repository also hosts a disposable systemd/cgroup feasibility probe and a proposed Nix-based Jellyfin/*arr stack on HAOS. Candidate upstream issues and design questions are tracked separately in the [upstream discussion backlog](docs/upstream-backlog.md); speculative ideas are not automatically feature requests. For Codex continuation, start with the [media-stack design handoff](docs/media-stack/README.md), including [open questions](docs/media-stack/open-questions.md). A broader repository name (e.g. `haos-apps`) has been proposed; no rename is assumed by these docs.
 
 ## Is this the right option?
 
