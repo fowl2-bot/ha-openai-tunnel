@@ -20,6 +20,9 @@ start() {
     -p 127.0.0.1:18989:8989 \
     -p 127.0.0.1:17878:7878 \
     -p 127.0.0.1:19696:9696 \
+    -p 127.0.0.1:18080:8080 \
+    -p 127.0.0.1:18096:8096 \
+    -p 127.0.0.1:15055:5055 \
     "$IMAGE_TAG"
 }
 
@@ -64,8 +67,57 @@ PY
   done
 }
 
+test_wiring() {
+  # A manual dry-run cannot read credentials or mutate services.
+  docker exec "$name" /bin/haos-wire --plan
+  if docker exec "$name" /bin/haos-wire --apply >/dev/null 2>&1; then
+    echo "Wiring unexpectedly ran without opt-in" >&2
+    return 1
+  fi
+
+  # Wait for the *actual* Jellyfin and Seerr HTTP APIs, not only TCP listens.
+  for spec in "18096:/System/Info/Public" "15055:/api/v1/settings/public"; do
+    IFS=: read -r port path <<< "$spec"
+    ready=0
+    for attempt in $(seq 1 90); do
+      if curl -fsS --max-time 3 -o /dev/null "http://127.0.0.1:$port$path"; then
+        ready=1
+        break
+      fi
+      sleep 2
+    done
+    [[ "$ready" == 1 ]] || { echo "HTTP $port$path not ready" >&2; return 1; }
+  done
+
+  docker exec -e MEDIA_WIRING_APPLY=true "$name" /bin/haos-wire --apply
+
+  # Verify persisted first-run onboarding and cross-service API configuration.
+  curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["initialized"] is True, d; print("Seerr initialized")'
+
+  local prowlarr_key sonarr_key radarr_key
+  prowlarr_key="$(docker exec "$name" cat /data/internal/prowlarr.key)"
+  sonarr_key="$(docker exec "$name" cat /data/internal/sonarr.key)"
+  radarr_key="$(docker exec "$name" cat /data/internal/radarr.key)"
+
+  curl -fsS --max-time 6 -H "X-Api-Key: $prowlarr_key" \
+    http://127.0.0.1:19696/api/v1/applications |
+    python3 -c 'import json,sys; names={a["name"] for a in json.load(sys.stdin)}; assert {"Sonarr","Radarr"} <= names, names; print("Prowlarr: both arr connections")'
+
+  for spec in "sonarr:18989:tv" "radarr:17878:movies"; do
+    IFS=: read -r service port category <<< "$spec"
+    local key
+    if [[ "$service" == sonarr ]]; then key="$sonarr_key"; else key="$radarr_key"; fi
+    curl -fsS --max-time 6 -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/v3/downloadclient" |
+      python3 -c 'import json,sys; names={a["name"] for a in json.load(sys.stdin)}; assert "qBittorrent" in names, names; print("arr: qBittorrent configured")'
+    curl -fsS --max-time 6 -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/v3/rootfolder" |
+      python3 -c "import json,sys; p={a['path'] for a in json.load(sys.stdin)}; assert '/media/media-stack/$category' in p,p; print('arr: shared library root configured')"
+  done
+}
+
 start
 check
+test_wiring
 docker exec "$name" sh -ec '
   test -s /data/internal/sonarr.key
   test -s /data/internal/radarr.key
@@ -81,6 +133,7 @@ docker stop --time 25 "$name"
 docker rm "$name"
 start
 check
+test_wiring
 after="$(docker exec "$name" sha256sum /data/internal/sonarr.key /data/internal/radarr.key /data/internal/prowlarr.key)"
 [[ "$before" == "$after" ]] || { echo "API keys changed after recreation" >&2; exit 1; }
 echo "Persistent identities preserved across full-container recreation"
