@@ -49,11 +49,13 @@ try {
     $add = $forward -join ':'
     $previous = $saved['WSLENV']
     [Environment]::SetEnvironmentVariable('WSLENV', $(if ($previous) { "$($previous):$add" } else { $add }), 'Process')
-    Write-Host 'Starting native WSL shell MCP. Press Ctrl+C to stop. No GitHub login required.'
+    Write-Host 'Starting native WSL shell MCP. No GitHub login required.'
     Write-Warning 'Do not run this and the wslc container simultaneously with the same tunnel ID.'
     $args = @()
     if ($Distribution) { $args += @('--distribution', $Distribution) }
     $args += @('--exec', 'bash', '-c', 'set -o pipefail; sed ''s/\r$//'' "$DEV_SHELL_WSL_SCRIPT" | bash')
+    Write-Host 'Please wait: starting WSL and preparing the MCP service...'
+    Write-Host 'First launch may install dependencies. Press Ctrl+C to stop once running.'
     & wsl.exe @args
     if ($LASTEXITCODE -ne 0) { throw "Native WSL launcher exited with code $LASTEXITCODE" }
 } finally {
