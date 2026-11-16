@@ -2,6 +2,11 @@
 # Sourced from /command/with-contenv. Validate origin before templating.
 set -eu
 : "${HA_OAUTH_ORIGIN:=http://dawnha.local}"
+: "${HA_OAUTH_LOCAL_TLS_BRIDGE:=false}"
+case "$HA_OAUTH_LOCAL_TLS_BRIDGE" in
+    true|false) ;;
+    *) echo "oauth_setup: HA_OAUTH_LOCAL_TLS_BRIDGE must be true or false" >&2; exit 1 ;;
+esac
 HA_OAUTH_ORIGIN="${HA_OAUTH_ORIGIN%/}"
 case "$HA_OAUTH_ORIGIN" in
     http://*) HA_OAUTH_SCHEME=http; authority="${HA_OAUTH_ORIGIN#http://}" ;;
@@ -44,7 +49,7 @@ fi
 # does not resolve tailnet hostnames. Pin only the configured HTTPS .ts.net
 # issuer in this container. Never change Docker/HAOS DNS or disable TLS checks.
 # Re-resolved on every app start; a changed tailnet address needs a restart.
-if [ "$HA_OAUTH_SCHEME" = "https" ]; then
+if [ "$HA_OAUTH_SCHEME" = "https" ] && [ "$HA_OAUTH_LOCAL_TLS_BRIDGE" != "true" ]; then
     case "$host" in
         *.ts.net)
             magicdns_reply="$(timeout 5 nslookup "$host" 100.100.100.100 2>/dev/null || true)"
@@ -96,4 +101,46 @@ sed -e "s|__HA_LISTEN_PORT__|$listen_port|g" \
     -e "s|__HA_OAUTH_HOST__|$host|g" \
     -e "s|__HA_OAUTH_AUTHORITY__|$upstream_authority|g" \
     /etc/nginx/http.d/default.conf.template > /etc/nginx/http.d/default.conf
+
+# When Serve is interface-bound, HTTPS cannot hairpin from this Docker bridge.
+# Keep the advertised HTTPS issuer unchanged, but resolve it to an isolated
+# local TLS listener *inside this app only*. Generate a fresh, short-scoped
+# private CA and matching leaf at startup. Delete the CA signing key before
+# starting the client; the client trusts only the resulting CA certificate
+# in addition to its normal system trust. Browser HTTPS still uses Serve.
+if [ "$HA_OAUTH_LOCAL_TLS_BRIDGE" = "true" ]; then
+    tls_dir=/run/oauth-loopback
+    (umask 077; mkdir -p "$tls_dir")
+    openssl req -x509 -new -nodes -newkey ec \
+        -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.pem" \
+        -days 367 -subj '/CN=OAuth tunnel app loopback CA' \
+        -addext 'basicConstraints=critical,CA:TRUE' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' >/dev/null 2>&1
+    openssl req -new -nodes -newkey ec \
+        -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$tls_dir/server.key" -out "$tls_dir/server.csr" \
+        -subj "/CN=$host" >/dev/null 2>&1
+    printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' \
+        "$host" > "$tls_dir/server.ext"
+    openssl x509 -req -in "$tls_dir/server.csr" \
+        -CA "$tls_dir/ca.pem" -CAkey "$tls_dir/ca.key" \
+        -set_serial 1 -out "$tls_dir/server.pem" \
+        -days 366 -sha256 -extfile "$tls_dir/server.ext" >/dev/null 2>&1
+    rm -f "$tls_dir/ca.key" "$tls_dir/server.csr" "$tls_dir/server.ext"
+    chmod 600 "$tls_dir/server.key"
+    openssl verify -CAfile "$tls_dir/ca.pem" \
+        -verify_hostname "$host" "$tls_dir/server.pem" >/dev/null
+    sed -e "s|__HA_OAUTH_HOST__|$host|g" \
+        -e "s|__HA_OAUTH_AUTHORITY__|$upstream_authority|g" \
+        /etc/nginx/http.d/oauth-local-tls.conf.template \
+        > /etc/nginx/http.d/oauth-local-tls.conf
+    # No other app or tailnet node receives this hostname override or CA.
+    printf '127.0.0.1 %s\n' "$host" >> /etc/hosts
+    CA_BUNDLE="$tls_dir/ca.pem"
+    export CA_BUNDLE
+    printf 'oauth_tls bridge=enabled transport=container_loopback tls_verified=yes\n'
+    printf 'oauth_dns hosts_override=loopback host=%s\n' "$host"
+fi
+
 printf 'oauth_setup: issuer=%s mcp=%s mode=%s\n' "$HA_OAUTH_ORIGIN" "$MCP_SERVER_URL" "$HA_OAUTH_SCHEME"
