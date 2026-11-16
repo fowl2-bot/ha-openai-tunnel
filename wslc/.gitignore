@@ -1,1 +1,3 @@
 wslc.env
+.deploy-state-*.json
+.deploy-state-*.json.tmp
