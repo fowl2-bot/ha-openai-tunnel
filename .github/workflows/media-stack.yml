@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Test local state bootstrap
+        run: python3 -m unittest discover -s media_stack -p 'test_*.py' -v
       - uses: cachix/install-nix-action@v31
       - name: Build Nix image
         working-directory: media_stack
