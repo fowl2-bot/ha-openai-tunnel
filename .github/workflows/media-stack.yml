@@ -37,6 +37,7 @@ jobs:
         run: |
           mkdir -p third_party/arrsenal/cmd/haos-wire
           cp media_stack/arrsenal-adapter/main.go third_party/arrsenal/cmd/haos-wire/main.go
+          python3 media_stack/arrsenal-adapter/patch_jellyfin12.py third_party/arrsenal/internal/wire/jellyfin.go
           cd third_party/arrsenal
           go test ./internal/wire ./cmd/haos-wire
           go build -o "$RUNNER_TEMP/haos-wire" ./cmd/haos-wire
