@@ -1,5 +1,5 @@
 name: OpenAI Secure MCP Tunnel (OAuth Test)
-version: "0.1.22"
+version: "0.1.23"
 slug: openai_tunnel_oauth
 description: Separate, experimental per-user OAuth tunnel for Home Assistant
 url: https://github.com/fowl2-bot/ha-openai-tunnel
@@ -22,12 +22,14 @@ boot: manual
 options:
   CONTROL_PLANE_TUNNEL_ID: null
   HA_OAUTH_ORIGIN: http://dawnha.local
+  HA_OAUTH_LOCAL_TLS_BRIDGE: false
   LOG_LEVEL: info
   LOG_FORMAT: struct-text
 schema:
   CONTROL_PLANE_TUNNEL_ID: str
   CONTROL_PLANE_API_KEY: password
   HA_OAUTH_ORIGIN: str
+  HA_OAUTH_LOCAL_TLS_BRIDGE: bool
   # Deprecated option from <= 0.1.12. Accepted but ignored at startup.
   MCP_SERVER_URL: str?
   LOG_LEVEL: list(debug|info|warn|error)
