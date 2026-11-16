@@ -40,6 +40,9 @@ jobs:
           python3 media_stack/arrsenal-adapter/patch_jellyfin12.py \
             third_party/arrsenal/internal/wire/jellyfin.go \
             third_party/arrsenal/internal/wire/jellyfin_test.go
+          python3 media_stack/arrsenal-adapter/patch_seerr35.py \
+            third_party/arrsenal/internal/wire/jellyseerr.go \
+            third_party/arrsenal/internal/wire/jellyseerr_test.go
           cd third_party/arrsenal
           go test ./internal/wire ./cmd/haos-wire
           go build -o "$RUNNER_TEMP/haos-wire" ./cmd/haos-wire
