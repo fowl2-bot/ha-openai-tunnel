@@ -31,10 +31,10 @@ def mkdir(path: Path, mode: int, uid: int | None = None) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise RuntimeError(f"Unsafe directory symlink: {path}")
-    if os.geteuid() == 0:
-        if uid is not None:
-            os.chown(path, uid, GROUP)
-        os.chmod(path, mode)
+    if os.geteuid() == 0 and uid is not None:
+        os.chown(path, uid, GROUP)
+    # Even when tested without root, created credential directories must be private.
+    os.chmod(path, mode)
 
 
 def secret(path: Path, length: int = 32) -> str:
