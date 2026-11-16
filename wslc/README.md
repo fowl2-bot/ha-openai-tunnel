@@ -61,9 +61,18 @@ WSL containers currently have no supported `--device`/USB passthrough. A device 
 ## Double-click launchers
 
 - **`wslc/start.cmd`** runs the existing `start.ps1` with `-ExecutionPolicy Bypass` for this invocation only. Extra arguments are passed through (for example `start.cmd -ForceRebuild`). It does not modify Windows' persistent execution policy.
-- **`wslc/start-wsl.cmd`** starts a **separate native WSL** relay-shell + OpenAI tunnel using the **same** `wslc.env`, with no container, GitHub CLI, or elevated Windows shell required. Optional: `start-wsl.cmd -Distribution Ubuntu` to select the WSL distribution. Press Ctrl+C to stop.
+- **`wslc/start-wsl.cmd`** starts a **separate native WSL** tmux-backed MCP server and OpenAI tunnel using the **same** `wslc.env`, with no container or GitHub CLI required. Optional: `start-wsl.cmd -Distribution Ubuntu`. Press Ctrl+C to stop the tunnel (existing tmux sessions continue).
+- **`wslc/watch-wsl.cmd`** opens the `workspace` tmux session in **read-only mode** from Windows Terminal. Optional: `watch-wsl.cmd -Session carplay` or `-Distribution Ubuntu`. Detach with `Ctrl+B`, then `D`. Use `-Writable` to take control explicitly.
 
-The native WSL launcher requires a WSL2 distro with **Python 3.12+, `python3-venv`, `curl`, and coreutils**. On first run it installs pinned `relay-shell==0.5.3` in `~/.local/share/dev-shell-mcp-native/venv` and downloads the pinned OpenAI tunnel runtime v0.0.21, checking the official release SHA-256 checksum. Later launches reuse these files. No WSL GitHub authentication is required.
+The native WSL launcher requires **tmux 3.0+, python3, curl, tar, and coreutils and util-linux** (on Ubuntu: `sudo apt update && sudo apt install tmux python3 curl`). On first run it downloads the pinned, checksum-verified `tmux-mcp-rs v0.6.0` prebuilt binary and the pinned OpenAI tunnel runtime v0.0.21. Later launches reuse these files. No WSL GitHub authentication is required.
+
+The tunnel launches `tmux-mcp-rs` through native **stdio MCP** (`MCP_COMMAND`), so no HTTP bridge or additional TCP listener is required. It uses a dedicated Unix tmux socket at `~/.local/share/dev-shell-mcp-native/tmux.sock` and a local config file at `~/.local/share/dev-shell-mcp-native/tmux-mcp.toml`. The initial `workspace` session is created automatically. Create separate named sessions or panes for parallel tasks, and attach independently with `watch-wsl.cmd -Session <name>`. **One tracked command per pane at a time**; terminals have independent shell state but share the underlying WSL filesystem and user account. Use separate Git worktrees for simultaneous development against one repository.
+
+Stop the old native WSL launcher before switching from relay-shell to tmux-mcp-rs. New launches use a local `flock` lock to refuse duplicate native tunnel processes.
+
+The tmux server persists after the MCP/tunnel process exits, until its last session is closed or the WSL distribution stops. You can restart `start-wsl.cmd` to reconnect without losing tmux sessions. Tracking state in `tmux-mcp-rs` may not survive a restart; shell processes continue in tmux.
+
+The default policy restricts the MCP server to the dedicated socket and advertises a bounded set of tmux tools, but allows ordinary shell commands and interactive keys. Native WSL is **not a sandbox**. Do not treat terminal capture as secret-safe audit logging.
 
 **Important:** Both launchers read `wslc.env`. If running both simultaneously, **give native WSL a separate tunnel ID and runtime key** (or stop the WSL container) to avoid two clients claiming the same tunnel. Native WSL's shell runs as your normal Linux account and has access to that account's filesystem, network, and USB devices passed through with `usbipd-win`. Unlike the isolated `wslc` container, it is **not a security sandbox**, and processes of the same Linux user may inspect each other's credentials. Restrict use to a trusted dedicated WSL distro if possible.
 
