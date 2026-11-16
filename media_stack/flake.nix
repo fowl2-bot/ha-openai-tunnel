@@ -9,6 +9,28 @@
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib;
 
+      # Arrsenal's HTTP provisioning logic is a reusable MIT-licensed Go
+      # package. We build only our adapter inside its pinned source tree:
+      # no Docker/Compose/host-control binaries or services are included.
+      haosWire = pkgs.buildGoModule {
+        pname = "haos-media-wire";
+        version = "0.1.0";
+        src = pkgs.fetchFromGitHub {
+          owner = "Haroutio";
+          repo = "arrsenal";
+          rev = "76651e4078f8c9b6117fdc7337b4df644ae1ba15";
+          hash = lib.fakeHash;
+        };
+        vendorHash = lib.fakeHash;
+        postPatch = ''
+          mkdir -p cmd/haos-wire
+          cp ${./arrsenal-adapter/main.go} cmd/haos-wire/main.go
+        '';
+        subPackages = [ "cmd/haos-wire" ];
+        doCheck = false; # Upstream Go tests run independently in CI.
+        meta.license = lib.licenses.mit;
+      };
+
       mkService = name: body:
         pkgs.writeShellScriptBin "media-stack-run-${name}" ''
           set -eu
@@ -96,6 +118,7 @@
           pkgs.sonarr pkgs.radarr pkgs.prowlarr
           pkgs.jellyfin pkgs.seerr pkgs.qbittorrent-nox
           pkgs.runit pkgs.tini pkgs.python3 pkgs.coreutils
+          haosWire
           pkgs.bash pkgs.cacert pkgs.tzdata pkgs.dockerTools.binSh
           sonarrRun radarrRun prowlarrRun
           jellyfinRun qbittorrentRun seerrRun dashboardRun bootstrap launcher
@@ -114,6 +137,8 @@
           ln -s ${qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
           ln -s ${seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
           ln -s ${dashboardRun}/bin/media-stack-run-dashboard etc/service/dashboard/run
+          mkdir -p bin
+          ln -s ${haosWire}/bin/haos-wire bin/haos-wire
 
           cat > etc/passwd <<'EOF'
           root:x:0:0:root:/root:/bin/sh
