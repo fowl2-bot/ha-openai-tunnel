@@ -9,6 +9,7 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   command -v tunnel-client
   git --version
   gh --version
+  gh --version | grep -F "gh version 2.104.0"
   relay-shell --help >/dev/null
   python -m py_compile /usr/local/bin/dev-shell-start.py
 '
