@@ -13,14 +13,6 @@ state="${HOME}/.local/share/dev-shell-mcp-native"
 tunnel="${state}/bin/tunnel-client-runtime"
 mkdir -p "${state}/bin"
 chmod 700 "${state}" "${state}/bin"
-# Prevent a second native tunnel client claiming the same stdio tunnel ID.
-# The lock descriptor is inherited by the final exec'd tunnel process.
-command -v flock >/dev/null || { echo 'flock (util-linux) is required in WSL.' >&2; exit 1; }
-exec 9>"${state}/tunnel.lock"
-if ! flock -n 9; then
-    echo 'A native WSL MCP tunnel is already running. Close it before starting another.' >&2
-    exit 1
-fi
 tmux_binary="${state}/bin/tmux-mcp-rs"
 socket="${state}/tmux.sock"
 config="${state}/tmux-mcp.toml"
@@ -142,8 +134,33 @@ fi
 
 # tmux daemon survives MCP or tunnel restarts; no shared terminal pane is
 # reused between separate agent tasks unless the agent explicitly chooses it.
-if ! tmux -S "${socket}" has-session -t =workspace 2>/dev/null; then
-    tmux -S "${socket}" -f /dev/null new-session -d -s workspace -c "${HOME}"
+# Never let a long-lived tmux daemon/session inherit OpenAI tunnel keys.
+# A previous release accidentally did so; remove them from the tmux environment
+# when reusing an existing server (already-running shells keep their own env).
+tmux_agent() {
+    env -u CONTROL_PLANE_API_KEY -u CONTROL_PLANE_TUNNEL_ID tmux -S "${socket}" "$@"
+}
+if ! tmux_agent has-session -t =workspace 2>/dev/null; then
+    tmux_agent -f /dev/null new-session -d -s workspace -c "${HOME}"
+fi
+for variable in CONTROL_PLANE_API_KEY CONTROL_PLANE_TUNNEL_ID; do
+    tmux_agent set-environment -gu "${variable}"
+done
+while IFS= read -r session_id; do
+    for variable in CONTROL_PLANE_API_KEY CONTROL_PLANE_TUNNEL_ID; do
+        tmux_agent set-environment -u -t "${session_id}" "${variable}"
+    done
+done < <(tmux_agent list-sessions -F '#{session_id}')
+
+# The single-instance lock is acquired *after* tmux is started. tmux servers
+# daemonize and inherit open file descriptors; locking earlier permanently
+# leaves a lock held after the tunnel exits. Use a new lock path to recover
+# from any orphaned v1 lock without killing the existing tmux sessions.
+command -v flock >/dev/null || { echo 'flock (util-linux) is required in WSL.' >&2; exit 1; }
+exec 9>"${state}/tunnel-v2.lock"
+if ! flock -n 9; then
+    echo 'A native WSL MCP tunnel is already running. Close it before starting another.' >&2
+    exit 1
 fi
 
 # A no-arguments entrypoint avoids quoting paths in MCP_COMMAND. The wrapper

@@ -68,7 +68,9 @@ The native WSL launcher requires **tmux 3.0+, python3, curl, tar, and coreutils 
 
 The tunnel launches `tmux-mcp-rs` through native **stdio MCP** (`MCP_COMMAND`), so no HTTP bridge or additional TCP listener is required. It uses a dedicated Unix tmux socket at `~/.local/share/dev-shell-mcp-native/tmux.sock` and a local config file at `~/.local/share/dev-shell-mcp-native/tmux-mcp.toml`. The initial `workspace` session is created automatically. Create separate named sessions or panes for parallel tasks, and attach independently with `watch-wsl.cmd -Session <name>`. **One tracked command per pane at a time**; terminals have independent shell state but share the underlying WSL filesystem and user account. Use separate Git worktrees for simultaneous development against one repository.
 
-Stop the old native WSL launcher before switching from relay-shell to tmux-mcp-rs. New launches use a local `flock` lock to refuse duplicate native tunnel processes.
+Stop the old native WSL launcher before switching from relay-shell to tmux-mcp-rs. New launches use a local `flock` lock to refuse duplicate native tunnel processes. **Fix for early tmux launcher versions:** a tmux daemon could inherit `tunnel.lock`, leaving a stale "already running" error after the tunnel exits. Updating the repository and running `start-wsl.cmd` again uses the corrected `tunnel-v2.lock` and preserves existing tmux sessions; no manual lock-file deletion or tmux restart is needed. Check that the previous tunnel process really stopped before starting a replacement.
+
+The updated launcher prevents tmux from inheriting the tunnel credentials and scrubs the *tmux-managed* session/global environment for existing sessions. Shells and tmux daemons already running under an earlier launcher may retain their inherited environment until restarted; don't expose them to other users.
 
 The tmux server persists after the MCP/tunnel process exits, until its last session is closed or the WSL distribution stops. You can restart `start-wsl.cmd` to reconnect without losing tmux sessions. Tracking state in `tmux-mcp-rs` may not survive a restart; shell processes continue in tmux.
 
