@@ -27,5 +27,6 @@ RUN groupadd --gid 10001 devshell \
     && chmod 0755 /usr/local/bin/tunnel-client
 
 COPY start.py /usr/local/bin/dev-shell-start.py
-WORKDIR /data/workspace
+ # Leave working directory independent of the initially empty /data volume.
+WORKDIR /
 ENTRYPOINT ["/usr/bin/tini", "--", "python", "/usr/local/bin/dev-shell-start.py"]
