@@ -107,10 +107,28 @@ jobs:
           git diff --cached --check
           git diff --cached --quiet && { echo "No release files changed"; exit 1; }
           git commit -m "chore(release): update HAOS app versions"
+          # PRs can merge while builds run. Never force-push main, and do
+          # not leave an orphaned release tag if main moves mid-publish.
+          # Rebase onto the newest main, then atomically push both main
+          # and version tags; retry narrowly on concurrent fast-forward races.
           refs=("HEAD:refs/heads/main")
           while IFS= read -r tag; do
             [[ -n "$tag" ]] || continue
-            git tag -a "$tag" -m "Release $tag"
             refs+=("refs/tags/$tag")
           done < "$RUNNER_TEMP/haos-tags"
-          git push --atomic origin "${refs[@]}"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            while IFS= read -r tag; do
+              [[ -n "$tag" ]] || continue
+              # Rebase changes commit SHA; reattach the local release tag
+              # to the tested release commit. Existing remote tags never move.
+              git tag -f -a "$tag" -m "Release $tag"
+            done < "$RUNNER_TEMP/haos-tags"
+            if git push --atomic origin "${refs[@]}"; then
+              exit 0
+            fi
+            echo "Release push rejected (attempt $attempt/3); checking for concurrent updates" >&2
+          done
+          echo "Release push failed after 3 attempts; main and tags left untouched by this job" >&2
+          exit 1
