@@ -89,6 +89,59 @@ def services_ready() -> bool:
         return False
 
 
+def ensure_arr_web_login(name: str, port: int, api_version: str, password: str) -> str:
+    """Create the first Forms admin account without replacing existing users.
+
+    Sonarr/Radarr/Prowlarr expose a standard host-config API. Only initialize
+    when both username and stored password are absent; do not reset accounts.
+    Never print or persist the API response, which may contain password hashes.
+    """
+    key = (DATA / "internal" / (name + ".key")).read_text(encoding="ascii").strip()
+    url = f"http://127.0.0.1:{port}/api/{api_version}/config/host"
+
+    def request(method: str, payload=None):
+        body = None if payload is None else json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body, method=method,
+            headers={"X-Api-Key": key, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as err:
+            raise RuntimeError(f"{name} host-config {method} returned HTTP {err.code}") from None
+
+    config = json.loads(request("GET"))
+    if config.get("username") or config.get("password"):
+        return "existing account preserved"
+
+    # Preserve all other host settings. The forms password is passed only to
+    # the service over the shared loopback network and not written to logs.
+    config.update({
+        "username": "admin",
+        "password": password,
+        "passwordConfirmation": password,
+        "authenticationMethod": "forms",
+        "authenticationRequired": "enabled",
+    })
+    request("PUT", config)
+    return "admin account initialized"
+
+
+def initialize_web_logins() -> None:
+    password_file = DATA / "internal" / "arr.admin-password"
+    password = password_file.read_text(encoding="utf-8").rstrip("\n")
+    if len(password) < 16:
+        raise RuntimeError("Runtime admin password is missing or invalid")
+    for name, port, api in (
+        ("sonarr", 8989, "v3"),
+        ("radarr", 7878, "v3"),
+        ("prowlarr", 9696, "v1"),
+    ):
+        result = ensure_arr_web_login(name, port, api, password)
+        print(f"{name} web UI: {result}", flush=True)
+
+
 def main() -> int:
     try:
         should_apply = enabled()
@@ -112,6 +165,7 @@ def main() -> int:
         result = subprocess.run(["/bin/haos-wire", "--apply"], env=env, timeout=360, check=False)
         if result.returncode != 0:
             raise RuntimeError(f"Provisioning adapter exited with status {result.returncode}")
+        initialize_web_logins()
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0

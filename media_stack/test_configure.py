@@ -1,0 +1,123 @@
+"""Supervisor startup options, safe status, admin login bootstrap regression tests."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import configure
+
+
+class ConfigureTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name) / "data"
+        root.mkdir()
+        self.data = root
+        self.options = root / "options.json"
+        self.status = root / "status/provisioning.json"
+        patcher = patch.multiple(configure, DATA=root, OPTIONS=self.options, STATUS=self.status)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        env = patch.dict(os.environ, {}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_absent_supervisor_options_disabled(self):
+        self.assertFalse(configure.enabled())
+        self.assertEqual(configure.main(), 0)
+        self.assertEqual(json.loads(self.status.read_text()), {"status": "disabled"})
+
+    def test_supervisor_option_controls_provisioning(self):
+        self.options.write_text('{"auto_configure": true}')
+        self.assertTrue(configure.enabled())
+        self.options.write_text('{"auto_configure": false}')
+        self.assertFalse(configure.enabled())
+
+    def test_invalid_option_is_rejected(self):
+        for value in ('{"auto_configure": "true"}', '{"auto_configure": 1}'):
+            self.options.write_text(value)
+            with self.assertRaisesRegex(ValueError, "must be boolean"):
+                configure.enabled()
+
+    def test_environment_override_explicit(self):
+        self.options.write_text('{"auto_configure": false}')
+        os.environ["MEDIA_STACK_AUTO_CONFIGURE"] = "true"
+        self.assertTrue(configure.enabled())
+        os.environ["MEDIA_STACK_AUTO_CONFIGURE"] = "wrong"
+        with self.assertRaises(ValueError):
+            configure.enabled()
+
+    def test_status_atomic_and_no_secret(self):
+        configure.status("waiting")
+        configure.status("complete")
+        self.assertEqual(json.loads(self.status.read_text()), {"status": "complete"})
+        self.assertEqual(list(self.status.parent.iterdir()), [self.status])
+
+    def test_status_symlink_refused(self):
+        outside = self.data / "outside"
+        outside.write_text("leave alone")
+        self.status.parent.mkdir()
+        self.status.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            configure.status("waiting")
+        self.assertEqual(outside.read_text(), "leave alone")
+
+    def test_arr_admin_created_only_when_no_existing_account(self):
+        (self.data / "internal").mkdir()
+        (self.data / "internal/sonarr.key").write_text("a" * 64)
+        calls = []
+
+        class Response:
+            status = 200
+            def __init__(self, data): self.data = data
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def read(self): return self.data
+
+        def fake_urlopen(req, timeout):
+            payload = json.loads(req.data) if req.data else None
+            calls.append((req.get_method(), req.full_url, payload))
+            if req.get_method() == "GET":
+                return Response(json.dumps({
+                    "id": 1, "username": "", "password": "",
+                    "port": 8989, "authenticationMethod": "forms",
+                    "authenticationRequired": "enabled",
+                }).encode())
+            self.assertEqual(payload["username"], "admin")
+            self.assertEqual(payload["password"], "test-only-long-shared-password")
+            self.assertEqual(payload["passwordConfirmation"], payload["password"])
+            self.assertEqual(payload["port"], 8989)
+            return Response(b"")
+        with patch("configure.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = configure.ensure_arr_web_login(
+                "sonarr", 8989, "v3", "test-only-long-shared-password"
+            )
+        self.assertEqual(result, "admin account initialized")
+        self.assertEqual([method for method, _, _ in calls], ["GET", "PUT"])
+
+    def test_arr_existing_login_is_not_overwritten(self):
+        (self.data / "internal").mkdir()
+        (self.data / "internal/radarr.key").write_text("b" * 64)
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def read(self): return b'{"username":"existing","password":"********"}'
+
+        def fake_urlopen(req, timeout):
+            self.assertEqual(req.get_method(), "GET")
+            return Response()
+        with patch("configure.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = configure.ensure_arr_web_login(
+                "radarr", 7878, "v3", "test-only-long-shared-password"
+            )
+        self.assertEqual(result, "existing account preserved")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,8 +2,39 @@
 """Ingress-only status page. No tokens, upstream proxying or admin endpoints."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import html
+import ipaddress
+import os
+from pathlib import Path
 import json
 import socket
+
+# HAOS Supervisor's ingress proxy IP per its official ingress guide. Do not
+# trust other containers that can connect to the internal Docker network.
+# CI can override this explicitly for its disposable Docker bridge.
+TRUSTED_PEERS = os.environ.get(
+    "MEDIA_STACK_INGRESS_ALLOWED_NETWORKS", "172.30.32.2/32"
+)
+STATUS_FILE = Path(os.environ.get("MEDIA_STACK_DATA_DIR", "/data")) / "status/provisioning.json"
+
+
+def is_trusted_peer(address: str, cidrs: str = TRUSTED_PEERS) -> bool:
+    peer = ipaddress.ip_address(address)
+    return any(
+        peer in ipaddress.ip_network(cidr.strip(), strict=False)
+        for cidr in cidrs.split(",") if cidr.strip()
+    )
+
+
+def provisioning_state() -> str:
+    try:
+        raw = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        state = raw.get("status", "unknown")
+        if state in ("complete", "waiting", "applying", "failed", "disabled"):
+            return state
+    except (OSError, ValueError):
+        pass
+    return "unknown"
+
 
 SERVICES = (
     ("Seerr", 5055),
@@ -25,6 +56,10 @@ def available(port: int) -> bool:
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        # Deliberately do not authorize by Host or X-Forwarded-For.
+        # The Supervisor is the only allowed HTTP peer.
+        if not is_trusted_peer(self.client_address[0]):
+            return self.respond(403, b"Forbidden\n", "text/plain; charset=utf-8")
         if self.path.rstrip("/") == "/healthz":
             status = {name: available(port) for name, port in SERVICES}
             body = json.dumps(status).encode()
@@ -48,9 +83,12 @@ code {{color:#b9d6f4}} em {{font-size:.75rem;color:#8fe3b1;font-style:normal}}
 small {{color:#a9b5bf}}
 </style></head><body><h1>Media Stack</h1>
 <p>One Supervisor app, six independently supervised services.</p>
-<ul>{items}</ul><p><small>The application UIs use their listed ports.
-By default the ports are not published outside the container.
-Enable only the ports required under the HAOS app Network settings after securing authentication.</small></p>
+<p>Automatic provisioning: <strong>{html.escape(provisioning_state())}</strong></p>
+<ul>{items}</ul><p><small>The component UIs use the ports shown above, and
+are not exposed to the LAN by default. To open them, enable the ports in
+Settings → Apps → Media Stack → Network (only on trusted networks).
+Use the admin password supplied during installation to sign in.
+Seerr uses the Jellyfin account.</small></p>
 </body></html>""".encode()
         self.respond(200, body, "text/html; charset=utf-8")
 
@@ -58,6 +96,7 @@ Enable only the ports required under the HAOS app Network settings after securin
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
         self.send_header("Content-Length", str(len(body)))

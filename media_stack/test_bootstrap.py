@@ -59,6 +59,35 @@ class BootstrapTests(unittest.TestCase):
         self.run_bootstrap()
         self.assertEqual(config.read_text(), "[Preferences]\nCustom=stay\n")
 
+    def test_one_supervisor_password_initializes_all_web_credentials(self):
+        chosen = "test-only-long-shared-password"
+        self.data.mkdir()
+        (self.data / "options.json").write_text(
+            '{"auto_configure": true, "admin_password": "' + chosen + '"}'
+        )
+        result = self.run_bootstrap()
+        self.assertNotIn(chosen, result.stdout + result.stderr)
+        for name in ("jellyfin.admin-password", "arr.admin-password", "qbittorrent.password"):
+            file = self.data / "internal" / name
+            self.assertEqual(file.read_text().strip(), chosen)
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        (self.data / "options.json").write_text(
+            '{"auto_configure": true, "admin_password": "different-long-password-value"}'
+        )
+        self.run_bootstrap()
+        self.assertEqual(
+            (self.data / "internal/jellyfin.admin-password").read_text().strip(), chosen
+        )
+
+    def test_supervisor_password_length_and_format_validated(self):
+        self.data.mkdir()
+        for invalid in ("short", " leading-or-trailing-whitespace ", "a" * 513):
+            (self.data / "options.json").write_text(
+                __import__("json").dumps({"auto_configure": True, "admin_password": invalid})
+            )
+            result = self.run_bootstrap(success=False)
+            self.assertNotEqual(result.returncode, 0)
+
     def test_fails_closed_on_unexpected_key_contents(self):
         self.run_bootstrap()
         key = self.data / "internal/sonarr.key"

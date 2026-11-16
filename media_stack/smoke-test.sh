@@ -12,9 +12,13 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$test_dir/data" "$test_dir/media"
+# Exercise real Supervisor-style options instead of CI-only bypasses.
+cat > "$test_dir/data/options.json" <<'OPTIONS'
+{"auto_configure": true, "admin_password": "ci-only-test-admin-password-123"}
+OPTIONS
 start() {
   docker run -d --name "$name" \
-    -e MEDIA_STACK_AUTO_CONFIGURE=true \
+    -e MEDIA_STACK_INGRESS_ALLOWED_NETWORKS=0.0.0.0/0 \
     --mount "type=bind,src=$test_dir/data,dst=/data" \
     --mount "type=bind,src=$test_dir/media,dst=/media/media-stack" \
     -p 127.0.0.1:18099:8099 \
@@ -119,6 +123,16 @@ test_wiring() {
   curl -fsS --max-time 6 -H "X-Api-Key: $prowlarr_key" \
     http://127.0.0.1:19696/api/v1/applications |
     python3 -c 'import json,sys; names={a["name"] for a in json.load(sys.stdin)}; assert {"Sonarr","Radarr"} <= names, names; print("Prowlarr: both arr connections")'
+
+  # Form logins are initialized from the same Supervisor password.
+  for spec in "sonarr:18989:v3" "radarr:17878:v3" "prowlarr:19696:v1"; do
+    IFS=: read -r service port api <<< "$spec"
+    local key
+    key="$(docker exec "$name" cat "/data/internal/$service.key")"
+    curl -fsS --max-time 8 -H "X-Api-Key: $key" \
+      "http://127.0.0.1:$port/api/$api/config/host" |
+      python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["username"] == "admin", "Form admin account missing"; print("Forms web login configured")'
+  done
 
   for spec in "sonarr:18989:tv" "radarr:17878:movies"; do
     IFS=: read -r service port category <<< "$spec"

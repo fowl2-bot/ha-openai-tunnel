@@ -23,12 +23,17 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - Supervisor's Ingress protects the status dashboard; it does **not** automatically protect published component ports.
 - *arr API authentication is supplied from private files under `/data/internal` at startup.
 - qBittorrent bootstrap generates a PBKDF2 WebUI password in private state, but a real WebUI login test is still required.
-- **Jellyfin and Seerr first-run onboarding now runs automatically** when the HAOS `auto_configure` option is enabled (default `true`). It waits for six services' APIs before invoking the pinned Arrsenal adapter. Existing configured instances are adopted, not reset; configuration failures are reported in `/data/status/provisioning.json` and app logs. The toggle can disable further runs without disabling playback or the other services.
+- **One administrator password is required in HAOS Configuration** (`admin_password`, minimum 16 characters), entered once at installation. It initializes Jellyfin, qBittorrent, and Sonarr/Radarr/Prowlarr Forms logins, all with the `admin` username. Seerr uses the Jellyfin login. A masked HAOS `password` option also accepts `!secret` references. For disposable Docker without Supervisor, randomly generated credentials are retained.
+- **Jellyfin and Seerr first-run onboarding runs automatically** when the HAOS `auto_configure` option is enabled (default `true`). It waits for six services' APIs before invoking the pinned Arrsenal adapter. Existing configured instances are adopted, not reset; configuration failures are reported in `/data/status/provisioning.json` and app logs. The toggle can disable further runs without disabling playback or the other services.
 - For ordinary Docker use without Supervisor options, provisioning defaults to **off** unless `MEDIA_STACK_AUTO_CONFIGURE=true` is explicitly set.
-- No credentials appear in the status file. **The generated Jellyfin admin password is currently stored in `/data/internal/jellyfin.admin-password` and still lacks a safe UI retrieval flow**. Do not expose its UI on untrusted networks before handling credential recovery.
+- Credentials never appear in the ingress page or status file. The chosen initial password is also stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
+- The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The web UIs remain opt-in *published* ports, requiring their own login. Never expose these directly to the public internet.
+- Seerr has **no officially supported base URL** and cannot reliably be nested under a single ingress subpath. Providing six fully functional web UIs through one ingress URL is therefore **not implemented**.
 - Shared media paths live under `/media/media-stack/{downloads,movies,tv}`. HAOS maps the media folder read/write. Don't migrate any real media without storage/permissions review and backups.
 - The prototype has **no VPN or torrent kill switch**; do not assume download traffic is protected.
 - No privileged Docker, Docker socket, host PID access or writable host cgroups requested.
+- `backup: cold` tells Supervisor to stop the stack before backing up its persistent databases for consistency. Application state under `/data` is included in normal backups; large media files in `/media` are separate and should not be assumed covered.
+- Existing accounts, configurations and libraries are never reset by the first-run bootstrap. The automatic reconciler uses additive named operations and declines to overwrite established Forms users.
 
 ## Build and release
 
@@ -56,7 +61,7 @@ The adapter is now packaged inside the Nix OCI closure, and tested against dispo
 1. CI validates all six processes on cold and recreated containers, then a disposable HAOS installation confirms startup.
 2. Wire Prowlarr to Sonarr/Radarr and the *arrs to qBittorrent, libraries/downloads and sensible profiles. Reuse Nixflix or Arrsenal's existing API patterns.
 3. Initialize Jellyfin admin/library and Seerr Jellyfin/*arr connections securely, retaining existing state.
-4. Make UIs accessible safely through authenticated ingress routing or explicitly protected, opt-in network ports.
+4. For the PoC, expose required UI ports only on a trusted LAN/Tailscale network. Per-app auth is provisioned from the one masked HAOS password option. A complete ingress-only, multi-app UI remains blocked by Seerr's unsupported base-path deployment.
 5. Verify qBittorrent WebUI login; later design VPN isolation carefully.
 6. Test app/image upgrades, database migration, consistent backup, restore and rollback.
 

@@ -5,6 +5,7 @@ Credentials live only under /data/internal. Nothing secret is evaluated by Nix,
 baked into the OCI archive, or sent to GitHub Actions as a build argument.
 """
 import base64
+import json
 import hashlib
 import os
 from pathlib import Path
@@ -70,6 +71,41 @@ def write_once(path: Path, content: str, uid: int, mode: int = 0o600) -> None:
         os.chown(path, uid, GROUP)
 
 
+def configured_admin_password() -> str | None:
+    """Supervisor password option, or disposable-Docker test override."""
+    options = DATA_ROOT / "options.json"
+    if options.exists():
+        settings = json.loads(options.read_text(encoding="utf-8"))
+        value = settings.get("admin_password")
+    else:
+        value = os.environ.get("MEDIA_STACK_ADMIN_PASSWORD")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not (16 <= len(value) <= 512):
+        raise ValueError("admin_password must contain 16-512 characters")
+    if value != value.strip() or any(c in value for c in ("\n", "\r", "\x00")):
+        raise ValueError("admin_password cannot contain control characters or outer whitespace")
+    return value
+
+
+def password_secret(path: Path, chosen: str | None = None) -> str:
+    """Persist a password exactly once; never rotate established credentials."""
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to follow password symlink: {path}")
+    if path.exists():
+        data = path.read_text(encoding="utf-8").rstrip("\n")
+        if not data or len(data) > 512 or "\n" in data or "\r" in data:
+            raise RuntimeError(f"Invalid existing password format in {path}")
+        return data
+    new = chosen if chosen is not None else secrets.token_hex(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as out:
+        out.write(new + "\n")
+    return new
+
+
 def qbittorrent_password_hash(password: str) -> str:
     """qBittorrent's PBKDF2-SHA512 WebUI credential representation."""
     salt = secrets.token_bytes(16)
@@ -88,10 +124,12 @@ def main() -> None:
     for name in ("sonarr", "radarr", "prowlarr"):
         secret(INTERNAL / f"{name}.key")
 
-    # The password is generated once, never embedded in image layers or logs.
-    # The wiring adapter only uses it if explicitly opted into --apply.
-    secret(INTERNAL / "jellyfin.admin-password")
-    qb_password = secret(INTERNAL / "qbittorrent.password")
+    # One masked Supervisor option initializes all UI accounts; each app
+    # retains its own identity and credentials after first run.
+    supplied_password = configured_admin_password()
+    password_secret(INTERNAL / "jellyfin.admin-password", supplied_password)
+    password_secret(INTERNAL / "arr.admin-password", supplied_password)
+    qb_password = password_secret(INTERNAL / "qbittorrent.password", supplied_password)
     qb_dir = DATA_ROOT / "qbittorrent" / "qBittorrent" / "config"
     mkdir(DATA_ROOT / "qbittorrent" / "qBittorrent", 0o2770, USERS["qbittorrent"])
     mkdir(qb_dir, 0o2770, USERS["qbittorrent"])

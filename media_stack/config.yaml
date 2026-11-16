@@ -8,6 +8,7 @@ arch:
 stage: experimental
 startup: services
 boot: manual_only
+backup: cold
 init: false
 image: "ghcr.io/fowl2-bot/haos-media-stack-{arch}"
 ingress: true
@@ -35,3 +36,4 @@ options:
   auto_configure: true
 schema:
   auto_configure: bool
+  admin_password: password(16,)
