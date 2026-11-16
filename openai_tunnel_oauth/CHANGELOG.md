@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.23 - 2026-11-16
+
+- feat(oauth): opt-in loopback TLS bridge for an externally advertised Tailscale HTTPS issuer
+- test(oauth): validate CA/hostname verification, restricted routing, and rejection of unsafe origins
+- fix(oauth): add OpenID metadata passthrough to the local proxy
+
+
 ## 0.1.22 - 2026-11-15
 
 - fix(oauth): resolve configured Tailscale issuer via MagicDNS (#14)

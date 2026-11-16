@@ -10,11 +10,12 @@ LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.type="app" \
       io.hass.arch="${BUILD_ARCH}"
 
-RUN apk add --no-cache nginx && mkdir -p /run/nginx
+RUN apk add --no-cache nginx openssl curl && mkdir -p /run/nginx
 
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client
 RUN rm -f /etc/nginx/http.d/default.conf
 COPY ingress.conf /etc/nginx/http.d/default.conf.template
+COPY oauth-local-tls.conf /etc/nginx/http.d/oauth-local-tls.conf.template
 COPY oauth-setup.sh /usr/local/bin/oauth-setup.sh
 COPY oauth-diagnostic.sh /usr/local/share/oauth-diagnostic.sh
 
