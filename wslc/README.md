@@ -18,7 +18,17 @@ notepad .\wslc\wslc.env
 .\wslc\start.ps1
 ```
 
-The PowerShell script builds the image, creates `dev-shell-mcp-data` (if absent), and runs the container detached, with no published ports. The dedicated outbound tunnel provides ChatGPT access. Secrets are read through `--env-file`; `wslc.env` is gitignored.
+The PowerShell script pulls GitHub changes (fast-forward only, if run from a Git clone), builds only when image inputs change, and starts/recreates the container as needed. Repeated runs with no changes do nothing; stopped containers are started without rebuilding. Changing `wslc.env` recreates the container without rebuilding the image. The named volume `dev-shell-mcp-data` preserves the workspace and GitHub login. The dedicated outbound tunnel provides ChatGPT access. Secrets are read through `--env-file`; `wslc.env` and deployment state files are gitignored.
+
+**Updating (same command as setup):**
+
+```powershell
+.\wslc\start.ps1
+```
+
+To get automatic updates, make sure the repository was obtained using `git clone https://github.com/fowl2-bot/ha-openai-tunnel.git`, not a downloaded ZIP. If upgrading from a ZIP, clone once and copy your existing `wslc.env` to the new checkout's `wslc` directory. Do **not** copy or delete the named volume; it is managed by `wslc` separately. The first run from a new checkout rebuilds and adopts the existing container. `-SkipUpdate` disables the fetch for offline use; `-ForceRebuild` rebuilds even if inputs have not changed. `git pull --ff-only` refuses conflicts rather than overwriting local changes.
+
+Updates are checked when you explicitly run the script, **not** automatically in the background.
 
 In ChatGPT, use `shell_exec` to verify `pwd`, `git --version`, `gh --version`; use a `shell_spawn` PTY for `gh auth login --hostname github.com --git-protocol https --web`. Authenticate the dedicated bot account in your browser, then run `gh auth setup-git`.
 
@@ -33,7 +43,7 @@ wslc container restart dev-shell-mcp
 
 The named volume survives container removal; back it up appropriately because it contains the authenticated `gh` configuration. The shell and tunnel processes do not survive a container stop, but Git repositories and credentials do.
 
-If you need to rebuild after source changes, stop and remove the container, then rerun `start.ps1`. **Do not delete the named volume** if you want to keep the workspace or GitHub login.
+Re-run `start.ps1` to fetch updates, rebuild when necessary, and replace the container. The old container remains running if downloading or building fails. **Do not delete the named volume** if you want to keep the workspace or GitHub login.
 
 ### Windows integration
 
@@ -43,3 +53,7 @@ If you need to rebuild after source changes, stop and remove the container, then
 - Availability requires Windows and the WSL containers runtime to be running; container auto-start after host reboot isn't configured by this script.
 
 **Validation:** The common image is built in GitHub Actions for amd64 and aarch64. The portable environment fallback is smoke-tested on Linux. `wslc` itself cannot be exercised in this repository's current Linux CI runner; run `start.ps1` on a supported Windows machine for end-to-end verification.
+
+## USB devices
+
+WSL containers currently have no supported `--device`/USB passthrough. A device attached using `usbipd attach --wsl` is visible to an ordinary WSL2 distro, **not** inside this WSL container. For USB firmware diagnostics, run a separate MCP shell directly in a normal WSL2 distro rather than weakening the dedicated development container. See [Microsoft's USB instructions](https://learn.microsoft.com/en-us/windows/wsl/connect-usb) and [WSL USB passthrough issue #41031](https://github.com/microsoft/WSL/issues/41031).
