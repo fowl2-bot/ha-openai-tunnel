@@ -36,6 +36,19 @@ else
     if [ "$HA_OAUTH_SCHEME" = "http" ]; then port=80; else port=443; fi
 fi
 
+# The loopback TLS bridge is not a general HTTPS destination override.
+# Preserve exactly the external HTTPS issuer, and never expand the trust scope.
+if [ "$HA_OAUTH_LOCAL_TLS_BRIDGE" = "true" ]; then
+    if [ "$HA_OAUTH_SCHEME" != "https" ] || [ "$port" -ne 443 ]; then
+        echo "oauth_setup: local TLS bridge requires HTTPS on port 443" >&2
+        exit 1
+    fi
+    case "$host" in
+        *.ts.net) ;;
+        *) echo "oauth_setup: local TLS bridge only supports .ts.net issuers" >&2; exit 1 ;;
+    esac
+fi
+
 # HA's URL discovery matches the literal request Host and port.
 # The proxy-to-Core leg is HTTP, so without an explicit :443 HA would
 # incorrectly read the HTTPS issuer's Host as port 80 and return a 404.
@@ -89,14 +102,14 @@ if [ "$HA_OAUTH_SCHEME" = "http" ]; then
 else
     # For HTTPS, the local proxy handles MCP + discovery, while Harpoon
     # forwards token/revocation calls to the specifically approved HTTPS origin.
-    # This requires that the app can reach that origin over HTTPS.
+    # The loopback TLS bridge, when enabled, resolves only this origin privately.
     listen_port=8098
     MCP_SERVER_URL="http://127.0.0.1:8098/mcp"
     MCP_OAUTH_TRUSTED_ORIGINS="$HA_OAUTH_ORIGIN"
     HARPOON_OAUTH_FORWARD_ORIGINS="$HA_OAUTH_ORIGIN"
     export MCP_OAUTH_TRUSTED_ORIGINS HARPOON_OAUTH_FORWARD_ORIGINS
 fi
-export HA_OAUTH_ORIGIN HA_OAUTH_SCHEME MCP_SERVER_URL HARPOON_ALLOW_PLAINTEXT_HTTP=true
+export HA_OAUTH_ORIGIN HA_OAUTH_SCHEME HA_OAUTH_LOCAL_TLS_BRIDGE MCP_SERVER_URL HARPOON_ALLOW_PLAINTEXT_HTTP=true
 sed -e "s|__HA_LISTEN_PORT__|$listen_port|g" \
     -e "s|__HA_OAUTH_HOST__|$host|g" \
     -e "s|__HA_OAUTH_AUTHORITY__|$upstream_authority|g" \
@@ -110,7 +123,8 @@ sed -e "s|__HA_LISTEN_PORT__|$listen_port|g" \
 # in addition to its normal system trust. Browser HTTPS still uses Serve.
 if [ "$HA_OAUTH_LOCAL_TLS_BRIDGE" = "true" ]; then
     tls_dir=/run/oauth-loopback
-    (umask 077; mkdir -p "$tls_dir")
+    umask 077
+    mkdir -p "$tls_dir"
     openssl req -x509 -new -nodes -newkey ec \
         -pkeyopt ec_paramgen_curve:prime256v1 \
         -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.pem" \
