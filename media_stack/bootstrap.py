@@ -60,6 +60,41 @@ def require_mounted_media(root: Path, mountinfo: Path = Path("/proc/self/mountin
         )
 
 
+def migrate_legacy_media_parent(
+    root: Path, *, legacy_uid: int = 0, legacy_gid: int = 0, media_gid: int = GROUP
+) -> bool:
+    """Repair exactly the directory layout created by versions through 0.1.1.
+
+    Those images created the three media children with group 2100 but created
+    the *parent* implicitly under umask 0027: root:root/0750. The six
+    non-root services cannot traverse that parent. Restrict the migration to
+    this distinctive layout rather than changing user-managed media folders.
+    No contents or child directory permissions are modified.
+    """
+    if root.is_symlink() or not root.is_dir():
+        return False
+    parent = root.stat()
+    if (parent.st_uid, parent.st_gid, stat.S_IMODE(parent.st_mode)) != (
+        legacy_uid, legacy_gid, 0o750
+    ):
+        return False
+    for name in ("downloads", "movies", "tv"):
+        child = root / name
+        if child.is_symlink() or not child.is_dir():
+            return False
+        info = child.stat()
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (
+            legacy_uid, media_gid, 0o2775
+        ):
+            return False
+    if os.geteuid() != 0:
+        raise RuntimeError("Root privileges required to migrate legacy media directory")
+    os.chown(root, 0, GROUP)
+    os.chmod(root, 0o2775)
+    print("Migrated legacy Media Stack parent permissions to root:media/2775.")
+    return True
+
+
 def mkdir(path: Path, mode: int, uid: int | None = None, *, preserve_existing: bool = False) -> None:
     if any(parent.is_symlink() for parent in (path, *path.parents)):
         raise RuntimeError(f"Unsafe directory symlink: {path}")
@@ -183,6 +218,7 @@ def main() -> None:
     # leave it root:root with a restrictive umask, blocking non-root services.
     mkdir(MEDIA_ROOT, 0o2775, 0 if os.geteuid() == 0 else None,
           preserve_existing=True)
+    migrate_legacy_media_parent(MEDIA_ROOT)
     for item in ("downloads", "movies", "tv"):
         mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None,
               preserve_existing=True)

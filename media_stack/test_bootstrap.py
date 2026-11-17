@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bootstrap
@@ -67,6 +68,38 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(movies.stat().st_mode & 0o7777, 0o700)
         for name in ("tv", "downloads"):
             self.assertTrue((self.media / name).is_dir())
+
+    def test_upgrades_only_exact_legacy_media_parent_layout(self):
+        self.media.mkdir()
+        for name in ("downloads", "movies", "tv"):
+            child = self.media / name
+            child.mkdir()
+            child.chmod(0o2775)
+        original = self.media / "movies" / "keep.mkv"
+        original.write_bytes(b"untouched")
+        self.media.chmod(0o750)
+        with (patch.object(bootstrap.os, "geteuid", return_value=0),
+              patch.object(bootstrap.os, "chown") as chown):
+            self.assertTrue(bootstrap.migrate_legacy_media_parent(
+                self.media, legacy_uid=os.getuid(), legacy_gid=os.getgid(),
+                media_gid=os.getgid()))
+            chown.assert_called_once_with(self.media, 0, bootstrap.GROUP)
+        self.assertEqual(self.media.stat().st_mode & 0o7777, 0o2775)
+        self.assertEqual(original.read_bytes(), b"untouched")
+        self.assertTrue(all((self.media / n).stat().st_mode & 0o7777 == 0o2775
+                            for n in ("downloads", "movies", "tv")))
+
+    def test_does_not_change_user_managed_media_root(self):
+        self.media.mkdir()
+        self.media.chmod(0o750)
+        # Similar-looking parent but not the original app-created children.
+        (self.media / "downloads").mkdir()
+        with patch.object(bootstrap.os, "chown") as chown:
+            self.assertFalse(bootstrap.migrate_legacy_media_parent(
+                self.media, legacy_uid=os.getuid(), legacy_gid=os.getgid(),
+                media_gid=os.getgid()))
+        chown.assert_not_called()
+        self.assertEqual(self.media.stat().st_mode & 0o7777, 0o750)
 
     def test_refuses_media_parent_symlink(self):
         outside = Path(self.tmp.name) / "external"

@@ -159,6 +159,11 @@ test_wiring() {
     '
   done
   echo 'Non-root services can traverse and write the shared media directories'
+  docker exec "$name" sh -ec '
+    test "$(stat -c %u:%g:%a /media/media-stack)" = "0:2100:2775"
+    test "$(cat /media/media-stack/movies/preexisting.txt)" = "existing media is preserved"
+  '
+  echo 'Legacy root:root parent migrated without modifying pre-existing media'
   docker exec --user 2101:2100 "$name" sh -ec '
     test -r /data/sonarr/config.xml
     ! test -x /data/radarr
@@ -317,6 +322,24 @@ grep -q 'is not writable by' "$test_dir/inaccessible.log" || {
 }
 chmod 755 "$test_dir/media"
 echo "Inaccessible /media folders fail closed"
+
+# Reproduce the *real* upgrade path from 0.1.1: the three leaf directories
+# were root:media/2775 but their parent was implicitly root:root/0750.
+# An uninstall removes /data but leaves the media share untouched. This
+# layout must be migrated before the service-UID write-access checks.
+docker run --rm --entrypoint /bin/sh \
+    --mount "type=bind,src=$test_dir/media,dst=/media/media-stack" \
+    "$IMAGE_TAG" -ec '
+  mkdir -p /media/media-stack/downloads /media/media-stack/movies /media/media-stack/tv
+  printf "existing media is preserved" > /media/media-stack/movies/preexisting.txt
+  for folder in downloads movies tv; do
+    chown 0:2100 "/media/media-stack/$folder"
+    chmod 2775 "/media/media-stack/$folder"
+  done
+  chown 0:0 /media/media-stack
+  chmod 0750 /media/media-stack
+'
+echo "Seeded legacy root:root/0750 parent with root:media/2775 children"
 
 start
 check
