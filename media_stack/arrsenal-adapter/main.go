@@ -18,7 +18,6 @@ import (
 const (
 	credentialDir = "/data/internal"
 	loopback = "127.0.0.1"
-	prowlarrURL = "http://127.0.0.1:9696"
 	jellyfinURL = "http://127.0.0.1:8096"
 )
 
@@ -30,6 +29,16 @@ func seerrPort() int {
         return 5056
     }
     return 5055
+}
+
+// Prowlarr applications validate indexer URLs using their native API and
+// indexer root paths. Public SSO proxy ports intentionally reject those
+// paths, so internal stack services must use Prowlarr's loopback backend.
+func prowlarrPort() int {
+    if os.Getenv("MEDIA_STACK_SSO_PROTOTYPE") == "true" {
+        return 9697
+    }
+    return 9696
 }
 
 func qbitPort() int {
@@ -132,7 +141,8 @@ func apply(ctx context.Context) error {
 
 	// All processes share one network namespace. No Compose service names,
 	// Docker socket, host network or published ports are used.
-	prowlarr := wire.NewClient(prowlarrURL, prowlarrKey, "X-Api-Key")
+	prowlarrBase := fmt.Sprintf("http://%s:%d", loopback, prowlarrPort())
+	prowlarr := wire.NewClient(prowlarrBase, prowlarrKey, "X-Api-Key")
 	qbit, qbitErr := wire.NewQBitSession(ctx,
         fmt.Sprintf("http://%s:%d", loopback, qbitPort()), "admin", qbitPassword)
 	if qbitErr != nil {
@@ -161,7 +171,7 @@ func apply(ctx context.Context) error {
 		prowlarr.WithRedaction(key)
 		report.emit(wire.EnsureApplication(ctx, prowlarr, wire.ArrTarget{
 			Name: a.name, Implementation: a.name,
-			URL: address, APIKey: key, ProwlarrURL: prowlarrURL,
+			URL: address, APIKey: key, ProwlarrURL: prowlarrBase,
 		}))
 		if qbitErr == nil {
 			report.emit(wire.EnsureDownloadClient(ctx, client, wire.DownloadClientTarget{
