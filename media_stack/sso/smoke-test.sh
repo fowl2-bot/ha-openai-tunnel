@@ -44,7 +44,15 @@ for spec in "${specs[@]}"; do
     sleep 2
   done
   [[ "$code" == 200 ]] || { echo "$svc API not ready ($code)" >&2; exit 1; }
-  echo "$svc authenticated native API works behind proxy"
+  # External UI mode must never disable the independent API-key check.
+  bad="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' \
+    --max-time 3 -H 'X-Api-Key: invalid-key-for-bypass-check' \
+    "http://127.0.0.1:$external/api/$api/system/status" || true)"
+  [[ "$bad" == 401 || "$bad" == 403 ]] || {
+    echo "$svc invalid API credential bypassed native API: HTTP $bad" >&2
+    exit 1
+  }
+  echo "$svc authenticated native API works behind proxy; invalid key rejected"
 done
 
 # In real HAOS, only Supervisor at 172.30.32.2 can reach ingress.
