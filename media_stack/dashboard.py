@@ -193,15 +193,22 @@ class Handler(BaseHTTPRequestHandler):
             if identity else ""
         )
         items = render_services(self.headers.get("X-Forwarded-Host"))
-        link_hint = ("Direct UI links use this Home Assistant hostname and the standard "
-                     "app ports (enabled by default on fresh installations). "
-                     "If a link fails, check the installed app's Network mapping; "
-                     "an existing installation can retain disabled or remapped ports. "
-                     "LAN/Tailscale names work, but cloud/external proxy URLs may not. "
-                     "Each app retains its own login."
-                     if linked_host(self.headers.get("X-Forwarded-Host")) else
-                     "Launch links are only available through Home Assistant ingress "
-                     "when it supplies the browser-facing hostname.")
+        if os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true":
+            link_hint = ("All Open links stay within your Home Assistant session. "
+                         "The six native applications do not require a separate "
+                         "browser sign-in. Direct ports are disabled by default "
+                         "in this preview; Jellyfin devices use their own native "
+                         "credentials when that API port is enabled.")
+        else:
+            link_hint = ("Direct UI links use this Home Assistant hostname and the standard "
+                         "app ports (enabled by default on fresh installations). "
+                         "If a link fails, check the installed app's Network mapping; "
+                         "an existing installation can retain disabled or remapped ports. "
+                         "LAN/Tailscale names work, but cloud/external proxy URLs may not. "
+                         "Each app retains its own login."
+                         if linked_host(self.headers.get("X-Forwarded-Host")) else
+                         "Launch links are only available through Home Assistant ingress "
+                         "when it supplies the browser-facing hostname.")
         body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <meta http-equiv="refresh" content="20"><title>HAOS Media Stack</title>
