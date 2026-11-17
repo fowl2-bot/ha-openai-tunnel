@@ -40,7 +40,7 @@ if (-not $Session -or $List -or $All) {
     }
     if ($List) { return }
     if (-not $All) {
-        Write-Host '  0) All sessions (split view)'
+        Write-Host '  0) All sessions (live dashboard)'
     }
     while (-not $All) {
         $selection = Read-Host 'Session number (q to quit)'
@@ -58,47 +58,12 @@ if (-not $Session -or $List -or $All) {
         Write-Host 'Invalid selection.'
     }
     if ($All) {
-        if (-not (Get-Command wt.exe -ErrorAction SilentlyContinue)) {
-            throw 'Windows Terminal (wt.exe) is required for All sessions.'
-        }
-        $mode = $(if ($Writable) { 'writable' } else { 'readonly' })
         if ($Writable) {
-            Write-Warning 'Writable mode permits editing the same terminals as the MCP agents.'
+            Write-Warning 'tmuxwatch is interactive, so -Writable does not change its permissions.'
         }
-
-        # Windows Terminal accepts multiple actions delimited by literal ';'.
-        # Split the largest pane first, alternating orientation by depth,
-        # rather than shrinking the newest pane repeatedly.
-        $terminalArgs = @('-w', '-1')
-        $leaves = New-Object System.Collections.ArrayList
-        for ($i = 0; $i -lt $sessions.Count; $i++) {
-            if ($i -eq 0) {
-                $terminalArgs += @('new-tab', '--title', $sessions[$i],
-                                   '--suppressApplicationTitle')
-                [void]$leaves.Add(@{Depth = 0})
-            } else {
-                $target = 0
-                for ($j = 1; $j -lt $leaves.Count; $j++) {
-                    if ($leaves[$j].Depth -lt $leaves[$target].Depth) { $target = $j }
-                }
-                $depth = $leaves[$target].Depth
-                $direction = $(if (($depth % 2) -eq 0) { '-V' } else { '-H' })
-                $terminalArgs += @(';', 'move-focus', 'first')
-                for ($j = 0; $j -lt $target; $j++) {
-                    $terminalArgs += @(';', 'move-focus', 'nextInOrder')
-                }
-                $terminalArgs += @(';', 'split-pane', $direction, '--size', '0.5',
-                                   '--title', $sessions[$i], '--suppressApplicationTitle')
-                $leaves[$target].Depth = $depth + 1
-                $leaves.Insert($target + 1, @{Depth = $depth + 1})
-            }
-            $terminalArgs += @('wsl.exe') + $wslArgs +
-                             @('--exec', 'bash', $wslPath, $sessions[$i], $mode)
-        }
-
-        Write-Host ("Opening {0} {1} tmux views in Windows Terminal." -f $sessions.Count, $mode)
-        & wt.exe @terminalArgs
-        if ($LASTEXITCODE -ne 0) { throw "Windows Terminal exited with code $LASTEXITCODE" }
+        Write-Host 'Opening tmuxwatch here (q to return). Its shortcuts can send input or kill sessions.'
+        & wsl.exe @wslArgs --exec bash $wslPath '--dashboard'
+        if ($LASTEXITCODE -ne 0) { throw "WSL dashboard exited with code $LASTEXITCODE" }
         return
     }
 
