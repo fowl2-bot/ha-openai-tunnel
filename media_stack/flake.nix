@@ -107,7 +107,9 @@
       seerrSsoRun = mkService "seerr" ''
         export NODE_ENV=production
         export CONFIG_DIRECTORY=/data/seerr
-        export HOSTNAME=127.0.0.1
+        # Seerr 3.5 binds via process.env.HOST, not HOSTNAME.
+        # HOSTNAME was ignored and exposed a passwordless backend on Docker!
+        export HOST=127.0.0.1
         export PORT=5056
         exec ${pkgs.runit}/bin/chpst -u seerr:media ${lib.getExe pkgs.seerr}
       '';
