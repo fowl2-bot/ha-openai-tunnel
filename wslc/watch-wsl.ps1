@@ -71,7 +71,7 @@ fi
 '@
 # PowerShell here-strings inherit CRLF from Windows checkouts.
 # A CR in bash -c changes the meaning of 'set -e' and 'if'.
-$watch = $watch.Replace([char]13, '')
+$watch = $watch -replace '\r', ''
 $wslArgs += @('--exec', 'bash', '-c', $watch, 'watch-wsl', $Session, $mode, $action)
 & wsl.exe @wslArgs
 if ($LASTEXITCODE -ne 0) { throw "WSL tmux watcher exited with code $LASTEXITCODE" }
