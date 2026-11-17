@@ -169,18 +169,29 @@ test_wiring() {
   # A configured download client is not necessarily a working one. Verify
   # the actual qBittorrent WebUI login, including its session cookie and a
   # protected API call; Arrsenal provisioning alone can mask auth regressions.
-  local qbit_password qbit_login qbit_cookies
+  local qbit_password qbit_status qbit_cookies
   qbit_password="$(docker exec "$name" cat /data/internal/qbittorrent.password)"
   qbit_cookies="$test_dir/qbit-cookies.txt"
-  qbit_login="$(curl -fsS --max-time 8 -c "$qbit_cookies" \
-    -H 'Referer: http://127.0.0.1:18080/' \
+  # The test publishes container :8080 on host :18080. Host and Referer
+  # must identify the server's configured port or its CSRF check rejects
+  # even correct credentials. v5 succeeds with HTTP 204 (no body); v4
+  # succeeds with HTTP 200/Ok. and returns 200/Fails. on invalid login.
+  qbit_status="$(curl -sS --max-time 8 -c "$qbit_cookies" \
+    -H 'Host: 127.0.0.1:8080' \
+    -H 'Referer: http://127.0.0.1:8080' \
+    -o "$test_dir/qbit-login.txt" -w '%{http_code}' \
     --data-urlencode 'username=admin' \
     --data-urlencode "password=$qbit_password" \
     http://127.0.0.1:18080/api/v2/auth/login)"
-  [[ "$qbit_login" == 'Ok.' ]] || { echo 'qBittorrent login rejected valid stored credentials' >&2; return 1; }
+  [[ "$qbit_status" == 200 || "$qbit_status" == 204 ]] &&
+    ! grep -q '^Fails' "$test_dir/qbit-login.txt" || {
+      echo "qBittorrent login rejected stored credentials (HTTP $qbit_status)" >&2
+      return 1
+    }
   grep -q $'\tSID\t' "$qbit_cookies" || { echo 'qBittorrent did not issue session cookie' >&2; return 1; }
   curl -fsS --max-time 8 -b "$qbit_cookies" \
-    -H 'Referer: http://127.0.0.1:18080/' \
+    -H 'Host: 127.0.0.1:8080' \
+    -H 'Referer: http://127.0.0.1:8080' \
     http://127.0.0.1:18080/api/v2/app/version > /dev/null
   echo 'qBittorrent: stored credentials authenticate and protected API works'
 
