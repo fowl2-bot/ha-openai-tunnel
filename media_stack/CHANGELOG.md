@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 - 2026-11-17
+
+- feat(media): direct native UI launch links (#35)
+
 ## 0.1.2 - 2026-11-17
 
 - fix(media): harden persistent storage and end-to-end checks (#34)
