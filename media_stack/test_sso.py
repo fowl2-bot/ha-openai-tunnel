@@ -42,6 +42,17 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
                 QBIT.configure(link)
 
 
+class SeerrNginxRewriteTests(unittest.TestCase):
+    def test_rewrites_only_delimited_url_literals_not_regex_fragments(self):
+        conf = (HERE / 'sso/seerr-ingress.conf').read_text()
+        self.assertNotIn("sub_filter_types *;", conf)
+        self.assertNotIn("sub_filter '/_next'", conf)
+        self.assertNotIn("sub_filter '/api/v1'", conf)
+        self.assertIn("/logo_", conf)
+        self.assertIn("/api/v1", conf)
+        self.assertIn('sub_filter_once off;', conf)
+
+
 class JellyfinBrokerPathTests(unittest.TestCase):
     def test_browser_bootstrap_no_stored_password_or_open_redirect(self):
         spec = importlib.util.spec_from_file_location("jellyfin_broker", HERE / "sso/jellyfin-login.py")

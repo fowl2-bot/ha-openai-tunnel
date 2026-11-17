@@ -42,7 +42,7 @@ await context.route(/^https:\/\/sentry\.(?:sonarr\.tv|servarr\.com)\//, async ro
   blockedTelemetry.push(route.request().url().split('?')[0]);
   await route.fulfill({ status: 204, body: '' });
 });
-page.on('pageerror', error => failures.push(`JS: ${error.message.slice(0, 180)}`));
+page.on('pageerror', error => failures.push(`JS: ${(error.stack || error.message).slice(0, 450)}`));
 page.on('requestfailed', request => failures.push(`network: ${safeUrl(request.url())} (${request.failure()?.errorText})`));
 page.on('response', response => {
   const url = response.url();
