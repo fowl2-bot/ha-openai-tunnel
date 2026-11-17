@@ -1,4 +1,4 @@
-"""Watcher selection tests without requiring tmux or Windows."""
+"""WSL Bash watcher tests, without tmux or Windows."""
 
 import os
 import subprocess
@@ -24,7 +24,7 @@ class WatcherTests(unittest.TestCase):
             'case "$1" in\n'
             '  list-sessions)\n'
             '    [[ "${EMPTY_SESSIONS:-}" != 1 ]] || exit 1\n'
-            '    if [[ "${2:-}" = -F ]]; then printf "workspace\\ncarplay\\nverification\\n"; fi\n'
+            '    printf "workspace\\ncarplay\\nverification\\n"\n'
             '    ;;\n'
             '  has-session) [[ "$3" != "=missing" ]] ;;\n'
             '  attach-session) printf "ATTACH %s\\n" "$*";;\n'
@@ -38,10 +38,9 @@ class WatcherTests(unittest.TestCase):
             "PATH": str(bin_path) + os.pathsep + os.environ["PATH"],
         }
 
-    def call(self, session="--select", mode="readonly", action="watch", input_text=""):
+    def call(self, session, mode="readonly"):
         return subprocess.run(
-            ["bash", str(WATCH), session, mode, action],
-            input=input_text,
+            ["bash", str(WATCH), session, mode],
             text=True,
             capture_output=True,
             env=self.env,
@@ -49,36 +48,28 @@ class WatcherTests(unittest.TestCase):
         )
 
     def test_list(self):
-        outcome = self.call(action="list")
+        outcome = self.call("--list")
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertIn("1) workspace", outcome.stdout)
-        self.assertIn("2) carplay", outcome.stdout)
-        self.assertIn("3) verification", outcome.stdout)
-        self.assertNotIn("ATTACH", outcome.stdout)
+        self.assertEqual(outcome.stdout.splitlines(), ["workspace", "carplay", "verification"])
 
-    def test_picker_readonly(self):
-        outcome = self.call(input_text="2\n")
+    def test_named_readonly(self):
+        outcome = self.call("carplay")
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
         self.assertIn("ATTACH attach-session -r -t =carplay", outcome.stdout)
 
     def test_named_writable(self):
-        outcome = self.call(session="verification", mode="writable")
+        outcome = self.call("verification", mode="writable")
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
         self.assertIn("ATTACH attach-session -t =verification", outcome.stdout)
 
-    def test_cancel(self):
-        outcome = self.call(input_text="q\n")
-        self.assertEqual(outcome.returncode, 0, outcome.stderr)
-        self.assertNotIn("ATTACH", outcome.stdout)
-
     def test_nonexistent_session(self):
-        outcome = self.call(session="missing")
+        outcome = self.call("missing")
         self.assertEqual(outcome.returncode, 1)
         self.assertIn("Run watch-wsl.cmd -List", outcome.stderr)
 
     def test_no_sessions(self):
         self.env["EMPTY_SESSIONS"] = "1"
-        outcome = self.call(action="list")
+        outcome = self.call("--list")
         self.assertEqual(outcome.returncode, 1)
         self.assertIn("No tmux sessions found", outcome.stderr)
 

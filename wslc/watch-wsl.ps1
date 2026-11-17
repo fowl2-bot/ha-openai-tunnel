@@ -10,7 +10,6 @@ $ErrorActionPreference = 'Stop'
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     throw 'WSL is unavailable.'
 }
-
 $scriptFile = Join-Path $PSScriptRoot 'watch-wsl.sh'
 if (-not (Test-Path -PathType Leaf $scriptFile)) {
     throw "Missing $scriptFile"
@@ -18,20 +17,43 @@ if (-not (Test-Path -PathType Leaf $scriptFile)) {
 $wslArgs = @()
 if ($Distribution) { $wslArgs += @('--distribution', $Distribution) }
 
-# Pass only a path and simple arguments to WSL. Multiline -c scripts are
-# mangled by Windows PowerShell's native-command quoting/CRLF handling.
+# Convert the Windows file path once, then pass only filenames and arguments.
 $wslPath = & wsl.exe @wslArgs --exec wslpath -u $scriptFile
 if ($LASTEXITCODE -ne 0 -or -not $wslPath) {
     throw "Unable to translate watcher path for WSL: $scriptFile"
 }
 $wslPath = ([string]($wslPath | Select-Object -First 1)).Trim()
 
+if (-not $Session -or $List) {
+    $sessions = @(& wsl.exe @wslArgs --exec bash $wslPath '--list')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not list WSL tmux sessions.' }
+    $sessions = @($sessions | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($sessions.Count -eq 0) { throw 'No WSL tmux sessions found.' }
+
+    Write-Host 'Available tmux sessions:'
+    for ($i = 0; $i -lt $sessions.Count; $i++) {
+        Write-Host ("  {0}) {1}" -f ($i + 1), $sessions[$i])
+    }
+    if ($List) { return }
+
+    while ($true) {
+        $selection = Read-Host 'Session number (q to quit)'
+        if ($selection -eq 'q') { return }
+        $index = 0
+        if ([int]::TryParse($selection, [ref]$index) -and
+            $index -ge 1 -and $index -le $sessions.Count) {
+            $Session = $sessions[$index - 1]
+            break
+        }
+        if ($null -eq $selection) {
+            throw 'No selection. Pass -Session <name> to skip the menu.'
+        }
+        Write-Host 'Invalid selection.'
+    }
+}
 $mode = $(if ($Writable) { 'writable' } else { 'readonly' })
-$action = $(if ($List) { 'list' } else { 'watch' })
-if ($Writable -and -not $List) {
+if ($Writable) {
     Write-Warning 'Writable mode permits editing the same terminal as the MCP agent.'
 }
-$target = $(if ($Session) { $Session } else { '--select' })
-$wslArgs += @('--exec', 'bash', $wslPath, $target, $mode, $action)
-& wsl.exe @wslArgs
+& wsl.exe @wslArgs --exec bash $wslPath $Session $mode
 if ($LASTEXITCODE -ne 0) { throw "WSL tmux watcher exited with code $LASTEXITCODE" }
