@@ -6,6 +6,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bootstrap
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -40,6 +43,37 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue((self.media / path).is_dir())
         self.assertEqual((self.data / "status").stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.data / "internal").stat().st_mode & 0o777, 0o700)
+
+    def test_requires_persistent_media_mount_not_root_overlay(self):
+        mountinfo = Path(self.tmp.name) / "mountinfo"
+        overlay = "20 1 0:23 / / rw,relatime - overlay overlay rw\n"
+        mountinfo.write_text(overlay)
+        with self.assertRaisesRegex(RuntimeError, "Persistent media volume must be mounted"):
+            bootstrap.require_mounted_media(Path("/media/media-stack"), mountinfo)
+        for mount_point in ("/media", "/media/media-stack"):
+            mountinfo.write_text(overlay + f"21 20 0:42 / {mount_point} rw - ext4 /dev/disk rw\n")
+            bootstrap.require_mounted_media(Path("/media/media-stack"), mountinfo)
+        mountinfo.write_text(overlay + "21 20 0:42 / /data rw - ext4 /dev/disk rw\n")
+        with self.assertRaisesRegex(RuntimeError, "Persistent media volume must be mounted"):
+            bootstrap.require_mounted_media(Path("/media/media-stack"), mountinfo)
+
+    def test_preserves_existing_media_permissions(self):
+        movies = self.media / "movies"
+        movies.mkdir(parents=True)
+        movies.chmod(0o700)
+        self.run_bootstrap()
+        self.assertEqual(movies.stat().st_mode & 0o7777, 0o700)
+        for name in ("tv", "downloads"):
+            self.assertTrue((self.media / name).is_dir())
+
+    def test_refuses_media_parent_symlink(self):
+        outside = Path(self.tmp.name) / "external"
+        outside.mkdir()
+        self.media.symlink_to(outside, target_is_directory=True)
+        result = self.run_bootstrap(success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlink", result.stderr.lower())
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_creates_separate_random_keys_once_without_logging(self):
         output = self.run_bootstrap()

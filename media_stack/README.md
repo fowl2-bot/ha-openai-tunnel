@@ -30,6 +30,11 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The web UIs remain opt-in *published* ports, requiring their own login. Never expose these directly to the public internet.
 - Seerr has **no officially supported base URL** and cannot reliably be nested under a single ingress subpath. Providing six fully functional web UIs through one ingress URL is therefore **not implemented**.
 - Shared media paths live under `/media/media-stack/{downloads,movies,tv}`. HAOS maps the media folder read/write. Don't migrate any real media without storage/permissions review and backups.
+- Startup **fails closed** if `/media` (or `/media/media-stack`) is not actually
+  mounted, instead of silently writing downloads into the ephemeral image layer.
+  Existing media directories retain their owner and permissions; only freshly
+  created media directories receive the shared group permissions. A pre-existing
+  inaccessible folder must be fixed deliberately, rather than automatically chowned.
 - Mount ownership belongs to Supervisor: the OCI image deliberately declares
   **no `VOLUME /media/media-stack`** because a nested automatic volume can
   mask HAOS's shared `map: media:rw` mount. The Docker smoke test binds media

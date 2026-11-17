@@ -28,10 +28,47 @@ USERS = {
 }
 
 
-def mkdir(path: Path, mode: int, uid: int | None = None) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
+def require_mounted_media(root: Path, mountinfo: Path = Path("/proc/self/mountinfo")) -> None:
+    """Refuse transient container storage if Supervisor's media bind is absent.
+
+    HAOS mounts the media share at /media; disposable CI mounts the app folder
+    directly at /media/media-stack. A root overlay mount is NOT sufficient.
+    Explicit alternate paths outside /media are for local bootstrap tests.
+    """
+    media = Path("/media")
+    if not root.is_absolute():
+        raise RuntimeError("Media root must be an absolute path")
+    if not root.is_relative_to(media):
+        return
+    try:
+        mounts = []
+        for record in mountinfo.read_text(encoding="utf-8").splitlines():
+            fields = record.split(" - ", 1)[0].split()
+            if len(fields) >= 5:
+                point = fields[4]
+                # Linux mountinfo encodes spaces, tabs and backslashes.
+                for escaped, raw in ((r"\040", " "), (r"\011", "\t"), (r"\134", chr(92))):
+                    point = point.replace(escaped, raw)
+                mounts.append(Path(point))
+    except OSError as error:
+        raise RuntimeError("Cannot confirm persistent media mount") from error
+    if not any(point == media or point.is_relative_to(media)
+               for point in mounts if point == root or point in root.parents):
+        raise RuntimeError(
+            f"Persistent media volume must be mounted at /media or within {root}; "
+            "refusing to write to ephemeral container storage"
+        )
+
+
+def mkdir(path: Path, mode: int, uid: int | None = None, *, preserve_existing: bool = False) -> None:
+    if any(parent.is_symlink() for parent in (path, *path.parents)):
         raise RuntimeError(f"Unsafe directory symlink: {path}")
+    existed = path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    # Existing media folders belong to their owners; do not silently chmod
+    # or chown them just because the app is being installed or updated.
+    if preserve_existing and existed:
+        return
     if os.geteuid() == 0 and uid is not None:
         os.chown(path, uid, GROUP)
     # Even when tested without root, created credential directories must be private.
@@ -114,6 +151,7 @@ def qbittorrent_password_hash(password: str) -> str:
 
 
 def main() -> None:
+    require_mounted_media(MEDIA_ROOT)
     mkdir(DATA_ROOT, 0o755)
     mkdir(INTERNAL, 0o700)
     # Sanitized health/queue snapshots are intentionally shared with the
@@ -122,7 +160,8 @@ def main() -> None:
     for name, uid in USERS.items():
         mkdir(DATA_ROOT / name, 0o2770, uid)
     for item in ("downloads", "movies", "tv"):
-        mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None)
+        mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None,
+              preserve_existing=True)
 
     for name in ("sonarr", "radarr", "prowlarr"):
         secret(INTERNAL / f"{name}.key")

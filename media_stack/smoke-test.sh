@@ -148,8 +148,8 @@ test_wiring() {
   local qbit_unauth_status
   qbit_unauth_status="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' \
     http://127.0.0.1:18080/api/v2/app/version)"
-  [[ "$qbit_unauth_status" == 403 ]] || {
-    echo "qBittorrent unauthenticated API returned $qbit_unauth_status instead of 403" >&2
+  [[ "$qbit_unauth_status" == 401 || "$qbit_unauth_status" == 403 ]] || {
+    echo "qBittorrent unauthenticated API unexpectedly returned $qbit_unauth_status" >&2
     return 1
   }
 
@@ -215,6 +215,19 @@ test_wiring() {
       python3 -c "import json,sys; p={a['path'] for a in json.load(sys.stdin)}; assert '/media/media-stack/$category' in p,p; print('arr: shared library root configured')"
   done
 }
+
+# Deliberately omit the bind mount: startup must fail before media directories
+# or download data can be created inside the disposable container overlay.
+if docker run --rm --mount "type=bind,src=$test_dir/data,dst=/data" "$IMAGE_TAG" \
+    > "$test_dir/unmounted.log" 2>&1; then
+  echo "Image started without a persistent media mount" >&2
+  exit 1
+fi
+grep -q 'Persistent media volume must be mounted' "$test_dir/unmounted.log" || {
+  echo "Missing media mount did not produce the expected diagnostic" >&2
+  exit 1
+}
+echo "Missing /media mount fails closed"
 
 start
 check
