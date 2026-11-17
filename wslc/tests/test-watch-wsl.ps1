@@ -103,3 +103,6 @@ try {
     Remove-Item Function:global:wsl.exe -ErrorAction SilentlyContinue
     Remove-Item Function:global:Read-Host -ErrorAction SilentlyContinue
 }
+
+# The Windows CI job invokes this entry point; cover the native tunnel guard too.
+& (Join-Path $PSScriptRoot 'test-keep-awake.ps1')

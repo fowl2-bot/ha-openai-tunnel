@@ -64,6 +64,19 @@ WSL containers currently have no supported `--device`/USB passthrough. A device 
 - **`wslc/start-wsl.cmd`** starts a **separate native WSL** tmux-backed MCP server and OpenAI tunnel using the **same** `wslc.env`, with no container or GitHub CLI required. Optional: `start-wsl.cmd -Distribution Ubuntu`. Press Ctrl+C to stop the tunnel (existing tmux sessions continue).
 - **`wslc/watch-wsl.cmd`** lists native WSL tmux sessions and prompts you to select one, then attaches in **read-only mode**. Use `watch-wsl.cmd -All` to show every session in a **single Windows Terminal window with split, read-only panes** (Windows Terminal required), `-List` to display sessions without attaching, `-Session carplay` to skip the menu, or `-Distribution Ubuntu` to select a WSL distribution. Detach with `Ctrl+B`, then `D`. Use `-Writable` to take control explicitly. The watcher runs the LF-normalized watch-wsl.sh script via a translated WSL path (avoiding Windows PowerShell argument and line-ending issues).
 
+### Keeping Windows awake
+
+`start-wsl.cmd` starts a Windows sleep guard automatically, without admin privileges.
+While the native WSL tunnel is running:
+
+- On AC power, prevent automatic idle sleep indefinitely. The display may still turn off.
+- On battery, release the request within 20 seconds; re-enable it when AC returns.
+- On exit (or launcher crash), stop the guard. The guard watches the launcher PID as a fallback.
+
+This does not override explicit sleep, lid-close behaviour, hibernation, restart, or sign-out.
+It does not configure Windows startup; run `start-wsl.cmd` after reboot.
+The guard writes diagnostic status to `%TEMP%\dev-shell-wsl-awake-<launcher-PID>.status`.
+
 The native WSL launcher requires **tmux 3.0+, python3, curl, tar, and coreutils and util-linux** (on Ubuntu: `sudo apt update && sudo apt install tmux python3 curl`). On first run it downloads the pinned, checksum-verified `tmux-mcp-rs v0.6.0` prebuilt binary and the pinned OpenAI tunnel runtime v0.0.21. Later launches reuse these files. No WSL GitHub authentication is required.
 
 The tunnel launches `tmux-mcp-rs` through native **stdio MCP** (`MCP_COMMAND`), so no HTTP bridge or additional TCP listener is required. A minimal stdio compatibility wrapper (`mcp-legacy-stdio.py`) answers modern `server/discover` probes with JSON-RPC `-32601 Method not found` without terminating the child, allowing ChatGPT's MCP client to fall back to the supported 2025 `initialize` handshake. All other MCP frames pass through unchanged. This is required by the pinned `rmcp` implementation in `tmux-mcp-rs v0.6.0`; it is not an HTTP bridge or a replacement MCP server. It uses a dedicated Unix tmux socket at `~/.local/share/dev-shell-mcp-native/tmux.sock` and a local config file at `~/.local/share/dev-shell-mcp-native/tmux-mcp.toml`. The initial `workspace` session is created automatically. Create separate named sessions or panes for parallel tasks, and attach independently with `watch-wsl.cmd -Session <name>`. **One tracked command per pane at a time**; terminals have independent shell state but share the underlying WSL filesystem and user account. Use separate Git worktrees for simultaneous development against one repository.
