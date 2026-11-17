@@ -191,7 +191,9 @@
             "8989/tcp" = { }; "7878/tcp" = { }; "9696/tcp" = { };
             "8080/tcp" = { };
           };
-          Volumes = { "/data" = { }; "/media/media-stack" = { }; };
+          # HAOS Supervisor owns /data and /media mounts. Declaring
+          # /media/media-stack as an OCI VOLUME would let Docker create an
+          # anonymous nested mount that masks the Supervisor media share.
           WorkingDir = "/";
         };
       };
