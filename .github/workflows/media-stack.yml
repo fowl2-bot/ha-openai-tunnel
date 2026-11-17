@@ -1,0 +1,143 @@
+name: Media stack — test and publish
+
+on:
+  pull_request:
+    paths:
+      - "media_stack/**"
+      - ".github/workflows/media-stack.yml"
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Validate and release HAOS apps"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test local state bootstrap
+        run: python3 -m unittest discover -s media_stack -p 'test_*.py' -v
+      - name: Fetch pinned Arrsenal source for API wiring adapter
+        uses: actions/checkout@v4
+        with:
+          repository: Haroutio/arrsenal
+          ref: 76651e4078f8c9b6117fdc7337b4df644ae1ba15
+          path: third_party/arrsenal
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: third_party/arrsenal/go.mod
+          cache-dependency-path: third_party/arrsenal/go.sum
+      - name: Compile reused Arrsenal API wiring and validate read-only plan
+        run: |
+          mkdir -p third_party/arrsenal/cmd/haos-wire
+          cp media_stack/arrsenal-adapter/main.go third_party/arrsenal/cmd/haos-wire/main.go
+          python3 media_stack/arrsenal-adapter/patch_jellyfin12.py \
+            third_party/arrsenal/internal/wire/jellyfin.go \
+            third_party/arrsenal/internal/wire/jellyfin_test.go
+          python3 media_stack/arrsenal-adapter/patch_seerr35.py \
+            third_party/arrsenal/internal/wire/jellyseerr.go \
+            third_party/arrsenal/internal/wire/jellyseerr_test.go
+          cd third_party/arrsenal
+          go test ./internal/wire ./cmd/haos-wire
+          go build -o "$RUNNER_TEMP/haos-wire" ./cmd/haos-wire
+          "$RUNNER_TEMP/haos-wire" --plan
+          if "$RUNNER_TEMP/haos-wire" --apply; then
+            echo "Adapter allowed mutation without an explicit opt-in!" >&2
+            exit 1
+          fi
+      - uses: cachix/install-nix-action@v31
+      - name: Build Nix image
+        working-directory: media_stack
+        run: |
+          nix flake lock
+          git diff --exit-code -- flake.lock
+          nix build -L --show-trace .#mediaImage --out-link result
+          docker load -i result
+      - name: Boot and exercise six-service image without password
+        run: IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
+      - name: Exercise optional standalone-UI password setup
+        run: MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD=true IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
+      - name: Validate Supervisor release image labels and packaging
+        run: |
+          docker build -f media_stack/release.Dockerfile \
+            --build-arg BUILD_VERSION=0.1.0 \
+            -t haos-media-stack:release-test media_stack
+          for pair in 'io.hass.version=0.1.0' 'io.hass.arch=amd64' 'io.hass.type=app'; do
+            key="${pair%%=*}"
+            expected="${pair#*=}"
+            actual="$(docker image inspect haos-media-stack:release-test \
+              --format "{{ index .Config.Labels \"$key\" }}")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Supervisor image label $key mismatch" >&2
+              exit 1
+            fi
+          done
+          echo "Supervisor image packaging and required labels verified"
+
+  publish:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v31
+      - name: Read released app version
+        id: version
+        run: |
+          python3 -m pip install --quiet pyyaml
+          version="$(python3 -c "import yaml; print(yaml.safe_load(open('media_stack/config.yaml'))['version'])")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check whether exact released image already exists
+        id: exists
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if docker manifest inspect "ghcr.io/fowl2-bot/haos-media-stack-amd64:$VERSION" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build pinned Nix image and verify runtime
+        if: steps.exists.outputs.exists != 'true'
+        working-directory: media_stack
+        run: |
+          nix flake lock
+          git diff --exit-code -- flake.lock
+          nix build -L --show-trace .#mediaImage --out-link result
+          docker load -i result
+          IMAGE_TAG=haos-media-stack:ci bash smoke-test.sh
+      - name: Label and publish exact Supervisor image version
+        if: steps.exists.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker build -f media_stack/release.Dockerfile \
+            --build-arg "BUILD_VERSION=$VERSION" \
+            -t "ghcr.io/fowl2-bot/haos-media-stack-amd64:$VERSION" \
+            media_stack
+          label="$(docker image inspect "ghcr.io/fowl2-bot/haos-media-stack-amd64:$VERSION" \
+            --format '{{ index .Config.Labels "io.hass.version" }}')"
+          test "$label" = "$VERSION"
+          docker push "ghcr.io/fowl2-bot/haos-media-stack-amd64:$VERSION"
+          echo "Published GHCR image version $VERSION"

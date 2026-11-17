@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""One-time, non-destructive state provisioning for a combined media stack.
+
+Credentials live only under /data/internal. Nothing secret is evaluated by Nix,
+baked into the OCI archive, or sent to GitHub Actions as a build argument.
+"""
+import base64
+import json
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+
+
+DATA_ROOT = Path(os.environ.get("MEDIA_STACK_DATA_DIR", "/data"))
+MEDIA_ROOT = Path(os.environ.get("MEDIA_STACK_MEDIA_ROOT", "/media/media-stack"))
+INTERNAL = DATA_ROOT / "internal"
+GROUP = 2100
+USERS = {
+    "sonarr": 2101,
+    "radarr": 2102,
+    "prowlarr": 2103,
+    "qbittorrent": 2104,
+    "jellyfin": 2105,
+    "seerr": 2106,
+}
+
+
+def mkdir(path: Path, mode: int, uid: int | None = None) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise RuntimeError(f"Unsafe directory symlink: {path}")
+    if os.geteuid() == 0 and uid is not None:
+        os.chown(path, uid, GROUP)
+    # Even when tested without root, created credential directories must be private.
+    os.chmod(path, mode)
+
+
+def secret(path: Path, length: int = 32) -> str:
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to follow credential symlink: {path}")
+    if path.exists():
+        data = path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{" + str(length * 2) + r"}", data):
+            raise RuntimeError(f"Unexpected credential format in {path}; refusing to overwrite")
+        return data
+
+    new = secrets.token_hex(length)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="ascii") as output:
+        output.write(new + "\n")
+    return new
+
+
+def write_once(path: Path, content: str, uid: int, mode: int = 0o600) -> None:
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to follow configuration symlink: {path}")
+    if path.exists():
+        # Existing user-customized application config takes precedence.
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags, mode), "w", encoding="utf-8") as output:
+        output.write(content)
+    if os.geteuid() == 0:
+        os.chown(path, uid, GROUP)
+
+
+def configured_admin_password() -> str | None:
+    """Supervisor password option, or disposable-Docker test override."""
+    options = DATA_ROOT / "options.json"
+    if options.exists():
+        settings = json.loads(options.read_text(encoding="utf-8"))
+        value = settings.get("admin_password")
+    else:
+        value = os.environ.get("MEDIA_STACK_ADMIN_PASSWORD")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not (16 <= len(value) <= 512):
+        raise ValueError("admin_password must contain 16-512 characters")
+    if value != value.strip() or any(c in value for c in ("\n", "\r", "\x00")):
+        raise ValueError("admin_password cannot contain control characters or outer whitespace")
+    return value
+
+
+def password_secret(path: Path, chosen: str | None = None) -> str:
+    """Persist a password exactly once; never rotate established credentials."""
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to follow password symlink: {path}")
+    if path.exists():
+        data = path.read_text(encoding="utf-8").rstrip("\n")
+        if not data or len(data) > 512 or "\n" in data or "\r" in data:
+            raise RuntimeError(f"Invalid existing password format in {path}")
+        return data
+    new = chosen if chosen is not None else secrets.token_hex(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as out:
+        out.write(new + "\n")
+    return new
+
+
+def qbittorrent_password_hash(password: str) -> str:
+    """qBittorrent's PBKDF2-SHA512 WebUI credential representation."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha512", password.encode("utf-8"), salt, 100_000)
+    return "@ByteArray(" + base64.b64encode(salt).decode() + ":" + base64.b64encode(digest).decode() + ")"
+
+
+def main() -> None:
+    mkdir(DATA_ROOT, 0o755)
+    mkdir(INTERNAL, 0o700)
+    # Sanitized health/queue snapshots are intentionally shared with the
+    # non-root ingress user; private credentials remain in INTERNAL (0700).
+    mkdir(DATA_ROOT / "status", 0o755)
+    for name, uid in USERS.items():
+        mkdir(DATA_ROOT / name, 0o2770, uid)
+    for item in ("downloads", "movies", "tv"):
+        mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None)
+
+    for name in ("sonarr", "radarr", "prowlarr"):
+        secret(INTERNAL / f"{name}.key")
+
+    # One masked Supervisor option initializes all UI accounts; each app
+    # retains its own identity and credentials after first run.
+    supplied_password = configured_admin_password()
+    password_secret(INTERNAL / "jellyfin.admin-password", supplied_password)
+    password_secret(INTERNAL / "arr.admin-password", supplied_password)
+    qb_password = password_secret(INTERNAL / "qbittorrent.password", supplied_password)
+    qb_dir = DATA_ROOT / "qbittorrent" / "qBittorrent" / "config"
+    mkdir(DATA_ROOT / "qbittorrent" / "qBittorrent", 0o2770, USERS["qbittorrent"])
+    mkdir(qb_dir, 0o2770, USERS["qbittorrent"])
+    qb_config = qb_dir / "qBittorrent.conf"
+    write_once(
+        qb_config,
+        "[LegalNotice]\nAccepted=true\n\n"
+        "[Preferences]\n"
+        "WebUI\\Username=admin\n"
+        f'WebUI\\Password_PBKDF2="{qbittorrent_password_hash(qb_password)}"\n'
+        "WebUI\\Address=0.0.0.0\n"
+        "WebUI\\Port=8080\n"
+        "WebUI\\CSRFProtection=true\n"
+        "WebUI\\HostHeaderValidation=true\n"
+        f"Downloads\\SavePath={MEDIA_ROOT}/downloads/\n",
+        uid=USERS["qbittorrent"],
+    )
+
+    print("Provisioned persistent data directories and existing/new internal credentials (no secrets logged).")
+
+
+if __name__ == "__main__":
+    main()

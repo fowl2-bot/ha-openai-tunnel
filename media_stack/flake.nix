@@ -1,0 +1,208 @@
+{
+  description = "Single-image Supervisor-managed media stack, without systemd";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      inherit (pkgs) lib;
+
+      # Arrsenal's HTTP provisioning logic is a reusable MIT-licensed Go
+      # package. We build only our adapter inside its pinned source tree:
+      # no Docker/Compose/host-control binaries or services are included.
+      haosWire = pkgs.buildGoModule {
+        pname = "haos-media-wire";
+        version = "0.1.0";
+        src = pkgs.fetchFromGitHub {
+          owner = "Haroutio";
+          repo = "arrsenal";
+          rev = "76651e4078f8c9b6117fdc7337b4df644ae1ba15";
+          hash = "sha256-CiLoUDK/5ACGlCywWg4JU389PopN6itydVrjEf8Eop4=";
+        };
+        vendorHash = "sha256-IQRGqkFIFro4ynIV7zT85VdL29MvhydVyg9iuCPnalg=";
+        postPatch = ''
+          mkdir -p cmd/haos-wire
+          cp ${./arrsenal-adapter/main.go} cmd/haos-wire/main.go
+          ${pkgs.python3}/bin/python3 ${./arrsenal-adapter/patch_jellyfin12.py} internal/wire/jellyfin.go
+          ${pkgs.python3}/bin/python3 ${./arrsenal-adapter/patch_seerr35.py} internal/wire/jellyseerr.go
+        '';
+        subPackages = [ "cmd/haos-wire" ];
+        doCheck = false; # Upstream Go tests run independently in CI.
+        meta.license = lib.licenses.mit;
+      };
+
+      mkService = name: body:
+        pkgs.writeShellScriptBin "media-stack-run-${name}" ''
+          set -eu
+          export HOME=/data/${name}
+          export XDG_CONFIG_HOME=/data/${name}
+          export DOTNET_CLI_HOME=/data/${name}
+          ${body}
+        '';
+
+      arrService = name: exe:
+        mkService name ''
+          export ${lib.toUpper name}__AUTH__APIKEY="$(
+            ${pkgs.coreutils}/bin/cat /data/internal/${name}.key
+          )"
+          export ${lib.toUpper name}__AUTH__METHOD=Forms
+          export ${lib.toUpper name}__AUTH__REQUIRED=Enabled
+          exec ${pkgs.runit}/bin/chpst -u ${name}:media ${exe} \
+            -nobrowser -data=/data/${name}
+        '';
+
+      sonarrRun = arrService "sonarr" (lib.getExe pkgs.sonarr);
+      radarrRun = arrService "radarr" "${pkgs.radarr}/bin/Radarr";
+      prowlarrRun = arrService "prowlarr" (lib.getExe pkgs.prowlarr);
+
+      jellyfinRun = mkService "jellyfin" ''
+        exec ${pkgs.runit}/bin/chpst -u jellyfin:media \
+          ${lib.getExe pkgs.jellyfin} \
+          --datadir /data/jellyfin \
+          --configdir /data/jellyfin/config \
+          --cachedir /data/jellyfin/cache \
+          --logdir /data/jellyfin/log
+      '';
+
+      qbittorrentRun = mkService "qbittorrent" ''
+        exec ${pkgs.runit}/bin/chpst -u qbittorrent:media \
+          ${lib.getExe pkgs.qbittorrent-nox} \
+          --profile=/data/qbittorrent --webui-port=8080 \
+          --confirm-legal-notice
+      '';
+
+      seerrRun = mkService "seerr" ''
+        export NODE_ENV=production
+        export CONFIG_DIRECTORY=/data/seerr
+        export PORT=5055
+        exec ${pkgs.runit}/bin/chpst -u seerr:media ${lib.getExe pkgs.seerr}
+      '';
+
+      dashboardRun = mkService "dashboard" ''
+        exec ${pkgs.runit}/bin/chpst -u dashboard:media \
+          ${pkgs.python3}/bin/python3 ${./dashboard.py}
+      '';
+
+      bootstrap = pkgs.writeShellScriptBin "media-stack-bootstrap" ''
+        exec ${pkgs.python3}/bin/python3 ${./bootstrap.py}
+      '';
+
+      configurator = pkgs.writeShellScriptBin "media-stack-configure" ''
+        exec ${pkgs.python3}/bin/python3 ${./configure.py}
+      '';
+
+      overview = pkgs.writeShellScriptBin "media-stack-overview" ''
+        exec ${pkgs.python3}/bin/python3 ${./overview.py} "$@"
+      '';
+
+      launcher = pkgs.writeShellScriptBin "media-stack-start" ''
+        set -eu
+        umask 0027
+        ${bootstrap}/bin/media-stack-bootstrap
+        ${pkgs.runit}/bin/runsvdir /etc/service &
+        supervisor=$!
+        ${configurator}/bin/media-stack-configure &
+        provisioner=$!
+        ${overview}/bin/media-stack-overview &
+        overview_pid=$!
+        stop() {
+          trap - INT TERM
+          kill "$overview_pid" 2>/dev/null || true
+          wait "$overview_pid" 2>/dev/null || true
+          kill "$provisioner" 2>/dev/null || true
+          wait "$provisioner" 2>/dev/null || true
+          for svc in dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
+            ${pkgs.runit}/bin/sv -w 15 down "/etc/service/$svc" || true
+          done
+          kill "$supervisor" 2>/dev/null || true
+          wait "$supervisor" || true
+        }
+        trap 'stop; exit 0' INT TERM
+        wait "$supervisor"
+      '';
+
+      services = {
+        inherit sonarrRun radarrRun prowlarrRun
+          jellyfinRun qbittorrentRun seerrRun dashboardRun;
+      };
+
+      image = pkgs.dockerTools.buildLayeredImage {
+        name = "haos-media-stack";
+        tag = "ci";
+
+        contents = [
+          pkgs.sonarr pkgs.radarr pkgs.prowlarr
+          pkgs.jellyfin pkgs.seerr pkgs.qbittorrent-nox
+          pkgs.runit pkgs.tini pkgs.python3 pkgs.coreutils
+          haosWire
+          pkgs.bash pkgs.cacert pkgs.tzdata pkgs.dockerTools.binSh
+          sonarrRun radarrRun prowlarrRun
+          jellyfinRun qbittorrentRun seerrRun dashboardRun bootstrap configurator overview launcher
+        ];
+
+        extraCommands = ''
+          mkdir -p etc/service data tmp run media/media-stack var/empty
+          mkdir -p usr/share/licenses/media-stack
+          cp ${./licenses/Arrsenal-MIT.txt} usr/share/licenses/media-stack/Arrsenal-MIT.txt
+          chmod 1777 tmp
+          for name in sonarr radarr prowlarr jellyfin qbittorrent seerr dashboard; do
+            mkdir -p "etc/service/$name"
+          done
+          ln -s ${sonarrRun}/bin/media-stack-run-sonarr etc/service/sonarr/run
+          ln -s ${radarrRun}/bin/media-stack-run-radarr etc/service/radarr/run
+          ln -s ${prowlarrRun}/bin/media-stack-run-prowlarr etc/service/prowlarr/run
+          ln -s ${jellyfinRun}/bin/media-stack-run-jellyfin etc/service/jellyfin/run
+          ln -s ${qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
+          ln -s ${seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
+          ln -s ${dashboardRun}/bin/media-stack-run-dashboard etc/service/dashboard/run
+
+          cat > etc/passwd <<'EOF'
+          root:x:0:0:root:/root:/bin/sh
+          sonarr:x:2101:2100:Sonarr:/data/sonarr:/bin/sh
+          radarr:x:2102:2100:Radarr:/data/radarr:/bin/sh
+          prowlarr:x:2103:2100:Prowlarr:/data/prowlarr:/bin/sh
+          qbittorrent:x:2104:2100:qBittorrent:/data/qbittorrent:/bin/sh
+          jellyfin:x:2105:2100:Jellyfin:/data/jellyfin:/bin/sh
+          seerr:x:2106:2100:Seerr:/data/seerr:/bin/sh
+          dashboard:x:2107:2100:Dashboard:/data/dashboard:/bin/sh
+          EOF
+          cat > etc/group <<'EOF'
+          root:x:0:
+          media:x:2100:sonarr,radarr,prowlarr,qbittorrent,jellyfin,seerr,dashboard
+          EOF
+        '';
+
+        config = {
+          Entrypoint = [
+            "${pkgs.tini}/bin/tini" "--" "${launcher}/bin/media-stack-start"
+          ];
+          Env = [
+            "TZ=UTC"
+            "TZDIR=${pkgs.tzdata}/share/zoneinfo"
+            "LANG=C.UTF-8"
+            "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            "PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.runit pkgs.python3 pkgs.bash ]}"
+            "SONARR__UPDATE__MECHANISM=external"
+            "RADARR__UPDATE__MECHANISM=external"
+            "PROWLARR__UPDATE__MECHANISM=external"
+          ];
+          ExposedPorts = {
+            "8099/tcp" = { }; "8096/tcp" = { }; "5055/tcp" = { };
+            "8989/tcp" = { }; "7878/tcp" = { }; "9696/tcp" = { };
+            "8080/tcp" = { };
+          };
+          # HAOS Supervisor owns /data and /media mounts. Declaring
+          # /media/media-stack as an OCI VOLUME would let Docker create an
+          # anonymous nested mount that masks the Supervisor media share.
+          WorkingDir = "/";
+        };
+      };
+    in {
+      packages.${system} = {
+        default = image;
+        mediaImage = image;
+      };
+    };
+}

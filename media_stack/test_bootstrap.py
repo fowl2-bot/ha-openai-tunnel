@@ -1,0 +1,116 @@
+"""Test bootstrap without running Docker or modifying a HAOS installation."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.data = root / "data"
+        self.media = root / "media"
+        self.env = {
+            **os.environ,
+            "MEDIA_STACK_DATA_DIR": str(self.data),
+            "MEDIA_STACK_MEDIA_ROOT": str(self.media),
+        }
+
+    def run_bootstrap(self, success=True):
+        result = subprocess.run(
+            [sys.executable, str(HERE / "bootstrap.py")],
+            text=True, capture_output=True, env=self.env,
+        )
+        if success and result.returncode != 0:
+            self.fail(result.stderr)
+        return result
+
+    def test_creates_six_app_directories_and_media_paths(self):
+        self.run_bootstrap()
+        for name in ("sonarr", "radarr", "prowlarr", "qbittorrent", "jellyfin", "seerr"):
+            self.assertTrue((self.data / name).is_dir())
+        for path in ("movies", "tv", "downloads"):
+            self.assertTrue((self.media / path).is_dir())
+        self.assertEqual((self.data / "status").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.data / "internal").stat().st_mode & 0o777, 0o700)
+
+    def test_creates_separate_random_keys_once_without_logging(self):
+        output = self.run_bootstrap()
+        paths = [
+            self.data / "internal" / f"{name}.key"
+            for name in ("sonarr", "radarr", "prowlarr")
+        ]
+        values = [path.read_text().strip() for path in paths]
+        self.assertEqual(len(set(values)), 3)
+        self.assertTrue(all(len(v) == 64 for v in values))
+        self.assertTrue(all(v not in output.stdout + output.stderr for v in values))
+        self.run_bootstrap()
+        self.assertEqual(values, [p.read_text().strip() for p in paths])
+
+    def test_preserves_preexisting_app_configuration(self):
+        self.run_bootstrap()
+        config = self.data / "qbittorrent/qBittorrent/config/qBittorrent.conf"
+        config.write_text("[Preferences]\nCustom=stay\n")
+        self.run_bootstrap()
+        self.assertEqual(config.read_text(), "[Preferences]\nCustom=stay\n")
+
+    def test_one_supervisor_password_initializes_all_web_credentials(self):
+        chosen = "test-only-long-shared-password"
+        self.data.mkdir()
+        (self.data / "options.json").write_text(
+            '{"auto_configure": true, "admin_password": "' + chosen + '"}'
+        )
+        result = self.run_bootstrap()
+        self.assertNotIn(chosen, result.stdout + result.stderr)
+        for name in ("jellyfin.admin-password", "arr.admin-password", "qbittorrent.password"):
+            file = self.data / "internal" / name
+            self.assertEqual(file.read_text().strip(), chosen)
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        (self.data / "options.json").write_text(
+            '{"auto_configure": true, "admin_password": "different-long-password-value"}'
+        )
+        self.run_bootstrap()
+        self.assertEqual(
+            (self.data / "internal/jellyfin.admin-password").read_text().strip(), chosen
+        )
+
+    def test_supervisor_password_length_and_format_validated(self):
+        self.data.mkdir()
+        for invalid in ("short", " leading-or-trailing-whitespace ", "a" * 513):
+            (self.data / "options.json").write_text(
+                __import__("json").dumps({"auto_configure": True, "admin_password": invalid})
+            )
+            result = self.run_bootstrap(success=False)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_fails_closed_on_unexpected_key_contents(self):
+        self.run_bootstrap()
+        key = self.data / "internal/sonarr.key"
+        key.write_text("unsafe existing key\n")
+        result = self.run_bootstrap(success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to overwrite", result.stderr.lower())
+        self.assertEqual(key.read_text(), "unsafe existing key\n")
+
+    def test_refuses_symlink_to_external_credential(self):
+        self.run_bootstrap()
+        external = Path(self.tmp.name) / "outside"
+        external.write_text("leave me alone")
+        key = self.data / "internal/sonarr.key"
+        key.unlink()
+        key.symlink_to(external)
+        result = self.run_bootstrap(success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlink", result.stderr.lower())
+        self.assertEqual(external.read_text(), "leave me alone")
+
+
+if __name__ == "__main__":
+    unittest.main()

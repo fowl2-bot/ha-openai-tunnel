@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE_TAG="${IMAGE_TAG:-haos-media-stack:ci}"
+test_dir="$(mktemp -d)"
+name="media-stack-smoke-${RANDOM}"
+cleanup() {
+  docker logs --tail 140 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token|Secret)[=: ][^[:space:]]+/\1=[redacted]/Ig' || true
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  rm -rf "$test_dir" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# The image must NOT declare an anonymous /media volume that could shadow
+# Supervisor's persistent media bind mount at HAOS runtime.
+docker image inspect "$IMAGE_TAG" --format '{{json .Config.Volumes}}' |
+  python3 -c 'import json,sys; v=json.load(sys.stdin) or {}; assert not v, f"OCI VOLUME would shadow Supervisor mounts: {v}"; print("No anonymous OCI volumes")'
+
+mkdir -p "$test_dir/data" "$test_dir/media"
+# Test both ordinary passwordless HA ingress installations and the optional
+# standalone-UI password path. Neither mode needs CI-only startup bypasses.
+if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" == "true" ]]; then
+  cat > "$test_dir/data/options.json" <<'OPTIONS'
+{"auto_configure": true, "admin_password": "ci-only-test-admin-password-123"}
+OPTIONS
+else
+  cat > "$test_dir/data/options.json" <<'OPTIONS'
+{"auto_configure": true}
+OPTIONS
+fi
+start() {
+  docker run -d --name "$name" \
+    -e MEDIA_STACK_INGRESS_ALLOWED_NETWORKS=0.0.0.0/0 \
+    --mount "type=bind,src=$test_dir/data,dst=/data" \
+    --mount "type=bind,src=$test_dir/media,dst=/media/media-stack" \
+    -p 127.0.0.1:18099:8099 \
+    -p 127.0.0.1:18989:8989 \
+    -p 127.0.0.1:17878:7878 \
+    -p 127.0.0.1:19696:9696 \
+    -p 127.0.0.1:18080:8080 \
+    -p 127.0.0.1:18096:8096 \
+    -p 127.0.0.1:15055:5055 \
+    "$IMAGE_TAG"
+}
+
+check() {
+  local ready=0
+  for ((i = 1; i <= 120; i++)); do
+    if curl -fsS --connect-timeout 1 --max-time 3 http://127.0.0.1:18099/healthz > "$test_dir/health.json" 2>/dev/null; then
+      echo "All six services reachable after attempt $i"
+      ready=1
+      break
+    fi
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
+      echo "Media stack container died during startup" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  [[ "$ready" == 1 ]] || { echo "Six services did not start within timeout" >&2; return 1; }
+  python3 - "$test_dir/health.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as fh:
+    data = json.load(fh)
+expected = {"Sonarr", "Radarr", "Prowlarr", "Jellyfin", "Seerr", "qBittorrent"}
+assert set(data) == expected, data
+assert all(data.values()), data
+print("All six TCP services are listening")
+PY
+
+  local name_up port api key status bad
+  for spec in "sonarr:18989:v3" "radarr:17878:v3" "prowlarr:19696:v1"; do
+    IFS=: read -r name_up port api <<< "$spec"
+    key="$(docker exec "$name" cat "/data/internal/$name_up.key")"
+    [[ "${#key}" == 64 ]] || { echo "Invalid generated key length for $name_up" >&2; return 1; }
+    status="$(curl --silent --max-time 6 -o /dev/null -w '%{http_code}' \
+      -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/$api/system/status")"
+    [[ "$status" == 200 ]] || { echo "$name_up authorized HTTP status: $status" >&2; return 1; }
+    bad="$(curl --silent --max-time 6 -o /dev/null -w '%{http_code}' \
+      -H 'X-Api-Key: invalid' "http://127.0.0.1:$port/api/$api/system/status")"
+    [[ "$bad" == 401 || "$bad" == 403 ]] || { echo "$name_up invalid-key HTTP status: $bad" >&2; return 1; }
+    echo "$name_up API key access controlled"
+  done
+}
+
+test_wiring() {
+  # A manual dry-run cannot read credentials or mutate services.
+  docker exec "$name" /bin/haos-wire --plan
+  if docker exec "$name" /bin/haos-wire --apply >/dev/null 2>&1; then
+    echo "Wiring unexpectedly ran without opt-in" >&2
+    return 1
+  fi
+
+  # Wait for the *actual* Jellyfin and Seerr HTTP APIs, not only TCP listens.
+  for spec in "18096:/System/Info/Public" "15055:/api/v1/settings/public"; do
+    IFS=: read -r port path <<< "$spec"
+    ready=0
+    for attempt in $(seq 1 90); do
+      if curl -fsS --max-time 3 -o /dev/null "http://127.0.0.1:$port$path"; then
+        ready=1
+        break
+      fi
+      sleep 2
+    done
+    [[ "$ready" == 1 ]] || { echo "HTTP $port$path not ready" >&2; return 1; }
+  done
+
+  # Real HAOS startup must launch onboarding automatically, without docker exec.
+  # Do not invoke --apply directly here: that would mask a broken startup hook.
+  local provision_state=""
+  for attempt in $(seq 1 150); do
+    provision_state="$(docker exec "$name" cat /data/status/provisioning.json 2>/dev/null || true)"
+    if [[ "$provision_state" == *'"complete"'* ]]; then
+      echo "Automatic first-run provisioning completed"
+      break
+    fi
+    if [[ "$provision_state" == *'"failed"'* ]]; then
+      echo "Automatic provisioning reported failure" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  [[ "$provision_state" == *'"complete"'* ]] || { echo "Automatic provisioning timeout" >&2; return 1; }
+
+  # This is the actual root-only queue collector, not mock data. Only
+  # sanitized results are made readable to the non-root ingress dashboard.
+  docker exec "$name" /bin/media-stack-overview --once
+  docker exec "$name" cat /data/status/overview.json |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]==1; assert set(d["services"])=={"sonarr","radarr"}; assert all(x["state"]=="ok" for x in d["services"].values()),d; print("Read-only queue snapshot: both arr APIs available")'
+  docker exec --user 2107:2100 "$name" sh -ec '
+    test -r /data/status/overview.json
+    test -r /data/status/provisioning.json
+    ! test -r /data/internal/sonarr.key
+    ! test -r /data/internal/radarr.key
+    ! test -r /data/internal/jellyfin.admin-password
+  '
+  echo "Ingress UID can read sanitized status but cannot read credentials"
+  curl -fsS --max-time 6 http://127.0.0.1:18099/ |
+    python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; print("HA ingress download activity rendered")'
+
+  # Verify persisted first-run onboarding and cross-service API configuration.
+  curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["initialized"] is True, d; print("Seerr initialized")'
+
+  local prowlarr_key sonarr_key radarr_key
+  prowlarr_key="$(docker exec "$name" cat /data/internal/prowlarr.key)"
+  sonarr_key="$(docker exec "$name" cat /data/internal/sonarr.key)"
+  radarr_key="$(docker exec "$name" cat /data/internal/radarr.key)"
+
+  curl -fsS --max-time 6 -H "X-Api-Key: $prowlarr_key" \
+    http://127.0.0.1:19696/api/v1/applications |
+    python3 -c 'import json,sys; names={a["name"] for a in json.load(sys.stdin)}; assert {"Sonarr","Radarr"} <= names, names; print("Prowlarr: both arr connections")'
+
+  # Form logins are initialized from the same Supervisor password.
+  for spec in "sonarr:18989:v3" "radarr:17878:v3" "prowlarr:19696:v1"; do
+    IFS=: read -r service port api <<< "$spec"
+    local key
+    key="$(docker exec "$name" cat "/data/internal/$service.key")"
+    curl -fsS --max-time 8 -H "X-Api-Key: $key" \
+      "http://127.0.0.1:$port/api/$api/config/host" |
+      python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["username"] == "admin", "Form admin account missing"; print("Forms web login configured")'
+  done
+
+  for spec in "sonarr:18989:tv" "radarr:17878:movies"; do
+    IFS=: read -r service port category <<< "$spec"
+    local key
+    if [[ "$service" == sonarr ]]; then key="$sonarr_key"; else key="$radarr_key"; fi
+    curl -fsS --max-time 6 -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/v3/downloadclient" |
+      python3 -c 'import json,sys; names={a["name"] for a in json.load(sys.stdin)}; assert "qBittorrent" in names, names; print("arr: qBittorrent configured")'
+    curl -fsS --max-time 6 -H "X-Api-Key: $key" "http://127.0.0.1:$port/api/v3/rootfolder" |
+      python3 -c "import json,sys; p={a['path'] for a in json.load(sys.stdin)}; assert '/media/media-stack/$category' in p,p; print('arr: shared library root configured')"
+  done
+}
+
+start
+check
+# Assert the HA-first case works without any user-entered password.
+if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" != "true" ]]; then
+  ! grep -q 'admin_password' "$test_dir/data/options.json"
+  echo "HA ingress first install: no administrator password required"
+fi
+test_wiring
+docker exec "$name" sh -ec '
+  test -s /usr/share/licenses/media-stack/Arrsenal-MIT.txt
+  test -s /data/internal/sonarr.key
+  test -s /data/internal/radarr.key
+  test -s /data/internal/prowlarr.key
+  test -s /data/internal/qbittorrent.password
+  test -s /data/qbittorrent/qBittorrent/config/qBittorrent.conf
+  test -d /media/media-stack/movies
+  test -d /media/media-stack/tv
+  test -d /media/media-stack/downloads
+'
+before="$(docker exec "$name" sha256sum /data/internal/sonarr.key /data/internal/radarr.key /data/internal/prowlarr.key)"
+docker stop --time 25 "$name"
+docker rm "$name"
+start
+check
+test_wiring
+after="$(docker exec "$name" sha256sum /data/internal/sonarr.key /data/internal/radarr.key /data/internal/prowlarr.key)"
+[[ "$before" == "$after" ]] || { echo "API keys changed after recreation" >&2; exit 1; }
+echo "Persistent identities preserved across full-container recreation"

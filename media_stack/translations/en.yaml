@@ -1,0 +1,7 @@
+configuration:
+  auto_configure:
+    name: Configure media apps automatically
+    description: Wire and reconcile the six applications after they start, preserving existing settings.
+  admin_password:
+    name: Initial admin password
+    description: Optional for direct app UI access. A password is not needed for the Home Assistant ingress panel. If set, enter at least 16 characters; it initializes logins for Jellyfin, Seerr (via Jellyfin), Sonarr, Radarr, Prowlarr and qBittorrent. Existing accounts are not reset when this value changes.
