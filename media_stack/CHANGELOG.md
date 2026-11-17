@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 - 2026-11-17
+
+- test(media): intercept Servarr telemetry during WebKit SSO integration (#45)
+
 ## 0.1.9 - 2026-11-17
 
 - test(media): aggregate six Safari ingress diagnostics and clarify CI outcomes (#44)
