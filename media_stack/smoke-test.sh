@@ -134,6 +134,14 @@ test_wiring() {
     ! test -r /data/internal/sonarr.key
     ! test -r /data/internal/radarr.key
     ! test -r /data/internal/jellyfin.admin-password
+    ! test -r /data/options.json
+    # The dashboard shares the media group, but MUST NOT read other app
+    # databases, API keys or the stored qBittorrent WebUI password hash.
+    ! test -x /data/sonarr
+    ! test -r /data/sonarr/config.xml
+    ! test -x /data/radarr
+    ! test -x /data/seerr
+    ! test -r /data/qbittorrent/qBittorrent/config/qBittorrent.conf
   '
   # Regression: if the parent media-stack directory is created implicitly
   # with root:root + umask 0027, none of these service users can traverse it.
@@ -148,7 +156,12 @@ test_wiring() {
     '
   done
   echo 'Non-root services can traverse and write the shared media directories'
-  echo "Ingress UID can read sanitized status but cannot read credentials"
+  docker exec --user 2101:2100 "$name" sh -ec '
+    test -r /data/sonarr/config.xml
+    ! test -x /data/radarr
+    ! test -x /data/jellyfin
+  '
+  echo "Ingress and service accounts cannot traverse one another's private state"
   curl -fsS --max-time 6 http://127.0.0.1:18099/ |
     python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; print("HA ingress download activity rendered")'
 
@@ -160,6 +173,8 @@ test_wiring() {
   # future opt-in must not silently expose qBittorrent without a login.
   local qbit_unauth_status
   qbit_unauth_status="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' \
+    -H 'Host: 127.0.0.1:8080' \
+    -H 'Referer: http://127.0.0.1:8080' \
     http://127.0.0.1:18080/api/v2/app/version)"
   [[ "$qbit_unauth_status" == 401 || "$qbit_unauth_status" == 403 ]] || {
     echo "qBittorrent unauthenticated API unexpectedly returned $qbit_unauth_status" >&2
@@ -188,7 +203,11 @@ test_wiring() {
       echo "qBittorrent login rejected stored credentials (HTTP $qbit_status)" >&2
       return 1
     }
-  grep -q $'\tSID\t' "$qbit_cookies" || { echo 'qBittorrent did not issue session cookie' >&2; return 1; }
+  # qBittorrent 5.3 names the cookie QBT_SID_<port>; older builds use SID.
+  grep -Eq $'\t(SID|QBT_SID_[0-9]+)\t' "$qbit_cookies" || {
+    echo 'qBittorrent did not issue a recognized session cookie' >&2
+    return 1
+  }
   curl -fsS --max-time 8 -b "$qbit_cookies" \
     -H 'Host: 127.0.0.1:8080' \
     -H 'Referer: http://127.0.0.1:8080' \

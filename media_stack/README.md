@@ -22,10 +22,19 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - **Component TCP ports are UNPUBLISHED by default** in the HAOS manifest. Enable only a needed port in HAOS Network settings after checking authentication and LAN exposure.
 - Supervisor's Ingress protects the status dashboard; it does **not** automatically protect published component ports.
 - *arr API authentication is supplied from private files under `/data/internal` at startup.
-- qBittorrent bootstrap generates a PBKDF2 WebUI password in private state, but a real WebUI login test is still required.
+- qBittorrent bootstrap generates a PBKDF2 WebUI password in private state;
+  fresh installations disable localhost authentication bypass and require an
+  authenticated session for WebUI APIs. Existing user-customized configuration
+  remains unchanged, so any pre-existing bypass setting needs a manual review.
 - **An administrator password is optional in HAOS Configuration** (`admin_password`, minimum 16 characters). When supplied, it is used once at installation. It initializes Jellyfin, qBittorrent, and Sonarr/Radarr/Prowlarr Forms logins, all with the `admin` username. Seerr uses the Jellyfin login. A masked HAOS `password` option also accepts `!secret` references. For disposable Docker without Supervisor, randomly generated credentials are retained.
 - **Jellyfin and Seerr first-run onboarding runs automatically** when the HAOS `auto_configure` option is enabled (default `true`). It waits for six services' APIs before invoking the pinned Arrsenal adapter. Existing configured instances are adopted, not reset; configuration failures are reported in `/data/status/provisioning.json` and app logs. The toggle can disable further runs without disabling playback or the other services.
 - For ordinary Docker use without Supervisor options, provisioning defaults to **off** unless `MEDIA_STACK_AUTO_CONFIGURE=true` is explicitly set.
+- Each application's `/data/<service>` directory is private to its own
+  non-root user (`0700`), even though the services share a media group for
+  `/media`. The ingress dashboard cannot traverse other applications' stored
+  configuration files; private `/data/internal` remains root-only.
+  Supervisor's `/data/options.json` is also restricted to root on startup,
+  because it may contain the optional initial administrator password.
 - Credentials never appear in the ingress page or status file. An optional chosen initial password is stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
 - The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The web UIs remain opt-in *published* ports, requiring their own login. Never expose these directly to the public internet.
 - Seerr has **no officially supported base URL** and cannot reliably be nested under a single ingress subpath. Providing six fully functional web UIs through one ingress URL is therefore **not implemented**.

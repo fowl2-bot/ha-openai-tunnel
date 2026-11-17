@@ -39,6 +39,7 @@ class BootstrapTests(unittest.TestCase):
         self.run_bootstrap()
         for name in ("sonarr", "radarr", "prowlarr", "qbittorrent", "jellyfin", "seerr"):
             self.assertTrue((self.data / name).is_dir())
+            self.assertEqual((self.data / name).stat().st_mode & 0o7777, 0o700)
         for path in ("movies", "tv", "downloads"):
             self.assertTrue((self.media / path).is_dir())
         self.assertEqual(self.media.stat().st_mode & 0o7777, 0o2775)
@@ -76,6 +77,18 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("symlink", result.stderr.lower())
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_existing_service_data_directory_is_restricted_on_restart(self):
+        # Old images used group-readable 2770 directories; tighten them on
+        # upgrades without changing their contents or the owning account.
+        original = self.data / "sonarr"
+        original.mkdir(parents=True)
+        original.chmod(0o2770)
+        marker = original / "private-config.xml"
+        marker.write_text("existing config")
+        self.run_bootstrap()
+        self.assertEqual(original.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual(marker.read_text(), "existing config")
+
     def test_creates_separate_random_keys_once_without_logging(self):
         output = self.run_bootstrap()
         paths = [
@@ -96,6 +109,11 @@ class BootstrapTests(unittest.TestCase):
         self.run_bootstrap()
         self.assertEqual(config.read_text(), "[Preferences]\nCustom=stay\n")
 
+    def test_new_qbittorrent_config_requires_local_auth(self):
+        self.run_bootstrap()
+        config = self.data / "qbittorrent/qBittorrent/config/qBittorrent.conf"
+        self.assertIn("WebUI\\LocalHostAuth=false", config.read_text())
+
     def test_one_supervisor_password_initializes_all_web_credentials(self):
         chosen = "test-only-long-shared-password"
         self.data.mkdir()
@@ -115,6 +133,24 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(
             (self.data / "internal/jellyfin.admin-password").read_text().strip(), chosen
         )
+
+    def test_supervisor_options_private_after_bootstrap(self):
+        self.data.mkdir()
+        options = self.data / "options.json"
+        options.write_text('{"auto_configure": true, "admin_password": "safe-passphrase-123456"}')
+        options.chmod(0o644)
+        self.run_bootstrap()
+        self.assertEqual(options.stat().st_mode & 0o7777, 0o600)
+
+    def test_refuses_symlinked_supervisor_options(self):
+        self.data.mkdir()
+        outside = Path(self.tmp.name) / "external-options"
+        outside.write_text('{"auto_configure": true}')
+        (self.data / "options.json").symlink_to(outside)
+        result = self.run_bootstrap(success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlink", result.stderr.lower())
+        self.assertEqual(outside.read_text(), '{"auto_configure": true}')
 
     def test_supervisor_password_length_and_format_validated(self):
         self.data.mkdir()
