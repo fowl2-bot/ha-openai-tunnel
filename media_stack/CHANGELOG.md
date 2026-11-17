@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 - 2026-11-17
+
+- test(media): aggregate six Safari ingress diagnostics and clarify CI outcomes (#44)
+
 ## 0.1.8 - 2026-11-17
 
 - fix(media): forward native SPA API keys through HA-authenticated SSO (#42)

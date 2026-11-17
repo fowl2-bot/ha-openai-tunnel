@@ -1,5 +1,5 @@
 name: "Media Stack (Nix, experimental)"
-version: "0.1.8"
+version: "0.1.9"
 slug: media_stack
 description: "One experimental HAOS app with Jellyfin, Seerr, Sonarr, Radarr, Prowlarr and qBittorrent"
 url: "https://github.com/fowl2-bot/ha-openai-tunnel/tree/main/media_stack"
