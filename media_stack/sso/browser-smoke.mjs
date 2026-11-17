@@ -35,7 +35,10 @@ function safeUrl(raw) {
 }
 // Sonarr reports UI errors to Sentry. Do not leak test environment details
 // to a third party; preserve all other external request escapes as failures.
-await context.route('https://sentry.sonarr.tv/**', async route => {
+// Sonarr uses sentry.sonarr.tv; Radarr and Prowlarr use sentry.servarr.com.
+// These are client-error telemetry endpoints, not UI assets. Never send
+// generated test details outside the disposable HA mock environment.
+await context.route(/^https:\/\/sentry\.(?:sonarr\.tv|servarr\.com)\//, async route => {
   blockedTelemetry.push(route.request().url().split('?')[0]);
   await route.fulfill({ status: 204, body: '' });
 });
@@ -51,7 +54,7 @@ page.on('response', response => {
   }
 });
 page.on('request', request => {
-  if (request.url().startsWith('https://sentry.sonarr.tv/')) return;
+  if (/^https:\/\/sentry\.(?:sonarr\.tv|servarr\.com)\//.test(request.url())) return;
   if (!request.url().startsWith(origin + '/api/hassio_ingress/mocktoken/')) {
     escaped.push(safeUrl(request.url()));
   }
