@@ -1,0 +1,44 @@
+name: "Media Stack — HA sign-in preview"
+version: "0.0.0"
+slug: media_stack_sso
+description: "Experimental HA-authenticated Jellyfin, Seerr, Sonarr, Radarr, Prowlarr and qBittorrent"
+url: "https://github.com/fowl2-bot/ha-openai-tunnel/tree/main/media_stack_sso"
+arch:
+  - amd64
+stage: experimental
+startup: services
+boot: manual_only
+backup: cold
+init: false
+# Reuse the existing public GHCR repository; 0.0.x tags are reserved for
+# this isolated SSO preview, while the stable app uses 0.1.x and above.
+image: "ghcr.io/fowl2-bot/haos-media-stack-{arch}"
+ingress: true
+ingress_port: 8099
+panel_admin: true
+panel_icon: mdi:shield-account
+panel_title: Media Stack SSO
+map:
+  - media:rw
+# Only HA ingress is exposed by default. Native API ports (and Jellyfin's
+# device/TV API) can be explicitly enabled after testing in HAOS Network.
+# This prevents clashes with the existing Media Stack app during evaluation.
+ports:
+  5055/tcp: null
+  8096/tcp: null
+  8989/tcp: null
+  7878/tcp: null
+  9696/tcp: null
+  8080/tcp: null
+ports_description:
+  5055/tcp: Seerr direct UI disabled in SSO mode
+  8096/tcp: Jellyfin native API for media players (requires normal Jellyfin credentials)
+  8989/tcp: Sonarr API-key access only (Web UI blocked)
+  7878/tcp: Radarr API-key access only (Web UI blocked)
+  9696/tcp: Prowlarr API-key access only (Web UI blocked)
+  8080/tcp: qBittorrent direct UI and API blocked (use HA ingress)
+options:
+  auto_configure: true
+schema:
+  auto_configure: bool
+  admin_password: password(16,)?
