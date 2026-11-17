@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 - 2026-11-17
+
+- fix(media): migrate legacy parent permissions on startup (#36)
+
 ## 0.1.3 - 2026-11-17
 
 - feat(media): direct native UI launch links (#35)
