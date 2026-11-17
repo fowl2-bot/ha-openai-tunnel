@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $watch = (Resolve-Path (Join-Path $PSScriptRoot '..\watch-wsl.ps1')).Path
 $global:WatcherCalls = @()
 $global:WatcherSelection = '2'
+$global:TerminalCalls = @()
+$global:WatcherSessions = @('carplay', 'verification', 'workspace')
 
 function global:wsl.exe {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
@@ -12,8 +14,14 @@ function global:wsl.exe {
         return '/mnt/c/mock/watch-wsl.sh'
     }
     if ($Arguments -contains '--list') {
-        return @('carplay', 'verification', 'workspace')
+        return $global:WatcherSessions
     }
+}
+
+function global:wt.exe {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+    $global:TerminalCalls += ,@($Arguments)
+    $global:LASTEXITCODE = 0
 }
 
 function global:Read-Host {
@@ -55,8 +63,43 @@ try {
     Assert-True ($global:WatcherCalls[1] -contains 'writable') 'Writable mode was not forwarded'
     Assert-True ($global:WatcherCalls[1] -contains 'Ubuntu') 'Distribution was not forwarded'
 
+    $global:WatcherCalls = @()
+    $global:TerminalCalls = @()
+    & $watch -All
+    Assert-True ($global:WatcherCalls.Count -eq 2) '-All must resolve path and enumerate sessions'
+    Assert-True ($global:TerminalCalls.Count -eq 1) '-All must invoke Windows Terminal once'
+    $argsAll = $global:TerminalCalls[0]
+    Assert-True ($argsAll[0] -eq '-w' -and $argsAll[1] -eq '-1') '-All must create a new window'
+    Assert-True (@($argsAll | Where-Object { $_ -eq 'split-pane' }).Count -eq 2) 'Three sessions require two splits'
+    Assert-True (@($argsAll | Where-Object { $_ -eq 'new-tab' }).Count -eq 1) 'All panes should share one tab'
+    Assert-True ($argsAll -contains 'move-focus') 'Splits must target a balanced pane'
+    foreach ($name in $global:WatcherSessions) {
+        Assert-True ($argsAll -contains $name) "Missing named pane: $name"
+    }
+    Assert-True (@($argsAll | Where-Object { $_ -eq 'readonly' }).Count -eq 3) 'All views should be read-only'
+
+    $global:WatcherSessions = @('carplay', 'verification', 'workspace', 'fourth')
+    $global:WatcherCalls = @()
+    $global:TerminalCalls = @()
+    & $watch -All -Distribution Ubuntu
+    $argsAll = $global:TerminalCalls[0]
+    Assert-True (@($argsAll | Where-Object { $_ -eq 'split-pane' }).Count -eq 3) 'Four sessions require three splits'
+    Assert-True (@($argsAll | Where-Object { $_ -eq 'Ubuntu' }).Count -eq 4) 'Distribution must reach every pane'
+    Assert-True (@($argsAll | Where-Object { $_ -eq '-V' }).Count -eq 1) 'Four-pane layout needs one vertical split'
+    Assert-True (@($argsAll | Where-Object { $_ -eq '-H' }).Count -eq 2) 'Four-pane layout needs two horizontal splits'
+
+    $global:TerminalCalls = @()
+    & $watch -All -Writable 3>$null
+    $argsAll = $global:TerminalCalls[0]
+    Assert-True (@($argsAll | Where-Object { $_ -eq 'writable' }).Count -eq 4) 'Explicit writable mode must reach every pane'
+
+    $failed = $false
+    try { & $watch -All -Session carplay } catch { $failed = $true }
+    Assert-True $failed '-All and -Session should conflict'
+
     Write-Host 'Windows PowerShell watcher contract tests passed'
 } finally {
+    Remove-Item Function:global:wt.exe -ErrorAction SilentlyContinue
     Remove-Item Function:global:wsl.exe -ErrorAction SilentlyContinue
     Remove-Item Function:global:Read-Host -ErrorAction SilentlyContinue
 }
