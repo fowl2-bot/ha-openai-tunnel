@@ -128,7 +128,7 @@ test_wiring() {
   docker exec "$name" /bin/media-stack-overview --once
   docker exec "$name" cat /data/status/overview.json |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]==1; assert set(d["services"])=={"sonarr","radarr"}; assert all(x["state"]=="ok" for x in d["services"].values()),d; print("Read-only queue snapshot: both arr APIs available")'
-  docker exec --user 2107:2100 "$name" sh -ec '
+  docker exec --user 2107:2107 "$name" sh -ec '
     test -r /data/status/overview.json
     test -r /data/status/provisioning.json
     ! test -r /data/internal/sonarr.key
@@ -142,6 +142,9 @@ test_wiring() {
     ! test -x /data/radarr
     ! test -x /data/seerr
     ! test -r /data/qbittorrent/qBittorrent/config/qBittorrent.conf
+    ! test -w /media/media-stack/downloads
+    ! test -w /media/media-stack/movies
+    ! test -w /media/media-stack/tv
   '
   # Regression: if the parent media-stack directory is created implicitly
   # with root:root + umask 0027, none of these service users can traverse it.

@@ -81,7 +81,7 @@
       '';
 
       dashboardRun = mkService "dashboard" ''
-        exec ${pkgs.runit}/bin/chpst -u dashboard:media \
+        exec ${pkgs.runit}/bin/chpst -u dashboard:dashboard \
           ${pkgs.python3}/bin/python3 ${./dashboard.py}
       '';
 
@@ -177,11 +177,12 @@
           qbittorrent:x:2104:2100:qBittorrent:/data/qbittorrent:/bin/sh
           jellyfin:x:2105:2100:Jellyfin:/data/jellyfin:/bin/sh
           seerr:x:2106:2100:Seerr:/data/seerr:/bin/sh
-          dashboard:x:2107:2100:Dashboard:/data/dashboard:/bin/sh
+          dashboard:x:2107:2107:Dashboard:/data/dashboard:/bin/sh
           EOF
           cat > etc/group <<'EOF'
           root:x:0:
-          media:x:2100:sonarr,radarr,prowlarr,qbittorrent,jellyfin,seerr,dashboard
+          media:x:2100:sonarr,radarr,prowlarr,qbittorrent,jellyfin,seerr
+          dashboard:x:2107:
           EOF
         '';
 

@@ -32,7 +32,9 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - Each application's `/data/<service>` directory is private to its own
   non-root user (`0700`), even though the services share a media group for
   `/media`. The ingress dashboard cannot traverse other applications' stored
-  configuration files; private `/data/internal` remains root-only.
+  configuration files; private `/data/internal` remains root-only. The
+  dashboard also has its own Unix group rather than the shared media group,
+  so it cannot modify downloads or libraries.
   Supervisor's `/data/options.json` is also restricted to root on startup,
   because it may contain the optional initial administrator password.
 - Credentials never appear in the ingress page or status file. An optional chosen initial password is stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
