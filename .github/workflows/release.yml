@@ -43,8 +43,18 @@ jobs:
           else
             python scripts/haos_apps.py plan --event push --base "$BEFORE" --output "$GITHUB_OUTPUT"
           fi
-      - name: Test multi-app release planner
-        run: python -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Test Python and launcher scripts
+        run: |
+          python -m unittest discover -s scripts -p 'test_*.py' -v
+          bash wslc/tests/check-launchers.sh
+
+  windows-launchers:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test watcher PowerShell syntax and Windows/WSL argument contract
+        shell: powershell
+        run: ./wslc/tests/test-watch-wsl.ps1
 
   build:
     needs: discover
