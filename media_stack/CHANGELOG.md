@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12 - 2026-11-17
+
+- fix(media): route Seerr status and service worker through HA ingress (#48)
+
 ## 0.1.11 - 2026-11-17
 
 - fix(media): safely rewrite Seerr ingress paths without altering JS regexes (#47)
