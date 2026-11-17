@@ -31,6 +31,7 @@ $action = $(if ($List) { 'list' } else { 'watch' })
 if ($Writable -and -not $List) {
     Write-Warning 'Writable mode permits editing the same terminal as the MCP agent.'
 }
-$wslArgs += @('--exec', 'bash', $wslPath, $Session, $mode, $action)
+$target = $(if ($Session) { $Session } else { '--select' })
+$wslArgs += @('--exec', 'bash', $wslPath, $target, $mode, $action)
 & wsl.exe @wslArgs
 if ($LASTEXITCODE -ne 0) { throw "WSL tmux watcher exited with code $LASTEXITCODE" }

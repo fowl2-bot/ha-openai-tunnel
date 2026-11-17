@@ -38,7 +38,7 @@ class WatcherTests(unittest.TestCase):
             "PATH": str(bin_path) + os.pathsep + os.environ["PATH"],
         }
 
-    def call(self, session="", mode="readonly", action="watch", input_text=""):
+    def call(self, session="--select", mode="readonly", action="watch", input_text=""):
         return subprocess.run(
             ["bash", str(WATCH), session, mode, action],
             input=input_text,

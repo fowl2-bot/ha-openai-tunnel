@@ -6,7 +6,7 @@ if ! command -v tmux >/dev/null; then
   exit 1
 fi
 
-if [[ -z "$1" || "$3" = list ]]; then
+if [[ "$1" = --select || "$3" = list ]]; then
   if ! tmux -S "$socket" list-sessions >/dev/null 2>&1; then
     echo 'No tmux sessions found. Is the native WSL MCP server running?' >&2
     exit 1
