@@ -11,9 +11,6 @@ $ErrorActionPreference = 'Stop'
 if ($All -and ($Session -or $List)) {
     throw '-All cannot be combined with -Session or -List.'
 }
-if ($All -and -not (Get-Command wt.exe -ErrorAction SilentlyContinue)) {
-    throw 'Windows Terminal (wt.exe) is required for -All.'
-}
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     throw 'WSL is unavailable.'
 }
@@ -42,7 +39,28 @@ if (-not $Session -or $List -or $All) {
         Write-Host ("  {0}) {1}" -f ($i + 1), $sessions[$i])
     }
     if ($List) { return }
+    if (-not $All) {
+        Write-Host '  0) All sessions (split view)'
+    }
+    while (-not $All) {
+        $selection = Read-Host 'Session number (q to quit)'
+        if ($selection -eq 'q') { return }
+        if ($selection -eq '0') { $All = $true; break }
+        $index = 0
+        if ([int]::TryParse($selection, [ref]$index) -and
+            $index -ge 1 -and $index -le $sessions.Count) {
+            $Session = $sessions[$index - 1]
+            break
+        }
+        if ($null -eq $selection) {
+            throw 'No selection. Pass -Session <name> to skip the menu.'
+        }
+        Write-Host 'Invalid selection.'
+    }
     if ($All) {
+        if (-not (Get-Command wt.exe -ErrorAction SilentlyContinue)) {
+            throw 'Windows Terminal (wt.exe) is required for All sessions.'
+        }
         $mode = $(if ($Writable) { 'writable' } else { 'readonly' })
         if ($Writable) {
             Write-Warning 'Writable mode permits editing the same terminals as the MCP agents.'
@@ -84,20 +102,6 @@ if (-not $Session -or $List -or $All) {
         return
     }
 
-    while ($true) {
-        $selection = Read-Host 'Session number (q to quit)'
-        if ($selection -eq 'q') { return }
-        $index = 0
-        if ([int]::TryParse($selection, [ref]$index) -and
-            $index -ge 1 -and $index -le $sessions.Count) {
-            $Session = $sessions[$index - 1]
-            break
-        }
-        if ($null -eq $selection) {
-            throw 'No selection. Pass -Session <name> to skip the menu.'
-        }
-        Write-Host 'Invalid selection.'
-    }
 }
 $mode = $(if ($Writable) { 'writable' } else { 'readonly' })
 if ($Writable) {

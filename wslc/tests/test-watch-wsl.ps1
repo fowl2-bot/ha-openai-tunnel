@@ -58,6 +58,17 @@ try {
     Assert-True ($global:WatcherCalls.Count -eq 3) 'Picker must list sessions then attach'
     Assert-True ($global:WatcherCalls[2] -contains 'verification') 'Picker did not resolve selection 2'
 
+    $global:WatcherSelection = '0'
+    $global:WatcherCalls = @()
+    $global:TerminalCalls = @()
+    & $watch
+    Assert-True ($global:WatcherCalls.Count -eq 2) 'All-session picker should only enumerate sessions'
+    Assert-True ($global:TerminalCalls.Count -eq 1) 'Picking 0 should open Windows Terminal'
+    $pickerArgs = $global:TerminalCalls[0]
+    Assert-True (@($pickerArgs | Where-Object { $_ -eq 'split-pane' }).Count -eq 2) 'Picker all-view needs two splits'
+    Assert-True (@($pickerArgs | Where-Object { $_ -eq 'readonly' }).Count -eq 3) 'Picker all-view should be read-only'
+    $global:WatcherSelection = '2'
+
     $global:WatcherCalls = @()
     & $watch -Session carplay -Writable -Distribution Ubuntu 3>$null
     Assert-True ($global:WatcherCalls[1] -contains 'writable') 'Writable mode was not forwarded'
