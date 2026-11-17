@@ -28,6 +28,19 @@ SERVICES = (
 TIMEOUT_SECONDS = 240
 
 
+def sso_prototype() -> bool:
+    return os.environ.get("MEDIA_STACK_SSO_PROTOTYPE") == "true"
+
+
+def readiness_services():
+    # Seerr's original host port returns 403 in the isolated SSO image;
+    # its real API now binds only to container loopback on port 5056.
+    if sso_prototype():
+        return tuple((name, 5056 if name == "seerr" else port, path)
+                     for name, port, path in SERVICES)
+    return SERVICES
+
+
 def enabled() -> bool:
     env = os.environ.get("MEDIA_STACK_AUTO_CONFIGURE")
     if env is not None:
@@ -83,10 +96,10 @@ def api_ready(name: str, port: int, path: str) -> bool:
 
 def services_ready() -> bool:
     # The app's main processes are started by runit first.
-    if not all(api_ready(*service) for service in SERVICES):
+    if not all(api_ready(*service) for service in readiness_services()):
         return False
     try:
-        with socket.create_connection(("127.0.0.1", 8080), timeout=3):
+        with socket.create_connection(("127.0.0.1", 8081 if sso_prototype() else 8080), timeout=3):
             return True
     except OSError:
         return False
@@ -168,7 +181,10 @@ def main() -> int:
         result = subprocess.run(["/bin/haos-wire", "--apply"], env=env, timeout=360, check=False)
         if result.returncode != 0:
             raise RuntimeError(f"Provisioning adapter exited with status {result.returncode}")
-        initialize_web_logins()
+        # The prototype's *arr UIs use externally authenticated loopback
+        # services. Converting them back to Forms would bypass HA SSO.
+        if not sso_prototype():
+            initialize_web_logins()
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0

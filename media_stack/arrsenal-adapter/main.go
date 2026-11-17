@@ -19,10 +19,25 @@ const (
 	credentialDir = "/data/internal"
 	loopback = "127.0.0.1"
 	prowlarrURL = "http://127.0.0.1:9696"
-	qbitURL = "http://127.0.0.1:8080"
 	jellyfinURL = "http://127.0.0.1:8096"
-	seerrURL = "http://127.0.0.1:5055"
 )
+
+// The experimental HA SSO image binds qBittorrent's bypass-enabled WebUI
+// strictly to loopback :8081; the native :8080 port is denied externally.
+// The published image keeps its original :8080 login-protected API unchanged.
+func seerrPort() int {
+    if os.Getenv("MEDIA_STACK_SSO_PROTOTYPE") == "true" {
+        return 5056
+    }
+    return 5055
+}
+
+func qbitPort() int {
+    if os.Getenv("MEDIA_STACK_SSO_PROTOTYPE") == "true" {
+        return 8081
+    }
+    return 8080
+}
 
 type arrApp struct {
 	name string
@@ -118,7 +133,8 @@ func apply(ctx context.Context) error {
 	// All processes share one network namespace. No Compose service names,
 	// Docker socket, host network or published ports are used.
 	prowlarr := wire.NewClient(prowlarrURL, prowlarrKey, "X-Api-Key")
-	qbit, qbitErr := wire.NewQBitSession(ctx, qbitURL, "admin", qbitPassword)
+	qbit, qbitErr := wire.NewQBitSession(ctx,
+        fmt.Sprintf("http://%s:%d", loopback, qbitPort()), "admin", qbitPassword)
 	if qbitErr != nil {
 		report.failed = append(report.failed, "qBittorrent login")
 		fmt.Fprintf(os.Stderr, "qBittorrent login not ready: %v\n", qbitErr)
@@ -151,7 +167,7 @@ func apply(ctx context.Context) error {
 			report.emit(wire.EnsureDownloadClient(ctx, client, wire.DownloadClientTarget{
 				ArrName: a.name, APIBase: "/api/v3",
 				ClientName: "qBittorrent", Implementation: "QBittorrent",
-				Host: loopback, Port: 8080, Category: a.category,
+				Host: loopback, Port: qbitPort(), Category: a.category,
 				Username: "admin", Password: qbitPassword,
 			}))
 		}
@@ -191,7 +207,8 @@ func apply(ctx context.Context) error {
 	}
 	if jellyfinOK {
 		seerrResults := wire.EnsureSeerr(ctx, wire.SeerrTarget{
-			URL: seerrURL, HostAccessURL: seerrURL,
+			URL: fmt.Sprintf("http://127.0.0.1:%d", seerrPort()),
+            HostAccessURL: fmt.Sprintf("http://127.0.0.1:%d", seerrPort()),
 			ServerType: "jellyfin", ServerHost: loopback, ServerPort: 8096,
 			AdminUser: "admin", AdminPass: jellyfinPassword,
 			Sonarr: sonarr, Radarr: radarr,

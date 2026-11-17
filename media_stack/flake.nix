@@ -54,6 +54,23 @@
         '';
 
       sonarrRun = arrService "sonarr" (lib.getExe pkgs.sonarr);
+      # CI-only HA ingress prototype: three Servarr UIs remain reachable only
+      # on container loopback; public ports carry authenticated APIs only.
+      arrSsoRun = name: exe: internalPort:
+        mkService name ''
+          export ${lib.toUpper name}__SERVER__PORT=${toString internalPort}
+          export ${lib.toUpper name}__SERVER__BINDADDRESS=127.0.0.1
+          export ${lib.toUpper name}__AUTH__METHOD=External
+          export ${lib.toUpper name}__AUTH__REQUIRED=Enabled
+          export ${lib.toUpper name}__AUTH__APIKEY="$(
+            ${pkgs.coreutils}/bin/cat /data/internal/${name}.key
+          )"
+          exec ${pkgs.runit}/bin/chpst -u ${name}:media ${exe} \
+            -nobrowser -data=/data/${name}
+        '';
+      sonarrSsoRun = arrSsoRun "sonarr" (lib.getExe pkgs.sonarr) 8990;
+      radarrSsoRun = arrSsoRun "radarr" "${pkgs.radarr}/bin/Radarr" 7879;
+      prowlarrSsoRun = arrSsoRun "prowlarr" (lib.getExe pkgs.prowlarr) 9697;
       radarrRun = arrService "radarr" "${pkgs.radarr}/bin/Radarr";
       prowlarrRun = arrService "prowlarr" (lib.getExe pkgs.prowlarr);
 
@@ -73,6 +90,13 @@
           --confirm-legal-notice
       '';
 
+      qbittorrentSsoRun = mkService "qbittorrent" ''
+        exec ${pkgs.runit}/bin/chpst -u qbittorrent:media \
+          ${lib.getExe pkgs.qbittorrent-nox} \
+          --profile=/data/qbittorrent --webui-port=8081 \
+          --confirm-legal-notice
+      '';
+
       seerrRun = mkService "seerr" ''
         export NODE_ENV=production
         export CONFIG_DIRECTORY=/data/seerr
@@ -80,9 +104,59 @@
         exec ${pkgs.runit}/bin/chpst -u seerr:media ${lib.getExe pkgs.seerr}
       '';
 
+      seerrSsoRun = mkService "seerr" ''
+        export NODE_ENV=production
+        export CONFIG_DIRECTORY=/data/seerr
+        # Seerr 3.5 binds via process.env.HOST, not HOSTNAME.
+        # HOSTNAME was ignored and exposed a passwordless backend on Docker!
+        export HOST=127.0.0.1
+        export PORT=5056
+        exec ${pkgs.runit}/bin/chpst -u seerr:media ${lib.getExe pkgs.seerr}
+      '';
+
       dashboardRun = mkService "dashboard" ''
         exec ${pkgs.runit}/bin/chpst -u dashboard:dashboard \
           ${pkgs.python3}/bin/python3 ${./dashboard.py}
+      '';
+      dashboardSsoRun = mkService "dashboard" ''
+        export MEDIA_STACK_DASHBOARD_PORT=8100
+        export MEDIA_STACK_INGRESS_ALLOWED_NETWORKS=127.0.0.1/32
+        export MEDIA_STACK_SONARR_INGRESS=true
+        exec ${pkgs.runit}/bin/chpst -u dashboard:dashboard \
+          ${pkgs.python3}/bin/python3 ${./dashboard.py}
+      '';
+
+      arrProxy = [
+        { name = "sonarr"; externalPort = 8989; internalPort = 8990; }
+        { name = "radarr"; externalPort = 7878; internalPort = 7879; }
+        { name = "prowlarr"; externalPort = 9696; internalPort = 9697; }
+      ];
+      renderProxyTemplate = path: arr:
+        builtins.replaceStrings
+          [ "@NAME@" "@EXTERNAL_PORT@" "@INTERNAL_PORT@" ]
+          [ arr.name (toString arr.externalPort) (toString arr.internalPort) ]
+          (builtins.readFile path);
+      ssoNginxConfig = pkgs.writeText "media-stack-sso-nginx.conf"
+        (builtins.replaceStrings
+          [ "@NGINX_MIME_TYPES@" "@ARR_INGRESS_LOCATIONS@" "@ARR_API_SERVERS@" "@QBIT_INGRESS_LOCATION@" "@SEERR_INGRESS_LOCATION@" "@JELLYFIN_INGRESS_LOCATION@" ]
+          [ "${pkgs.nginx}/conf/mime.types"
+            (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-ingress.conf) arrProxy)
+            (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-api.conf) arrProxy)
+            (builtins.readFile ./sso/qbittorrent-ingress.conf)
+            (builtins.readFile ./sso/seerr-ingress.conf)
+            (builtins.readFile ./sso/jellyfin-ingress.conf)
+          ] (builtins.readFile ./sso/nginx.conf));
+      qbitSsoSetup = pkgs.writeShellScriptBin "media-stack-qbittorrent-sso" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/qbittorrent-local.py}
+      '';
+      seerrBrokerRun = pkgs.writeShellScriptBin "media-stack-run-seerr-login" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/seerr-login.py}
+      '';
+      jellyfinBrokerRun = pkgs.writeShellScriptBin "media-stack-run-jellyfin-login" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/jellyfin-login.py}
+      '';
+      ssoProxyRun = pkgs.writeShellScriptBin "media-stack-run-proxy" ''
+        exec ${pkgs.nginx}/bin/nginx -c ${ssoNginxConfig} -g 'daemon off;'
       '';
 
       bootstrap = pkgs.writeShellScriptBin "media-stack-bootstrap" ''
@@ -101,6 +175,9 @@
         set -eu
         umask 0027
         ${bootstrap}/bin/media-stack-bootstrap
+        if [ "''${MEDIA_STACK_SSO_PROTOTYPE:-false}" = true ]; then
+          ${qbitSsoSetup}/bin/media-stack-qbittorrent-sso
+        fi
         # The mapped volume can exist but have user-controlled permissions.
         # Test as the actual non-root service accounts before accepting writes.
         for spec in qbittorrent:downloads sonarr:tv radarr:movies; do
@@ -124,7 +201,7 @@
           wait "$overview_pid" 2>/dev/null || true
           kill "$provisioner" 2>/dev/null || true
           wait "$provisioner" 2>/dev/null || true
-          for svc in dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
+          for svc in jellyfin-login seerr-login proxy dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
             ${pkgs.runit}/bin/sv -w 15 down "/etc/service/$svc" || true
           done
           kill "$supervisor" 2>/dev/null || true
@@ -139,9 +216,11 @@
           jellyfinRun qbittorrentRun seerrRun dashboardRun;
       };
 
-      image = pkgs.dockerTools.buildLayeredImage {
+      # A second image is built only in CI; the published HAOS manifest still
+      # points to the original image. No half-configured SSO reaches HAOS.
+      mkImage = ssoPrototype: pkgs.dockerTools.buildLayeredImage {
         name = "haos-media-stack";
-        tag = "ci";
+        tag = if ssoPrototype then "sso-ci" else "ci";
 
         contents = [
           pkgs.sonarr pkgs.radarr pkgs.prowlarr
@@ -149,8 +228,15 @@
           pkgs.runit pkgs.tini pkgs.python3 pkgs.coreutils
           haosWire
           pkgs.bash pkgs.cacert pkgs.tzdata pkgs.dockerTools.binSh
-          sonarrRun radarrRun prowlarrRun
-          jellyfinRun qbittorrentRun seerrRun dashboardRun bootstrap configurator overview launcher
+          (if ssoPrototype then sonarrSsoRun else sonarrRun)
+          (if ssoPrototype then radarrSsoRun else radarrRun)
+          (if ssoPrototype then prowlarrSsoRun else prowlarrRun)
+          jellyfinRun (if ssoPrototype then qbittorrentSsoRun else qbittorrentRun)
+          (if ssoPrototype then seerrSsoRun else seerrRun)
+          (if ssoPrototype then dashboardSsoRun else dashboardRun)
+          bootstrap configurator overview launcher
+        ] ++ lib.optionals ssoPrototype [
+          pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun
         ];
 
         extraCommands = ''
@@ -161,13 +247,21 @@
           for name in sonarr radarr prowlarr jellyfin qbittorrent seerr dashboard; do
             mkdir -p "etc/service/$name"
           done
-          ln -s ${sonarrRun}/bin/media-stack-run-sonarr etc/service/sonarr/run
-          ln -s ${radarrRun}/bin/media-stack-run-radarr etc/service/radarr/run
-          ln -s ${prowlarrRun}/bin/media-stack-run-prowlarr etc/service/prowlarr/run
+          ln -s ${if ssoPrototype then sonarrSsoRun else sonarrRun}/bin/media-stack-run-sonarr etc/service/sonarr/run
+          ln -s ${if ssoPrototype then radarrSsoRun else radarrRun}/bin/media-stack-run-radarr etc/service/radarr/run
+          ln -s ${if ssoPrototype then prowlarrSsoRun else prowlarrRun}/bin/media-stack-run-prowlarr etc/service/prowlarr/run
           ln -s ${jellyfinRun}/bin/media-stack-run-jellyfin etc/service/jellyfin/run
-          ln -s ${qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
-          ln -s ${seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
-          ln -s ${dashboardRun}/bin/media-stack-run-dashboard etc/service/dashboard/run
+          ln -s ${if ssoPrototype then qbittorrentSsoRun else qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
+          ln -s ${if ssoPrototype then seerrSsoRun else seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
+          ln -s ${if ssoPrototype then dashboardSsoRun else dashboardRun}/bin/media-stack-run-dashboard etc/service/dashboard/run
+          ${lib.optionalString ssoPrototype ''
+            mkdir -p etc/service/proxy
+            ln -s ${ssoProxyRun}/bin/media-stack-run-proxy etc/service/proxy/run
+            mkdir -p etc/service/seerr-login
+            ln -s ${seerrBrokerRun}/bin/media-stack-run-seerr-login etc/service/seerr-login/run
+            mkdir -p etc/service/jellyfin-login
+            ln -s ${jellyfinBrokerRun}/bin/media-stack-run-jellyfin-login etc/service/jellyfin-login/run
+          ''}
 
           cat > etc/passwd <<'EOF'
           root:x:0:0:root:/root:/bin/sh
@@ -178,11 +272,13 @@
           jellyfin:x:2105:2100:Jellyfin:/data/jellyfin:/bin/sh
           seerr:x:2106:2100:Seerr:/data/seerr:/bin/sh
           dashboard:x:2107:2107:Dashboard:/data/dashboard:/bin/sh
+          proxy:x:2108:2108:Reverse proxy:/var/empty:/bin/sh
           EOF
           cat > etc/group <<'EOF'
           root:x:0:
           media:x:2100:sonarr,radarr,prowlarr,qbittorrent,jellyfin,seerr
           dashboard:x:2107:
+          proxy:x:2108:
           EOF
         '';
 
@@ -199,7 +295,7 @@
             "SONARR__UPDATE__MECHANISM=external"
             "RADARR__UPDATE__MECHANISM=external"
             "PROWLARR__UPDATE__MECHANISM=external"
-          ];
+          ] ++ lib.optionals ssoPrototype [ "MEDIA_STACK_SSO_PROTOTYPE=true" ];
           ExposedPorts = {
             "8099/tcp" = { }; "8096/tcp" = { }; "5055/tcp" = { };
             "8989/tcp" = { }; "7878/tcp" = { }; "9696/tcp" = { };
@@ -211,10 +307,13 @@
           WorkingDir = "/";
         };
       };
+      image = mkImage false;
+      ssoPrototypeImage = mkImage true;
     in {
       packages.${system} = {
         default = image;
         mediaImage = image;
+        inherit ssoPrototypeImage;
       };
     };
 }

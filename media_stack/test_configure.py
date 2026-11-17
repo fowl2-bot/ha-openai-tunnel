@@ -52,6 +52,24 @@ class ConfigureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             configure.enabled()
 
+    def test_experimental_sso_provisioning_probes_internal_seerr_and_qbit(self):
+        os.environ["MEDIA_STACK_SSO_PROTOTYPE"] = "true"
+        expected = tuple((name, 5056 if name == "seerr" else port, path)
+                         for name, port, path in configure.SERVICES)
+        self.assertEqual(configure.readiness_services(), expected)
+        with patch("configure.api_ready", return_value=True) as ready, \
+                patch("configure.socket.create_connection") as connect:
+            self.assertTrue(configure.services_ready())
+        self.assertEqual(ready.call_count, len(expected))
+        connect.assert_called_once_with(("127.0.0.1", 8081), timeout=3)
+
+    def test_normal_provisioning_keeps_original_ports(self):
+        self.assertEqual(configure.readiness_services(), configure.SERVICES)
+        with patch("configure.api_ready", return_value=True), \
+                patch("configure.socket.create_connection") as connect:
+            self.assertTrue(configure.services_ready())
+        connect.assert_called_once_with(("127.0.0.1", 8080), timeout=3)
+
     def test_status_atomic_and_no_secret(self):
         configure.status("waiting")
         configure.status("complete")
