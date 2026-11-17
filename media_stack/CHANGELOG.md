@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 - 2026-11-17
+
+- fix(media): publish six native UI host ports by default (#37)
+
 ## 0.1.4 - 2026-11-17
 
 - fix(media): migrate legacy parent permissions on startup (#36)
