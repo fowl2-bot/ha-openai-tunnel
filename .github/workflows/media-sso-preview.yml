@@ -69,6 +69,14 @@ jobs:
       - name: Require full six-service auth, provisioning and iPhone Safari tests
         if: steps.exists.outputs.present != 'true'
         run: RUN_BROWSER_SSO=true IMAGE_TAG=haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh
+      - name: Upload failed WebKit browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-sso-preview-webkit-failures
+          path: media_stack/sso/browser-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Label and publish verified HAOS SSO preview
         if: steps.exists.outputs.present != 'true'
         env:
