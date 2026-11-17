@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { webkit, devices } from 'playwright';
+import { mkdir } from 'node:fs/promises';
 
 const origin = process.env.MOCK_HA_ORIGIN || 'http://127.0.0.1:18123';
 const ingress = `${origin}/api/hassio_ingress/mocktoken/`;
@@ -20,6 +21,18 @@ const failures = [];
 const escaped = [];
 const blockedTelemetry = [];
 const apiResponses = [];
+const appFailures = [];
+function safeUrl(raw) {
+  try {
+    const url = new URL(raw);
+    for (const key of url.searchParams.keys()) {
+      if (/api.?key|token|auth|password|session|secret|ticket|sid/i.test(key)) {
+        url.searchParams.set(key, '[redacted]');
+      }
+    }
+    return url.toString().slice(0, 200);
+  } catch (_) { return '[invalid URL]'; }
+}
 // Sonarr reports UI errors to Sentry. Do not leak test environment details
 // to a third party; preserve all other external request escapes as failures.
 await context.route('https://sentry.sonarr.tv/**', async route => {
@@ -27,20 +40,20 @@ await context.route('https://sentry.sonarr.tv/**', async route => {
   await route.fulfill({ status: 204, body: '' });
 });
 page.on('pageerror', error => failures.push(`JS: ${error.message.slice(0, 180)}`));
-page.on('requestfailed', request => failures.push(`network: ${request.url().slice(0, 180)} (${request.failure()?.errorText})`));
+page.on('requestfailed', request => failures.push(`network: ${safeUrl(request.url())} (${request.failure()?.errorText})`));
 page.on('response', response => {
   const url = response.url();
   if (url.includes('/api/v3/') || url.includes('/api/v1/')) {
-    apiResponses.push(`${response.status()} ${url.slice(0, 185)}`);
+    apiResponses.push(`${response.status()} ${safeUrl(url)}`);
   }
   if (response.status() >= 400 && !url.includes('/favicon')) {
-    failures.push(`HTTP ${response.status()}: ${url.slice(0, 180)}`);
+    failures.push(`HTTP ${response.status()}: ${safeUrl(url)}`);
   }
 });
 page.on('request', request => {
   if (request.url().startsWith('https://sentry.sonarr.tv/')) return;
   if (!request.url().startsWith(origin + '/api/hassio_ingress/mocktoken/')) {
-    escaped.push(request.url().slice(0, 190));
+    escaped.push(safeUrl(request.url()));
   }
 });
 
@@ -52,8 +65,9 @@ try {
     escaped.length = 0;
     blockedTelemetry.length = 0;
     apiResponses.length = 0;
-    await page.goto(ingress, { waitUntil: 'domcontentloaded' });
-    const launch = page.getByRole('link', { name: `Open ${title}` });
+    try {
+      await page.goto(ingress, { waitUntil: 'domcontentloaded' });
+      const launch = page.getByRole('link', { name: `Open ${title}` });
     assert.equal(await launch.count(), 1, `Dashboard must link to ${title}`);
     await launch.click();
     await page.waitForTimeout(2500);
@@ -75,10 +89,31 @@ try {
       `${slug} shows a second login prompt`);
     assert(!/404\s+not found|FailedToLoadTranslationsFromApi|VersionNumber/i.test(body),
       `${slug} renders an untranslated or error page`);
+    } catch (error) {
+      appFailures.push(`${slug}: ${error.message.slice(0, 700)}`);
+      console.error(`WEBKIT FAILURE [${slug}]: ${error.message.slice(0, 700)}`);
+      // Finish the other five apps instead of spending one complete Nix rebuild
+      // per frontend failure. Capture a screenshot without any credentials.
+      try {
+        const folder = 'media_stack/sso/browser-artifacts';
+        await mkdir(folder, { recursive: true });
+        await page.screenshot({ path: `${folder}/${slug}.png`, fullPage: true });
+      } catch (_) { /* page may have been destroyed; preserve primary error */ }
+    } finally {
+      if (apiResponses.length) console.log(`${slug}: API response summary: ${JSON.stringify(apiResponses.slice(0, 24))}`);
+      if (failures.length) console.log(`${slug}: resource/JS summary: ${JSON.stringify(failures.slice(0, 24))}`);
+      if (escaped.length) console.log(`${slug}: outgoing URL summary: ${JSON.stringify(escaped.slice(0, 24))}`);
+    }
   }
-  const jf = await page.evaluate(() => JSON.parse(localStorage.getItem('jellyfin_credentials') || '{}'));
-  assert(jf.Servers?.some(x => x.AccessToken && x.UserId),
-    'Jellyfin Web did not receive normal native credentials from HA sign-in');
+  try {
+    const jf = await page.evaluate(() => JSON.parse(localStorage.getItem('jellyfin_credentials') || '{}'));
+    assert(jf.Servers?.some(x => x.AccessToken && x.UserId),
+      'Jellyfin Web did not receive normal native credentials from HA sign-in');
+  } catch (error) {
+    appFailures.push(`Jellyfin browser session: ${error.message}`);
+  }
+  assert.equal(appFailures.length, 0,
+    `WebKit found ${appFailures.length} app issue(s): ${appFailures.join(' | ')}`);
   console.log('Safari/WebKit native UIs: all six launched through authenticated HA ingress');
 } finally {
   await browser.close();
