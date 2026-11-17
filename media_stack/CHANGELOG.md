@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 - 2026-11-17
+
+- feat(media): installable HA SSO preview and iOS browser checks (#41)
+
 ## 0.1.6 - 2026-11-17
 
 - feat(media): add experimental Home Assistant ingress SSO for six apps (#40)

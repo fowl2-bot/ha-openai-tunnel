@@ -1,5 +1,5 @@
 name: "Media Stack — HA sign-in preview"
-version: "0.0.0"
+version: "0.0.1"
 slug: media_stack_sso
 description: "Experimental HA-authenticated Jellyfin, Seerr, Sonarr, Radarr, Prowlarr and qBittorrent"
 url: "https://github.com/fowl2-bot/ha-openai-tunnel/tree/main/media_stack_sso"
