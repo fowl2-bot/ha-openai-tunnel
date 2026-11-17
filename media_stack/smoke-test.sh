@@ -143,6 +143,49 @@ test_wiring() {
   curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["initialized"] is True, d; print("Seerr initialized")'
 
+  # Even though HAOS does not publish the component port by default, a
+  # future opt-in must not silently expose qBittorrent without a login.
+  local qbit_unauth_status
+  qbit_unauth_status="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' \
+    http://127.0.0.1:18080/api/v2/app/version)"
+  [[ "$qbit_unauth_status" == 403 ]] || {
+    echo "qBittorrent unauthenticated API returned $qbit_unauth_status instead of 403" >&2
+    return 1
+  }
+
+  # A configured download client is not necessarily a working one. Verify
+  # the actual qBittorrent WebUI login, including its session cookie and a
+  # protected API call; Arrsenal provisioning alone can mask auth regressions.
+  local qbit_password qbit_login qbit_cookies
+  qbit_password="$(docker exec "$name" cat /data/internal/qbittorrent.password)"
+  qbit_cookies="$test_dir/qbit-cookies.txt"
+  qbit_login="$(curl -fsS --max-time 8 -c "$qbit_cookies" \
+    -H 'Referer: http://127.0.0.1:18080/' \
+    --data-urlencode 'username=admin' \
+    --data-urlencode "password=$qbit_password" \
+    http://127.0.0.1:18080/api/v2/auth/login)"
+  [[ "$qbit_login" == 'Ok.' ]] || { echo 'qBittorrent login rejected valid stored credentials' >&2; return 1; }
+  grep -q $'\tSID\t' "$qbit_cookies" || { echo 'qBittorrent did not issue session cookie' >&2; return 1; }
+  curl -fsS --max-time 8 -b "$qbit_cookies" \
+    -H 'Referer: http://127.0.0.1:18080/' \
+    http://127.0.0.1:18080/api/v2/app/version > /dev/null
+  echo 'qBittorrent: stored credentials authenticate and protected API works'
+
+  # Exercise Sonarr/Radarr's own connection tests, not just the presence of
+  # download-client records. A successful HTTP result is necessary, although
+  # some *arr versions defer individual test outcomes to health/diagnostics.
+  for spec in "sonarr:18989" "radarr:17878"; do
+    IFS=: read -r service port <<< "$spec"
+    local key
+    key="$(docker exec "$name" cat "/data/internal/$service.key")"
+    curl -fsS --max-time 30 -X POST -H "X-Api-Key: $key" \
+      "http://127.0.0.1:$port/api/v3/downloadclient/testall" > /dev/null || {
+      echo "$service: download client connection test request failed" >&2
+      return 1
+    }
+    echo "$service: download client connection test requested"
+  done
+
   local prowlarr_key sonarr_key radarr_key
   prowlarr_key="$(docker exec "$name" cat /data/internal/prowlarr.key)"
   sonarr_key="$(docker exec "$name" cat /data/internal/sonarr.key)"
