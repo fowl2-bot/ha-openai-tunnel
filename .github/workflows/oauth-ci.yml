@@ -28,6 +28,8 @@ jobs:
           assert cfg["homeassistant_api"] is False
           assert "MCP_EXTRA_HEADERS" not in cfg.get("options", {})
           assert cfg["options"]["HA_OAUTH_ORIGIN"] == "http://dawnha.local"
+          assert cfg["options"]["HA_OAUTH_LOCAL_TLS_BRIDGE"] is False
+          assert cfg["schema"]["HA_OAUTH_LOCAL_TLS_BRIDGE"] == "bool"
           assert "MCP_SERVER_URL" not in cfg["options"]
           assert cfg["schema"]["MCP_SERVER_URL"] == "str?"
           nginx = Path("openai_tunnel_oauth/ingress.conf").read_text()
@@ -50,7 +52,7 @@ jobs:
           docker buildx build \
             --platform linux/amd64 \
             --build-arg BUILD_ARCH=amd64 \
-            --build-arg BUILD_VERSION=0.1.10 \
+            --build-arg BUILD_VERSION=0.1.23 \
             --load -t ha-openai-tunnel-oauth:ci ./openai_tunnel_oauth
           docker run --rm --add-host homeassistant:127.0.0.1 \
             -e HA_OAUTH_ORIGIN=http://example.local:8123 \
@@ -100,5 +102,49 @@ jobs:
               . /usr/local/bin/oauth-setup.sh
               if grep -q "home.example.ts.net" /etc/hosts; then exit 1; fi
             '
+          # The HTTPS issuer stays unchanged while the app locally terminates
+          # TLS on a loopback-only listener using a freshly generated CA.
+          docker run --rm --add-host homeassistant:127.0.0.1 \
+            -e HA_OAUTH_ORIGIN=https://home.example.ts.net \
+            -e HA_OAUTH_LOCAL_TLS_BRIDGE=true \
+            --entrypoint sh ha-openai-tunnel-oauth:ci -ec '
+              . /usr/local/bin/oauth-setup.sh
+              test "$MCP_OAUTH_TRUSTED_ORIGINS" = "$HA_OAUTH_ORIGIN"
+              test "$HARPOON_OAUTH_FORWARD_ORIGINS" = "$HA_OAUTH_ORIGIN"
+              test "$CA_BUNDLE" = /run/oauth-loopback/ca.pem
+              test ! -f /run/oauth-loopback/ca.key
+              grep -qx "127.0.0.1 home.example.ts.net" /etc/hosts
+              test -f /etc/nginx/http.d/oauth-local-tls.conf
+              openssl verify -verify_hostname home.example.ts.net \
+                -CAfile "$CA_BUNDLE" /run/oauth-loopback/server.pem
+              nginx -t
+              nginx
+              code=$(curl --noproxy "*" --cacert "$CA_BUNDLE" --silent \
+                --max-time 5 -o /dev/null -w "%{http_code}" \
+                https://home.example.ts.net/disallowed)
+              test "$code" = 404
+              code=$(curl --noproxy "*" --cacert "$CA_BUNDLE" --silent \
+                --max-time 5 -o /dev/null -w "%{http_code}" \
+                https://home.example.ts.net/.well-known/oauth-authorization-server)
+              test "$code" = 502  # Mock has no Home Assistant Core server.
+              if curl --noproxy "*" --silent --max-time 5 \
+                -o /dev/null https://home.example.ts.net/disallowed; then
+                echo "Untrusted local TLS certificate was accepted"; exit 1
+              fi
+              if curl --noproxy "*" --silent --max-time 5 \
+                --cacert "$CA_BUNDLE" \
+                --resolve other.ts.net:443:127.0.0.1 \
+                -o /dev/null https://other.ts.net/disallowed; then
+                echo "Wrong SNI/hostname was accepted"; exit 1
+              fi
+            '
+          for invalid in http://home.example.ts.net https://example.com https://home.example.ts.net:8443; do
+            if docker run --rm -e HA_OAUTH_ORIGIN="$invalid" \
+              -e HA_OAUTH_LOCAL_TLS_BRIDGE=true \
+              --entrypoint sh ha-openai-tunnel-oauth:ci -ec \
+              '. /usr/local/bin/oauth-setup.sh'; then
+              echo "Local TLS bridge accepted invalid issuer $invalid"; exit 1
+            fi
+          done
           docker run --rm --entrypoint /usr/local/bin/tunnel-client \
             ha-openai-tunnel-oauth:ci --version

@@ -17,7 +17,7 @@ Set `HA_OAUTH_ORIGIN` in the add-on configuration to the URL used by your browse
 
 The value must be an origin only (scheme, hostname and optional port; no path). It must match a configured Home Assistant URL, otherwise discovery may return missing or relative metadata. For an HTTPS origin without an explicit port, the internal proxy sends `Host: hostname:443` to Core so Home Assistant identifies the HTTPS URL even though the proxy connection is HTTP. All connections through this test app are private to the selected OpenAI tunnel.
 
-HTTP mode creates a container-only `/etc/hosts` entry and a loopback HTTP proxy, with a narrowly scoped Harpoon hostname rule. HTTPS mode uses a local MCP proxy but advertises the configured external issuer and explicitly permits OAuth discovery and forwarding to that HTTPS origin; the app must be able to reach it. In both modes, bearer tokens are forwarded to Home Assistant Core; no Supervisor token is supplied.
+HTTP mode creates a container-only `/etc/hosts` entry and a loopback HTTP proxy, with a narrowly scoped Harpoon hostname rule. HTTPS mode uses a local MCP proxy and advertises the configured external issuer. It either reaches that HTTPS issuer directly (default, subject to Serve interface binding) or uses the opt-in loopback HTTPS bridge described below. In both modes, bearer tokens are forwarded to Home Assistant Core; no Supervisor token is supplied.
 
 The `MCP_SERVER_URL` is derived automatically. Existing saved `MCP_SERVER_URL` values from 0.1.11/0.1.12 are accepted for compatibility but **ignored** at startup. New installations do not need to configure it. Users can remove the stale key from the app options when convenient.
 
@@ -35,6 +35,20 @@ The `MCP_SERVER_URL` is derived automatically. Existing saved `MCP_SERVER_URL` v
 For HTTPS origins the startup diagnostic performs **read-only** DNS lookups of the configured hostname through (a) the container default resolver and (b) Tailscale MagicDNS at `100.100.100.100`, each with a five-second timeout. It logs `oauth_dns default_resolver=ok|failed` and `oauth_dns magicdns_resolver=ok|failed`.
 
 This does **not** change DNS routing, configure or install Tailscale, or expose tokens. If both fail, the HAOS container likely cannot access the tailnet DNS service; if only default resolution fails, a narrowly scoped DNS override may be possible. Even successful DNS resolution does not establish HTTPS reachability.
+
+## Opt-in local HTTPS issuer bridge (v0.1.23)
+
+Tailscale Serve v1.104+ binds its HTTPS listener to the Tailscale interface. Other containers on a Docker bridge cannot connect to that listener, even when MagicDNS resolves the advertised `.ts.net` hostname. **The OAuth test app alone** can bypass the local-network hairpin without modifying Tailscale:
+
+1. Keep `HA_OAUTH_ORIGIN=https://dawnha.pug-gamma.ts.net`, matching Home Assistant's configured external URL.
+2. Enable `HA_OAUTH_LOCAL_TLS_BRIDGE` in this **OAuth test app only** (default: `false`).
+3. Restart the OAuth test app and inspect `oauth_tls bridge=enabled`, `oauth_https ... transport=loopback_tls`, and tunnel-client's discovery/Harpoon logs. Do not recreate the ChatGPT connector until discovery and registration succeed.
+
+When enabled, the app creates a private, **loopback-only** Nginx TLS listener on port 443 for the exact configured `.ts.net` hostname. Only authorization-server metadata, token, and revocation paths are forwarded to the existing local proxy. The container alone resolves that one hostname to `127.0.0.1`. External browsers continue using the **real** Tailscale Serve listener and its publicly trusted certificate. This does **not** make Home Assistant accessible without Tailscale, nor does it solve phone-to-Serve connectivity.
+
+At each app startup, it generates a fresh private CA and a single-host TLS certificate with SAN matching the external issuer. The CA **signing key is deleted** after issuance. The official unmodified tunnel-client trusts the generated CA through `CA_BUNDLE` (additive to normal system trust); TLS hostname validation remains enabled. This is **local certificate trust**, not proof of reaching the public CA-backed Serve endpoint. The CA and server key exist only within the running app and are regenerated on restart; the server certificate lasts up to 366 days, so a continuously running app must be restarted before expiration. The bridge is rejected for non-`.ts.net`, non-HTTPS, or non-443 origins.
+
+**Tradeoffs:** The client deliberately uses different, privately trusted TLS termination for its internal connection to the *same logical issuer*. This trust anchor applies to outbound TLS for the process; deleting its signing key limits misuse, but it is still a nonstandard deployment choice. The app is experimental until discovery, callback, refresh and user attribution pass end-to-end testing. Do not copy this design to a public-facing proxy or install the generated CA on devices.
 
 ## HAOS Ingress Web UI
 

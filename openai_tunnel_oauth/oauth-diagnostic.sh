@@ -47,10 +47,19 @@ fi
 # Check external HTTPS reachability with normal certificate validation.
 # This sends no credentials; failures may be routing, TLS, or HTTP problems.
 if [ "${HA_OAUTH_SCHEME:-http}" = "https" ]; then
-    if wget -q -T 5 -O /dev/null "$HA_OAUTH_ORIGIN/.well-known/oauth-authorization-server" 2>/dev/null; then
-        printf 'oauth_https auth_server_reachable=ok host=%s\n' "${HA_OAUTH_ORIGIN#https://}"
+    if [ "${HA_OAUTH_LOCAL_TLS_BRIDGE:-false}" = "true" ]; then
+        # Curl verifies the bridge hostname against the private CA. This does
+        # NOT establish that Tailscale Serve is reachable from other devices.
+        if curl --noproxy '*' --cacert "$CA_BUNDLE" --max-time 5 -fsS \
+            -o /dev/null "$HA_OAUTH_ORIGIN/.well-known/oauth-authorization-server" 2>/dev/null; then
+            printf 'oauth_https auth_server_reachable=ok transport=loopback_tls\n'
+        else
+            printf 'oauth_https auth_server_reachable=failed transport=loopback_tls\n'
+        fi
+    elif wget -q -T 5 -O /dev/null "$HA_OAUTH_ORIGIN/.well-known/oauth-authorization-server" 2>/dev/null; then
+        printf 'oauth_https auth_server_reachable=ok transport=external\n'
     else
-        printf 'oauth_https auth_server_reachable=failed host=%s\n' "${HA_OAUTH_ORIGIN#https://}"
+        printf 'oauth_https auth_server_reachable=failed transport=external\n'
     fi
 fi
 
