@@ -84,6 +84,24 @@ jobs:
         env:
           RUN_BROWSER_SSO: ${{ steps.webkit_setup.outcome == 'success' }}
         run: IMAGE_TAG=haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh
+      - name: Report experimental SSO outcome honestly
+        if: always() && steps.sso_build.outcome == 'success'
+        env:
+          SSO_OUTCOME: ${{ steps.sso_test.outcome }}
+          WEBKIT_OUTCOME: ${{ steps.webkit_setup.outcome }}
+        run: |
+          echo "Experimental SSO test: $SSO_OUTCOME; WebKit setup: $WEBKIT_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$SSO_OUTCOME" != success || "$WEBKIT_OUTCOME" != success ]]; then
+            echo "::warning::The experimental SSO steps did not pass; continue-on-error masks their CI conclusion."
+          fi
+      - name: Upload failed experimental WebKit screenshots
+        if: always() && steps.sso_test.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-sso-webkit-failures
+          path: media_stack/sso/browser-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Boot and exercise six-service image without password
         run: IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
       - name: Exercise optional standalone-UI password setup
