@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 - 2026-11-17
+
+- fix(media): safely rewrite Seerr ingress paths without altering JS regexes (#47)
+
 ## 0.1.10 - 2026-11-17
 
 - test(media): intercept Servarr telemetry during WebKit SSO integration (#45)
