@@ -142,7 +142,10 @@ def render_services(forwarded_host: str | None) -> str:
     for name, port in SERVICES:
         running = available(port)
         label = html.escape(name)
-        if host and running:
+        if running and name == "Sonarr" and os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true":
+            button = ('<a class="launch" href="sonarr/" target="_self" '
+                      'aria-label="Open Sonarr through Home Assistant">Open</a>')
+        elif host and running:
             path = "/web/" if name == "Jellyfin" else "/"
             uri = html.escape(f"http://{host}:{port}{path}", quote=True)
             button = (f'<a class="launch" href="{uri}" target="_blank" '
@@ -237,4 +240,6 @@ small {{color:#a9b5bf}}
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("MEDIA_STACK_DASHBOARD_PORT", "8099")))
+                        if os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true"
+                        else ("0.0.0.0", 8099), Handler).serve_forever()
