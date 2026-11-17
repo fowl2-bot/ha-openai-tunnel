@@ -35,6 +35,8 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
   Existing media directories retain their owner and permissions; only freshly
   created media directories receive the shared group permissions. A pre-existing
   inaccessible folder must be fixed deliberately, rather than automatically chowned.
+  Startup also checks the downloader/organizer service accounts can write to
+  their mapped folders; otherwise it exits with an explicit error.
 - Mount ownership belongs to Supervisor: the OCI image deliberately declares
   **no `VOLUME /media/media-stack`** because a nested automatic volume can
   mask HAOS's shared `map: media:rw` mount. The Docker smoke test binds media

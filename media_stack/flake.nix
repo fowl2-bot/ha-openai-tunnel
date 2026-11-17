@@ -101,6 +101,17 @@
         set -eu
         umask 0027
         ${bootstrap}/bin/media-stack-bootstrap
+        # The mapped volume can exist but have user-controlled permissions.
+        # Test as the actual non-root service accounts before accepting writes.
+        for spec in qbittorrent:downloads sonarr:tv radarr:movies; do
+          name="''${spec%%:*}"
+          folder="''${spec#*:}"
+          if ! ${pkgs.runit}/bin/chpst -u "$name:media" \
+              ${pkgs.coreutils}/bin/test -w "/media/media-stack/$folder"; then
+            echo "Media directory /media/media-stack/$folder is not writable by $name; refusing startup" >&2
+            exit 1
+          fi
+        done
         ${pkgs.runit}/bin/runsvdir /etc/service &
         supervisor=$!
         ${configurator}/bin/media-stack-configure &

@@ -159,6 +159,10 @@ def main() -> None:
     mkdir(DATA_ROOT / "status", 0o755)
     for name, uid in USERS.items():
         mkdir(DATA_ROOT / name, 0o2770, uid)
+    # Create the shared parent explicitly: mkdir(parents=True) would otherwise
+    # leave it root:root with a restrictive umask, blocking non-root services.
+    mkdir(MEDIA_ROOT, 0o2775, 0 if os.geteuid() == 0 else None,
+          preserve_existing=True)
     for item in ("downloads", "movies", "tv"):
         mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None,
               preserve_existing=True)

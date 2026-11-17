@@ -135,6 +135,19 @@ test_wiring() {
     ! test -r /data/internal/radarr.key
     ! test -r /data/internal/jellyfin.admin-password
   '
+  # Regression: if the parent media-stack directory is created implicitly
+  # with root:root + umask 0027, none of these service users can traverse it.
+  for uid in 2101 2102 2104 2105; do
+    docker exec --user "$uid:2100" "$name" sh -ec '
+      test -x /media/media-stack
+      test -w /media/media-stack/downloads
+      test -w /media/media-stack/movies
+      test -w /media/media-stack/tv
+      mkdir /media/media-stack/downloads/.media-stack-write-probe-$$
+      rmdir /media/media-stack/downloads/.media-stack-write-probe-$$
+    '
+  done
+  echo 'Non-root services can traverse and write the shared media directories'
   echo "Ingress UID can read sanitized status but cannot read credentials"
   curl -fsS --max-time 6 http://127.0.0.1:18099/ |
     python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; print("HA ingress download activity rendered")'
@@ -216,6 +229,32 @@ test_wiring() {
   done
 }
 
+test_service_restart() {
+  # runit must recover an unexpectedly killed child, not merely a clean
+  # container restart. Verify that Sonarr retains access to its API key.
+  local old_pid new_pid key status attempt
+  old_pid="$(docker exec "$name" sv status /etc/service/sonarr |
+    sed -nE 's/.*\(pid ([0-9]+)\).*/\1/p')"
+  [[ "$old_pid" =~ ^[0-9]+$ ]] || { echo 'Could not find supervised Sonarr PID' >&2; return 1; }
+  docker exec "$name" sv kill /etc/service/sonarr
+  key="$(docker exec "$name" cat /data/internal/sonarr.key)"
+  for attempt in $(seq 1 40); do
+    new_pid="$(docker exec "$name" sv status /etc/service/sonarr |
+      sed -nE 's/.*\(pid ([0-9]+)\).*/\1/p')"
+    if [[ "$new_pid" =~ ^[0-9]+$ && "$new_pid" != "$old_pid" ]]; then
+      status="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+        -H "X-Api-Key: $key" http://127.0.0.1:18989/api/v3/system/status || true)"
+      if [[ "$status" == 200 ]]; then
+        echo 'runit restarted a killed Sonarr process with working API authentication'
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  echo 'Sonarr failed to recover after unexpected child termination' >&2
+  return 1
+}
+
 # Deliberately omit the bind mount: startup must fail before media directories
 # or download data can be created inside the disposable container overlay.
 if docker run --rm --mount "type=bind,src=$test_dir/data,dst=/data" "$IMAGE_TAG" \
@@ -229,6 +268,23 @@ grep -q 'Persistent media volume must be mounted' "$test_dir/unmounted.log" || {
 }
 echo "Missing /media mount fails closed"
 
+# Simulate existing shared storage that is mounted but inaccessible to the
+# non-root service accounts. The app must diagnose it before launching.
+chmod 700 "$test_dir/media"
+if docker run --rm \
+    --mount "type=bind,src=$test_dir/data,dst=/data" \
+    --mount "type=bind,src=$test_dir/media,dst=/media/media-stack" \
+    "$IMAGE_TAG" > "$test_dir/inaccessible.log" 2>&1; then
+  echo "Image started with inaccessible media directories" >&2
+  exit 1
+fi
+grep -q 'is not writable by' "$test_dir/inaccessible.log" || {
+  echo "Inaccessible media mount did not produce the expected diagnostic" >&2
+  exit 1
+}
+chmod 755 "$test_dir/media"
+echo "Inaccessible /media folders fail closed"
+
 start
 check
 # Assert the HA-first case works without any user-entered password.
@@ -237,6 +293,7 @@ if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" != "true" ]]; then
   echo "HA ingress first install: no administrator password required"
 fi
 test_wiring
+test_service_restart
 docker exec "$name" sh -ec '
   test -s /usr/share/licenses/media-stack/Arrsenal-MIT.txt
   test -s /data/internal/sonarr.key

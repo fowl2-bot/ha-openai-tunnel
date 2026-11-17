@@ -41,6 +41,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue((self.data / name).is_dir())
         for path in ("movies", "tv", "downloads"):
             self.assertTrue((self.media / path).is_dir())
+        self.assertEqual(self.media.stat().st_mode & 0o7777, 0o2775)
         self.assertEqual((self.data / "status").stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.data / "internal").stat().st_mode & 0o777, 0o700)
 
