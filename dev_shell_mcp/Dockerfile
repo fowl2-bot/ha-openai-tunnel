@@ -10,7 +10,7 @@ LABEL io.hass.version="${BUILD_VERSION}" \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       bash ca-certificates curl git gosu jq openssh-client tini \
+       bash ca-certificates curl git gosu jq openssh-client tini tmux \
     && rm -rf /var/lib/apt/lists/*
 
 # Use GitHub's pinned official CLI release instead of Debian Bookworm's gh 2.23.0.
@@ -45,6 +45,7 @@ RUN groupadd --gid 10001 devshell \
     && mkdir -p /data \
     && chmod 0755 /usr/local/bin/tunnel-client
 
+COPY ha-lock /usr/local/bin/ha-lock
 COPY start.py /usr/local/bin/dev-shell-start.py
  # Leave working directory independent of the initially empty /data volume.
 WORKDIR /

@@ -28,6 +28,27 @@ The app runs the shell as UID 10001 and the tunnel client as UID 10002. The tunn
 
 **Backup warning:** HAOS app backups include `/data` and therefore the GitHub CLI authentication. Protect backup archives accordingly.
 
+## Concurrent agents
+
+`/data/workspace` is shared between conversations.
+
+- **Git:** use a task-specific worktree under `/data/workspace/worktrees/<task>` for concurrent edits; check existing worktrees with `git worktree list`.
+- **Terminals:** `tmux` is available alongside relay-shell. Check `tmux list-sessions`; create a task-named session when persistent terminal state is useful. Reuse one only for a known continuation. When a user identifies a fork, give it a different task name.
+- **HA/Supervisor writes:** coordinate through the shared `ha-lock` helper (below).
+
+### `ha-lock` coordination
+
+```sh
+ha-lock status
+ha-lock run --session media-b71c --operation "restart media-stack" -- <command> [arguments...]
+```
+
+The helper acquires the single advisory `/data/workspace/.ha-write.lock` using OS `flock`, records the session name, UTC acquisition time and operation, and executes the command. On conflict, it exits 75 and shows the current owner. The lock releases when the command ends, including failures; a crashed process may leave stale owner text, which `ha-lock status` labels as stale.
+
+When a change is made through another MCP tool (rather than a subprocess), run `ha-lock run --session <task> --operation "<change>" -- bash` in an **interactive PTY**, perform the changes while that shell holds the lock, then `exit`. All collaborating agents must voluntarily use this lock; it does not lock Home Assistant's APIs globally.
+
+**Don't delete the lock file.** Its path and inode must remain stable for kernel locking. Keep protected operations short; don't launch long-lived background services under the lock.
+
 ## Scope and limitations
 
 - Initial toolchain: Bash, Git, GitHub CLI, Python, curl, SSH client and jq.

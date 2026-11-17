@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Cooperative, process-scoped lock for Home Assistant/Supervisor mutations."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULT_LOCK = Path("/data/workspace/.ha-write.lock")
+BUSY = 75  # EX_TEMPFAIL
+SESSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+
+def owner_info(handle) -> dict:
+    handle.seek(0)
+    try:
+        value = json.load(handle)
+        return value if isinstance(value, dict) else {}
+    except (ValueError, UnicodeError):
+        return {}
+
+
+def describe(info: dict) -> str:
+    if not info:
+        return "owner information unavailable"
+    return " | ".join(
+        f"{key}={info[key]}" for key in ("session", "since", "operation")
+        if key in info
+    ) or "owner information unavailable"
+
+
+def write_info(handle, info: dict) -> None:
+    handle.seek(0)
+    payload = json.dumps(info, separators=(",", ":"), ensure_ascii=True) + "\n"
+    handle.write(payload)
+    handle.truncate()
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+def open_lock(path: Path):
+    # The lock file is persistent and must never be unlinked. Unlinking while
+    # someone holds it can create two independent file locks at the same path.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    return os.fdopen(fd, "r+", encoding="utf-8")
+
+
+def status(path: Path) -> int:
+    with open_lock(path) as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("locked: " + describe(owner_info(handle)))
+            return 0
+        else:
+            info = owner_info(handle)
+            if info:
+                print("unlocked (stale owner information): " + describe(info))
+            else:
+                print("unlocked")
+            return 0
+
+
+def run(path: Path, session: str, operation: str, command: list[str]) -> int:
+    if not SESSION_PATTERN.fullmatch(session):
+        raise ValueError("session must be 1-64 letters, digits, '.', '_' or '-'")
+    if not operation or len(operation) > 200 or any(c in operation for c in "\r\n\x00"):
+        raise ValueError("operation must be 1-200 characters, without newlines")
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        raise ValueError("specify a command after --")
+
+    with open_lock(path) as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("ha-lock busy: " + describe(owner_info(handle)), file=sys.stderr)
+            return BUSY
+
+        info = {
+            "session": session,
+            "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "operation": operation,
+            "pid": os.getpid(),
+        }
+        write_info(handle, info)
+        process = None
+        try:
+            # Passing the lock FD to the command keeps it locked if this
+            # wrapper is killed while the protected operation is still running.
+            # Do not daemonize long-running services from within a lock.
+            process = subprocess.Popen(command, pass_fds=(handle.fileno(),))
+            return process.wait()
+        finally:
+            # If interrupted while the child still runs, the child retains
+            # the lock and ownership metadata. An unexpected wrapper death
+            # can leave stale metadata, which status identifies as such.
+            if process is None or process.poll() is not None:
+                write_info(handle, {})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Cooperative HA/Supervisor write lock; do not delete the lock file."
+    )
+    parser.add_argument("--lock-file", type=Path, default=DEFAULT_LOCK,
+                        help=argparse.SUPPRESS)  # testing only
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="show current owner, if any")
+    execute = sub.add_parser("run", help="execute a command while holding the lock")
+    execute.add_argument("--session", required=True, help="task/session identifier")
+    execute.add_argument("--operation", required=True, help="short description")
+    execute.add_argument("command", nargs=argparse.REMAINDER)
+
+    args = parser.parse_args()
+    try:
+        if args.action == "status":
+            return status(args.lock_file)
+        return run(args.lock_file, args.session, args.operation, args.command)
+    except (OSError, ValueError) as error:
+        print(f"ha-lock: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
