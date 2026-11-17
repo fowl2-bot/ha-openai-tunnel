@@ -50,6 +50,8 @@ class SeerrNginxRewriteTests(unittest.TestCase):
         self.assertNotIn("sub_filter '/api/v1'", conf)
         self.assertIn("/logo_", conf)
         self.assertIn("/api/v1", conf)
+        self.assertIn("sub_filter '`/api/v1'", conf)
+        self.assertIn('/sw.js', conf)
         self.assertIn('sub_filter_once off;', conf)
 
 

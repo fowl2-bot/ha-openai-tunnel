@@ -42,6 +42,13 @@ await context.route(/^https:\/\/sentry\.(?:sonarr\.tv|servarr\.com)\//, async ro
   blockedTelemetry.push(route.request().url().split('?')[0]);
   await route.fulfill({ status: 204, body: '' });
 });
+// Seerr legitimately loads posters from TMDB. Stub that *known image CDN*
+// with a small opaque, deterministic image so the CI browser neither leaks
+// its test activity nor mistakes product images for an authentication bypass.
+const imageStub = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLytQAAAABJRU5ErkJggg==', 'base64');
+await context.route('https://image.tmdb.org/**', async route => {
+  await route.fulfill({ status: 200, contentType: 'image/png', body: imageStub });
+});
 page.on('pageerror', error => failures.push(`JS: ${(error.stack || error.message).slice(0, 450)}`));
 page.on('requestfailed', request => failures.push(`network: ${safeUrl(request.url())} (${request.failure()?.errorText})`));
 page.on('response', response => {
@@ -55,6 +62,7 @@ page.on('response', response => {
 });
 page.on('request', request => {
   if (/^https:\/\/sentry\.(?:sonarr\.tv|servarr\.com)\//.test(request.url())) return;
+  if (request.url().startsWith('https://image.tmdb.org/')) return;
   if (!request.url().startsWith(origin + '/api/hassio_ingress/mocktoken/')) {
     escaped.push(safeUrl(request.url()));
   }
