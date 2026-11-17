@@ -11,6 +11,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The image must NOT declare an anonymous /media volume that could shadow
+# Supervisor's persistent media bind mount at HAOS runtime.
+docker image inspect "$IMAGE_TAG" --format '{{json .Config.Volumes}}' |
+  python3 -c 'import json,sys; v=json.load(sys.stdin) or {}; assert not v, f"OCI VOLUME would shadow Supervisor mounts: {v}"; print("No anonymous OCI volumes")'
+
 mkdir -p "$test_dir/data" "$test_dir/media"
 # Test both ordinary passwordless HA ingress installations and the optional
 # standalone-UI password path. Neither mode needs CI-only startup bypasses.
