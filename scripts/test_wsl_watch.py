@@ -47,6 +47,20 @@ class WatcherTests(unittest.TestCase):
             timeout=6,
         )
 
+    def test_dashboard_invokes_installed_binary_in_current_terminal(self):
+        binary = Path(self.tmp.name) / ".local/share/dev-shell-mcp-native/bin/tmuxwatch-0.10.3"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nprintf 'MOCK tmuxwatch: %s\\n' \"$*\"\n")
+        binary.chmod(0o755)
+        outcome = self.call("--dashboard")
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertIn("MOCK tmuxwatch: --interval 1s", outcome.stdout)
+        self.assertNotIn("--tmux", outcome.stdout)
+        self.assertIn("--interval 1s", outcome.stdout)
+        # tmuxwatch uses the standard TMUX variable to discover our custom socket.
+        # Its child process inherits this env, without a wrapper or a new server.
+        self.assertEqual(outcome.returncode, 0)
+
     def test_list(self):
         outcome = self.call("--list")
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
