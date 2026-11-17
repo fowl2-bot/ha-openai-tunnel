@@ -82,6 +82,22 @@ for spec in "${specs[@]}"; do
   [[ "$json" == *"/api/hassio_ingress/mocktoken/$svc"* ]] || {
     echo "Invalid $svc HA ingress bootstrap paths: ${json:0:250}" >&2; exit 1;
   }
+  # The *browser* makes authenticated API calls without embedding a native
+  # API secret in JavaScript; its API should be authorized by HA ingress.
+  web_key="$(docker exec "$name" cat "/data/internal/$svc.key")"
+  web_api_status="$(client -H "X-Api-Key: $web_key" -o /dev/null -w '%{http_code}' \
+    "http://$name:8099/$svc/api/$api/system/status")"
+  [[ "$web_api_status" == 200 ]] || {
+    echo "$svc HA browser API failed: HTTP $web_api_status" >&2
+    exit 1
+  }
+  # Even from HA ingress, an invalid native key must not bypass backend API.
+  invalid_web_api="$(client -H 'X-Api-Key: invalid-test-key' -o /dev/null -w '%{http_code}' \
+    "http://$name:8099/$svc/api/$api/system/status")"
+  [[ "$invalid_web_api" == 401 || "$invalid_web_api" == 403 ]] || {
+    echo "$svc accepted invalid browser API key: HTTP $invalid_web_api" >&2
+    exit 1
+  }
 
   for path in '/' "/api/$api/system/status"; do
     code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' \

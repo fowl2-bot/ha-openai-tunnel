@@ -102,3 +102,14 @@ token response and Seerr session cookie without logging secrets. Only if that
 passes should we attempt Playwright/WebKit checks of frontend navigation,
 logout, CSRF, resource paths and websocket SignalR before enabling this mode
 in the HAOS manifest. No migration path for existing accounts is claimed yet.
+
+### Servarr SPA API authentication
+
+Sonarr/Radarr/Prowlarr's `External` UI mode authenticates HTML requests but
+**does not remove API-key checks**. The native SPA includes its API key in
+`initialize.json` and submits it in `X-Api-Key` on API calls. The trusted
+HA-ingress proxy must preserve that header (only after Supervisor validates
+its administrator session); stripping it makes UI translations and settings
+fail to load. The direct published API ports continue to require valid keys,
+and tests explicitly reject missing/invalid ones. No API key is placed into
+our dashboard, ingress URL or browser-launch links.
