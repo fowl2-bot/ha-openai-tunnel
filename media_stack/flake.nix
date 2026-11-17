@@ -54,19 +54,23 @@
         '';
 
       sonarrRun = arrService "sonarr" (lib.getExe pkgs.sonarr);
-      # Experimental ingress-only Sonarr: its External-auth UI must never be
-      # reachable on the Docker network, even by other Supervisor apps.
-      sonarrSsoRun = mkService "sonarr" ''
-        export SONARR__SERVER__PORT=8990
-        export SONARR__SERVER__BINDADDRESS=127.0.0.1
-        export SONARR__AUTH__METHOD=External
-        export SONARR__AUTH__REQUIRED=Enabled
-        export SONARR__AUTH__APIKEY="$(
-          ${pkgs.coreutils}/bin/cat /data/internal/sonarr.key
-        )"
-        exec ${pkgs.runit}/bin/chpst -u sonarr:media ${lib.getExe pkgs.sonarr} \
-          -nobrowser -data=/data/sonarr
-      '';
+      # CI-only HA ingress prototype: three Servarr UIs remain reachable only
+      # on container loopback; public ports carry authenticated APIs only.
+      arrSsoRun = name: exe: internalPort:
+        mkService name ''
+          export ${lib.toUpper name}__SERVER__PORT=${toString internalPort}
+          export ${lib.toUpper name}__SERVER__BINDADDRESS=127.0.0.1
+          export ${lib.toUpper name}__AUTH__METHOD=External
+          export ${lib.toUpper name}__AUTH__REQUIRED=Enabled
+          export ${lib.toUpper name}__AUTH__APIKEY="$(
+            ${pkgs.coreutils}/bin/cat /data/internal/${name}.key
+          )"
+          exec ${pkgs.runit}/bin/chpst -u ${name}:media ${exe} \
+            -nobrowser -data=/data/${name}
+        '';
+      sonarrSsoRun = arrSsoRun "sonarr" (lib.getExe pkgs.sonarr) 8990;
+      radarrSsoRun = arrSsoRun "radarr" "${pkgs.radarr}/bin/Radarr" 7879;
+      prowlarrSsoRun = arrSsoRun "prowlarr" (lib.getExe pkgs.prowlarr) 9697;
       radarrRun = arrService "radarr" "${pkgs.radarr}/bin/Radarr";
       prowlarrRun = arrService "prowlarr" (lib.getExe pkgs.prowlarr);
 
@@ -105,10 +109,23 @@
           ${pkgs.python3}/bin/python3 ${./dashboard.py}
       '';
 
+      arrProxy = [
+        { name = "sonarr"; externalPort = 8989; internalPort = 8990; }
+        { name = "radarr"; externalPort = 7878; internalPort = 7879; }
+        { name = "prowlarr"; externalPort = 9696; internalPort = 9697; }
+      ];
+      renderProxyTemplate = path: arr:
+        builtins.replaceStrings
+          [ "@NAME@" "@EXTERNAL_PORT@" "@INTERNAL_PORT@" ]
+          [ arr.name (toString arr.externalPort) (toString arr.internalPort) ]
+          (builtins.readFile path);
       ssoNginxConfig = pkgs.writeText "media-stack-sso-nginx.conf"
-        (builtins.replaceStrings [ "@NGINX_MIME_TYPES@" ]
-          [ "${pkgs.nginx}/conf/mime.types" ]
-          (builtins.readFile ./sso/nginx.conf));
+        (builtins.replaceStrings
+          [ "@NGINX_MIME_TYPES@" "@ARR_INGRESS_LOCATIONS@" "@ARR_API_SERVERS@" ]
+          [ "${pkgs.nginx}/conf/mime.types"
+            (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-ingress.conf) arrProxy)
+            (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-api.conf) arrProxy)
+          ] (builtins.readFile ./sso/nginx.conf));
       ssoProxyRun = pkgs.writeShellScriptBin "media-stack-run-proxy" ''
         exec ${pkgs.nginx}/bin/nginx -c ${ssoNginxConfig} -g 'daemon off;'
       '';
@@ -180,7 +197,9 @@
           haosWire
           pkgs.bash pkgs.cacert pkgs.tzdata pkgs.dockerTools.binSh
           (if ssoPrototype then sonarrSsoRun else sonarrRun)
-          radarrRun prowlarrRun jellyfinRun qbittorrentRun seerrRun
+          (if ssoPrototype then radarrSsoRun else radarrRun)
+          (if ssoPrototype then prowlarrSsoRun else prowlarrRun)
+          jellyfinRun qbittorrentRun seerrRun
           (if ssoPrototype then dashboardSsoRun else dashboardRun)
           bootstrap configurator overview launcher
         ] ++ lib.optionals ssoPrototype [
@@ -196,8 +215,8 @@
             mkdir -p "etc/service/$name"
           done
           ln -s ${if ssoPrototype then sonarrSsoRun else sonarrRun}/bin/media-stack-run-sonarr etc/service/sonarr/run
-          ln -s ${radarrRun}/bin/media-stack-run-radarr etc/service/radarr/run
-          ln -s ${prowlarrRun}/bin/media-stack-run-prowlarr etc/service/prowlarr/run
+          ln -s ${if ssoPrototype then radarrSsoRun else radarrRun}/bin/media-stack-run-radarr etc/service/radarr/run
+          ln -s ${if ssoPrototype then prowlarrSsoRun else prowlarrRun}/bin/media-stack-run-prowlarr etc/service/prowlarr/run
           ln -s ${jellyfinRun}/bin/media-stack-run-jellyfin etc/service/jellyfin/run
           ln -s ${qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
           ln -s ${seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run

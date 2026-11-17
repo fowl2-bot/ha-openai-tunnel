@@ -38,8 +38,9 @@ class DashboardTests(unittest.TestCase):
         with patch("dashboard.available", return_value=True), \
              patch.dict("dashboard.os.environ", {"MEDIA_STACK_SONARR_INGRESS": "true"}):
             page = dashboard.render_services("dawnha.local:8123")
-        self.assertIn('href="sonarr/" target="_self"', page)
-        self.assertNotIn('href="http://dawnha.local:8989/"', page)
+        for service, port in (("sonarr", 8989), ("radarr", 7878), ("prowlarr", 9696)):
+            self.assertIn(f'href="{service}/" target="_self"', page)
+            self.assertNotIn(f'href="http://dawnha.local:{port}/"', page)
         self.assertEqual(page.count('class="launch"'), 6)
 
     def test_render_six_external_links_with_no_credentials(self):
