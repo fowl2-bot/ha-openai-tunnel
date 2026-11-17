@@ -19,7 +19,7 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 
 ## First-run and security
 
-- **Component TCP ports are UNPUBLISHED by default** in the HAOS manifest. Enable only a needed port in HAOS Network settings after checking authentication and LAN exposure.
+- **All six native component TCP ports are published by default** on fresh installs, using their standard host ports (5055, 8096, 8989, 7878, 9696, 8080). This makes the dashboard's **Open** links usable on LAN/Tailscale without additional setup. **Published means reachable on any host interface**, including public ones if the host/firewall permits it; Supervisor ingress authentication does not protect the component UIs. Each application's own authentication remains required. Adjust or disable mappings in HAOS Network settings as needed. Existing installations may retain their previous mappings after an update.
 - Supervisor's Ingress protects the status dashboard; it does **not** automatically protect published component ports.
 - *arr API authentication is supplied from private files under `/data/internal` at startup.
 - qBittorrent bootstrap generates a PBKDF2 WebUI password in private state;
@@ -40,11 +40,12 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 - Credentials never appear in the ingress page or status file. An optional chosen initial password is stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
 - The ingress status dashboard includes six **Open** links for direct application UIs.
   It derives the LAN/Tailscale host from Home Assistant's `X-Forwarded-Host`
-  ingress header and opens each native HTTP UI in a new tab. Publish the desired
-  component ports in the app's Network settings first; external/cloud HA domains
-  may not resolve to these ports and custom host-port mappings require care.
+  ingress header and opens each native HTTP UI in a new tab. Six standard
+  host ports are enabled for fresh installs; existing installs can retain their
+  prior Network mappings, including disabled ports. External/cloud HA domains
+  may not reach the ports and custom host-port mappings require care.
   The links do not grant authentication or expose application credentials.
-- The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The web UIs remain opt-in *published* ports, requiring their own login. Never expose these directly to the public internet.
+- The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The six native web UIs have published ports by default but retain their separate logins. Never expose these directly to the public internet.
 - Seerr has **no officially supported base URL** and cannot reliably be nested under a single ingress subpath. Providing six fully functional web UIs through one ingress URL is therefore **not implemented**.
 - Shared media paths live under `/media/media-stack/{downloads,movies,tv}`. HAOS maps the media folder read/write. Don't migrate any real media without storage/permissions review and backups.
 - Startup **fails closed** if `/media` (or `/media/media-stack`) is not actually
@@ -91,7 +92,7 @@ The adapter is now packaged inside the Nix OCI closure, and tested against dispo
 1. CI validates all six processes on cold and recreated containers, then a disposable HAOS installation confirms startup.
 2. Wire Prowlarr to Sonarr/Radarr and the *arrs to qBittorrent, libraries/downloads and sensible profiles. Reuse Nixflix or Arrsenal's existing API patterns.
 3. Initialize Jellyfin admin/library and Seerr Jellyfin/*arr connections securely, retaining existing state.
-4. Prefer the Home Assistant-authenticated ingress panel for normal operation. If direct component UIs are needed, publish only necessary ports on a trusted LAN/Tailscale network; supply the optional masked password to initialize their separate Forms accounts. A complete ingress-only, multi-app UI remains blocked by Seerr's unsupported base-path deployment.
+4. Prefer the Home Assistant-authenticated ingress panel for status and launch links. Native UIs are published on standard host ports by default (check the Network mappings on updates); disable ports you don't need and avoid public exposure. Supply the optional masked password to initialize separate Forms accounts. A complete ingress-only, multi-app UI remains blocked by Seerr's unsupported base-path deployment.
 5. Verify qBittorrent WebUI login; later design VPN isolation carefully.
 6. Test app/image upgrades, database migration, consistent backup, restore and rollback.
 
@@ -149,7 +150,7 @@ Internal service-to-service tokens are generated and stored privately.
 applications.** HAOS offers one ingress endpoint per app and forwards paths;
 Seerr currently does not support a configurable subpath. Ingress therefore
 protects the stack control panel, *not* each original application interface.
-App-specific interfaces remain opt-in ports with their own authentication,
+App-specific interfaces use published host ports with their own authentication,
 with the optional `admin_password` only used for first-run initialization.
 The Jellyfin TV/mobile clients continue to require Jellyfin-specific credentials
 or a supported client authentication mechanism.

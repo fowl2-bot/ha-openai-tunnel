@@ -189,9 +189,11 @@ class Handler(BaseHTTPRequestHandler):
         )
         items = render_services(self.headers.get("X-Forwarded-Host"))
         link_hint = ("Direct UI links use this Home Assistant hostname and the standard "
-                     "app ports. Enable the corresponding Network ports first. "
-                     "They work from LAN or Tailscale, not necessarily through a cloud "
-                     "or external reverse-proxy URL. Each app retains its own login."
+                     "app ports (enabled by default on fresh installations). "
+                     "If a link fails, check the installed app's Network mapping; "
+                     "an existing installation can retain disabled or remapped ports. "
+                     "LAN/Tailscale names work, but cloud/external proxy URLs may not. "
+                     "Each app retains its own login."
                      if linked_host(self.headers.get("X-Forwarded-Host")) else
                      "Launch links are only available through Home Assistant ingress "
                      "when it supplies the browser-facing hostname.")

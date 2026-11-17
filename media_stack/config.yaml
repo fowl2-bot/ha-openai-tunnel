@@ -19,12 +19,12 @@ panel_title: Media Stack
 map:
   - media:rw
 ports:
-  5055/tcp: null
-  8096/tcp: null
-  8989/tcp: null
-  7878/tcp: null
-  9696/tcp: null
-  8080/tcp: null
+  5055/tcp: 5055
+  8096/tcp: 8096
+  8989/tcp: 8989
+  7878/tcp: 7878
+  9696/tcp: 9696
+  8080/tcp: 8080
 ports_description:
   5055/tcp: Seerr (requires authentication setup)
   8096/tcp: Jellyfin (requires first-run setup)
