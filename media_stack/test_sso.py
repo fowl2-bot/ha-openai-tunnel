@@ -23,7 +23,7 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
             new = path.read_text()
             self.assertIn("WebUI\\Address=127.0.0.1", new)
             self.assertIn("WebUI\\Port=8081", new)
-            self.assertIn("WebUI\\LocalHostAuth=true", new)
+            self.assertIn("WebUI\\LocalHostAuth=false", new)
             self.assertIn("WebUI\\Password_PBKDF2=private-hash-untouched", new)
             self.assertIn("WebUI\\CSRFProtection=true", new)
             self.assertIn("WebUI\\HostHeaderValidation=true", new)

@@ -14,7 +14,6 @@ CONFIG = ROOT / "qbittorrent/qBittorrent/config/qBittorrent.conf"
 REPLACEMENTS = {
     "WebUI\\Address=0.0.0.0": "WebUI\\Address=127.0.0.1",
     "WebUI\\Port=8080": "WebUI\\Port=8081",
-    "WebUI\\LocalHostAuth=false": "WebUI\\LocalHostAuth=true",
 }
 
 
@@ -28,6 +27,11 @@ def configure(config: Path = CONFIG) -> None:
             modified = modified.replace(before, after, 1)
         elif after not in modified:
             raise RuntimeError("Unexpected native WebUI configuration; refusing insecure SSO")
+    # qBittorrent's LocalHostAuth flag is counterintuitive:
+    # false *disables* the login requirement for loopback; true enables it.
+    # Only safe because the WebUI binds 127.0.0.1, with nginx :8080 denying.
+    if "WebUI\\LocalHostAuth=false" not in modified:
+        raise RuntimeError("Internal-only WebUI must permit authenticated HA ingress bypass")
     if "WebUI\\CSRFProtection=true" not in modified:
         raise RuntimeError("qBittorrent CSRF protection must remain enabled")
     if "WebUI\\HostHeaderValidation=true" not in modified:
