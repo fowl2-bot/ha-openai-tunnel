@@ -19,6 +19,32 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(dashboard.is_trusted_peer("172.17.0.1", "172.17.0.0/16"))
         self.assertFalse(dashboard.is_trusted_peer("172.18.0.1", "172.17.0.0/16"))
 
+    def test_queue_title_is_html_escaped_and_secrets_never_shown(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            file = pathlib.Path(root) / "overview.json"
+            file.write_text(json.dumps({
+                "schema": 1,
+                "services": {
+                    "sonarr": {
+                        "state": "ok", "total": 1,
+                        "items": [{"title": '<script>alert("x")</script>', "status": "downloading", "progress": 63}],
+                    },
+                    "radarr": {"state": "ok", "total": 0, "items": []},
+                },
+            }))
+            with patch.object(dashboard, "OVERVIEW_FILE", file):
+                html = dashboard.render_activity()
+                self.assertIn("&lt;script&gt;", html)
+                self.assertNotIn("<script>", html)
+                self.assertIn("63%", html)
+                self.assertIn("No active downloads", html)
+
+    def test_queue_snapshot_missing_graceful(self):
+        with patch.object(dashboard, "OVERVIEW_FILE", pathlib.Path("/never-exists-d1ae9.json")):
+            self.assertIn("not available yet", dashboard.render_activity())
+
     def test_status_never_renders_arbitrary_content(self):
         import tempfile
         with tempfile.TemporaryDirectory() as root:

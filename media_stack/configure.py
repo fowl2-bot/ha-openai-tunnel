@@ -54,6 +54,9 @@ def status(state: str) -> None:
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(tmp, flags, 0o644)
+    # Status is a fixed whitelist, never credentials; non-root dashboard
+    # needs read access even when the parent uses a restrictive umask.
+    os.fchmod(fd, 0o644)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump({"status": state}, out)

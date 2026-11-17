@@ -116,6 +116,9 @@ def qbittorrent_password_hash(password: str) -> str:
 def main() -> None:
     mkdir(DATA_ROOT, 0o755)
     mkdir(INTERNAL, 0o700)
+    # Sanitized health/queue snapshots are intentionally shared with the
+    # non-root ingress user; private credentials remain in INTERNAL (0700).
+    mkdir(DATA_ROOT / "status", 0o755)
     for name, uid in USERS.items():
         mkdir(DATA_ROOT / name, 0o2770, uid)
     for item in ("downloads", "movies", "tv"):

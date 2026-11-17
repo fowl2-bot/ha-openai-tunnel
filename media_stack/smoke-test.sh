@@ -118,6 +118,22 @@ test_wiring() {
   done
   [[ "$provision_state" == *'"complete"'* ]] || { echo "Automatic provisioning timeout" >&2; return 1; }
 
+  # This is the actual root-only queue collector, not mock data. Only
+  # sanitized results are made readable to the non-root ingress dashboard.
+  docker exec "$name" /bin/media-stack-overview --once
+  docker exec "$name" cat /data/status/overview.json |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]==1; assert set(d["services"])=={"sonarr","radarr"}; assert all(x["state"]=="ok" for x in d["services"].values()),d; print("Read-only queue snapshot: both arr APIs available")'
+  docker exec --user 2107:2100 "$name" sh -ec '
+    test -r /data/status/overview.json
+    test -r /data/status/provisioning.json
+    ! test -r /data/internal/sonarr.key
+    ! test -r /data/internal/radarr.key
+    ! test -r /data/internal/jellyfin.admin-password
+  '
+  echo "Ingress UID can read sanitized status but cannot read credentials"
+  curl -fsS --max-time 6 http://127.0.0.1:18099/ |
+    python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; print("HA ingress download activity rendered")'
+
   # Verify persisted first-run onboarding and cross-service API configuration.
   curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["initialized"] is True, d; print("Seerr initialized")'

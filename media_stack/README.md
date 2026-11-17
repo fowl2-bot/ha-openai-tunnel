@@ -80,6 +80,23 @@ The adapter is now packaged inside the Nix OCI closure, and tested against dispo
 
 See [media-stack design](../docs/media-stack/README.md) and [credential provisioning research](../docs/media-stack/provisioning.md).
 
+## Home Assistant ingress: read-only activity
+
+The ingress dashboard now displays service health, provisioning status, and
+Sonarr/Radarr current download queues (title, state, progress and total count).
+A root-owned collector queries only the fixed loopback *arr queue APIs every
+30 seconds; it writes a strictly whitelisted JSON snapshot to
+`/data/status/overview.json`. The non-root ingress server reads only that
+snapshot and cannot access `/data/internal` credentials. CI checks the live
+queue APIs, HTML rendering, file modes and that the dashboard UID cannot read
+the secrets.
+
+This is deliberately **read-only**. The original service API cannot yet be
+mutated through HA ingress, and there is no HA-user-to-Seerr identity mapping.
+Adding request creation requires identity-bound authorization, CSRF checks
+and an explicit review of per-user permissions. We do not submit every request
+as the Jellyfin/Seerr administrator by default.
+
 ## Home Assistant authentication (primary UX)
 
 The built-in ingress dashboard is protected by Home Assistant and requires no

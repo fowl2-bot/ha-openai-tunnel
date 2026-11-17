@@ -56,6 +56,7 @@ class ConfigureTests(unittest.TestCase):
         configure.status("waiting")
         configure.status("complete")
         self.assertEqual(json.loads(self.status.read_text()), {"status": "complete"})
+        self.assertEqual(self.status.stat().st_mode & 0o777, 0o644)
         self.assertEqual(list(self.status.parent.iterdir()), [self.status])
 
     def test_status_symlink_refused(self):
