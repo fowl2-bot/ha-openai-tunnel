@@ -63,6 +63,22 @@ jobs:
         run: IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
       - name: Exercise optional standalone-UI password setup
         run: MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD=true IMAGE_TAG=haos-media-stack:ci bash media_stack/smoke-test.sh
+      - name: Validate Supervisor release image labels and packaging
+        run: |
+          docker build -f media_stack/release.Dockerfile \
+            --build-arg BUILD_VERSION=0.1.0 \
+            -t haos-media-stack:release-test media_stack
+          for pair in 'io.hass.version=0.1.0' 'io.hass.arch=amd64' 'io.hass.type=app'; do
+            key="${pair%%=*}"
+            expected="${pair#*=}"
+            actual="$(docker image inspect haos-media-stack:release-test \
+              --format "{{ index .Config.Labels \"$key\" }}")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Supervisor image label $key mismatch" >&2
+              exit 1
+            fi
+          done
+          echo "Supervisor image packaging and required labels verified"
 
   publish:
     if: >-
