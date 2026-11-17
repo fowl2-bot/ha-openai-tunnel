@@ -78,7 +78,7 @@ if (-not $Session -or $List -or $All) {
                              @('--exec', 'bash', $wslPath, $sessions[$i], $mode)
         }
 
-        Write-Host ("Opening {0} read-only tmux views in Windows Terminal." -f $sessions.Count)
+        Write-Host ("Opening {0} {1} tmux views in Windows Terminal." -f $sessions.Count, $mode)
         & wt.exe @terminalArgs
         if ($LASTEXITCODE -ne 0) { throw "Windows Terminal exited with code $LASTEXITCODE" }
         return
