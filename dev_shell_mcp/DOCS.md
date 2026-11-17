@@ -43,7 +43,7 @@ ha-lock status
 ha-lock run --session media-b71c --operation "restart media-stack" -- <command> [arguments...]
 ```
 
-The helper acquires the single advisory `/data/workspace/.ha-write.lock` using OS `flock`, records the session name, UTC acquisition time and operation, and executes the command. On conflict, it exits 75 and shows the current owner. The lock releases when the command ends, including failures; a crashed process may leave stale owner text, which `ha-lock status` labels as stale.
+The helper acquires the single advisory `/data/workspace/.ha-write.lock` using OS `flock`, records the session name, UTC acquisition time and operation, and executes the command. On conflict, it exits 75 and shows the current owner. The kernel releases the lock after the last process holding it exits, including after crashes. A clean success clears owner metadata; failed or interrupted operations retain it. **The next agent gets a warning automatically** on acquiring the lock, naming the previous session, time, operation and available exit status. `ha-lock status` shows the same warning when unlocked. Check HA state before proceeding: interrupted operations may have left partial changes. Old metadata is evidence of missing clean completion, not proof of a crash.
 
 When a change is made through another MCP tool (rather than a subprocess), run `ha-lock run --session <task> --operation "<change>" -- bash` in an **interactive PTY**, perform the changes while that shell holds the lock, then `exit`. All collaborating agents must voluntarily use this lock; it does not lock Home Assistant's APIs globally.
 

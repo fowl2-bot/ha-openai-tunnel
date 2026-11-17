@@ -29,7 +29,7 @@ def describe(info: dict) -> str:
     if not info:
         return "owner information unavailable"
     return " | ".join(
-        f"{key}={info[key]}" for key in ("session", "since", "operation")
+        f"{key}={info[key]}" for key in ("session", "since", "operation", "result", "ended")
         if key in info
     ) or "owner information unavailable"
 
@@ -61,7 +61,7 @@ def status(path: Path) -> int:
         else:
             info = owner_info(handle)
             if info:
-                print("unlocked (stale owner information): " + describe(info))
+                print("unlocked (previous operation may be incomplete): " + describe(info))
             else:
                 print("unlocked")
             return 0
@@ -84,6 +84,15 @@ def run(path: Path, session: str, operation: str, command: list[str]) -> int:
             print("ha-lock busy: " + describe(owner_info(handle)), file=sys.stderr)
             return BUSY
 
+        previous = owner_info(handle)
+        if previous:
+            print(
+                "ha-lock WARNING: previous operation may be incomplete: "
+                + describe(previous)
+                + "; inspect HA state before proceeding",
+                file=sys.stderr,
+            )
+
         info = {
             "session": session,
             "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -97,13 +106,25 @@ def run(path: Path, session: str, operation: str, command: list[str]) -> int:
             # wrapper is killed while the protected operation is still running.
             # Do not daemonize long-running services from within a lock.
             process = subprocess.Popen(command, pass_fds=(handle.fileno(),))
-            return process.wait()
-        finally:
-            # If interrupted while the child still runs, the child retains
-            # the lock and ownership metadata. An unexpected wrapper death
-            # can leave stale metadata, which status identifies as such.
-            if process is None or process.poll() is not None:
+            code = process.wait()
+            if code == 0:
                 write_info(handle, {})
+            else:
+                # A failed operation could have partially changed HA state.
+                # Preserve its owner and outcome for the next agent.
+                info["ended"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                info["result"] = (
+                    f"signal {-code}" if code < 0 else f"exit {code}"
+                )
+                write_info(handle, info)
+            # Shell-compatible convention for processes terminated by signals.
+            return code if code >= 0 else 128 - code
+        except BaseException:
+            # No command ran if Popen failed; otherwise keep the record if
+            # the wrapper was interrupted, even if its child has now exited.
+            if process is None:
+                write_info(handle, {})
+            raise
 
 
 def main() -> int:
