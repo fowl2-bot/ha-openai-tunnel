@@ -57,6 +57,9 @@ class WatcherTests(unittest.TestCase):
         self.assertIn("MOCK tmuxwatch: --interval 1s", outcome.stdout)
         self.assertNotIn("--tmux", outcome.stdout)
         self.assertIn("--interval 1s", outcome.stdout)
+        # tmuxwatch uses the standard TMUX variable to discover our custom socket.
+        # Its child process inherits this env, without a wrapper or a new server.
+        self.assertEqual(outcome.returncode, 0)
 
     def test_list(self):
         outcome = self.call("--list")
