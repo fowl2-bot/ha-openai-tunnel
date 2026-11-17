@@ -72,3 +72,33 @@ storage. A legitimate session handoff will need to follow Jellyfin's normal
 client credential format and not expose the stored administrator password.
 This prototype has **not** implemented that handoff or per-user identity
 mapping. Do not infer six-app SSO from passing the three Servarr tests.
+
+## Jellyfin Web (experimental, not yet an identity-provider integration)
+
+Jellyfin's native TV/mobile clients still require their normal Jellyfin
+credentials and can connect to the original :8096 port. For the embedded HA
+browser, an ingress-only Unix-socket broker exchanges the *existing* stored
+Jellyfin administrator password for a native Jellyfin Web token via the
+Jellyfin `Users/AuthenticateByName` API. The broker returns only the normal
+user access token to HA's already-authenticated administrator browser. Its
+short bootstrap page stores that native credential in Jellyfin Web's standard
+`jellyfin_credentials` localStorage format, then opens the Jellyfin UI under
+`/jellyfin/web/`. No password is sent to the browser; the Jellyfin backend
+continues its normal authentication for every media request.
+
+Caveat: HAOS ingress puts all panels on the same *Home Assistant origin*, so
+Jellyfin's browser bearer token is stored in that origin's localStorage. A
+malicious HA custom panel/integration sharing the origin could access it.
+This is one reason the current code remains **unpublished and experimental**;
+for an eventual hardened release we should prefer a dedicated per-service
+origin with a short-lived audience-bound handoff, especially for Jellyfin.
+
+## Test matrix / release gate
+
+`smoke-test.sh` first proves raw ports cannot bypass HA ingress and a non-admin
+HA identity cannot open any privileged UI. It then runs the actual one-shot
+six-app provisioning on throwaway Docker state and checks the Jellyfin session
+token response and Seerr session cookie without logging secrets. Only if that
+passes should we attempt Playwright/WebKit checks of frontend navigation,
+logout, CSRF, resource paths and websocket SignalR before enabling this mode
+in the HAOS manifest. No migration path for existing accounts is claimed yet.

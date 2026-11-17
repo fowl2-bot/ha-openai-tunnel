@@ -42,6 +42,20 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
                 QBIT.configure(link)
 
 
+class JellyfinBrokerPathTests(unittest.TestCase):
+    def test_browser_bootstrap_no_stored_password_or_open_redirect(self):
+        spec = importlib.util.spec_from_file_location("jellyfin_broker", HERE / "sso/jellyfin-login.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertIn("jellyfin_credentials", module.HTML)
+        self.assertIn("window.location.replace(base + '/web/index.html#/home')", module.HTML)
+        self.assertNotIn("admin-password", module.HTML)
+        self.assertTrue(module.INGRESS.fullmatch("/api/hassio_ingress/opaque-token_2"))
+        self.assertFalse(module.INGRESS.fullmatch("/api/hassio_ingress/../danger"))
+        self.assertTrue(module.DEVICE.fullmatch("ha-ci-test-device-123"))
+        self.assertFalse(module.DEVICE.fullmatch("x\r\nBad: header"))
+
+
 class SeerrBrokerPathTests(unittest.TestCase):
     def test_ingress_path_rejects_open_redirect_and_cookie_injection(self):
         spec = importlib.util.spec_from_file_location("seerr_broker", HERE / "sso/seerr-login.py")

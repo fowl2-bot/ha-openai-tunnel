@@ -136,18 +136,22 @@
           (builtins.readFile path);
       ssoNginxConfig = pkgs.writeText "media-stack-sso-nginx.conf"
         (builtins.replaceStrings
-          [ "@NGINX_MIME_TYPES@" "@ARR_INGRESS_LOCATIONS@" "@ARR_API_SERVERS@" "@QBIT_INGRESS_LOCATION@" "@SEERR_INGRESS_LOCATION@" ]
+          [ "@NGINX_MIME_TYPES@" "@ARR_INGRESS_LOCATIONS@" "@ARR_API_SERVERS@" "@QBIT_INGRESS_LOCATION@" "@SEERR_INGRESS_LOCATION@" "@JELLYFIN_INGRESS_LOCATION@" ]
           [ "${pkgs.nginx}/conf/mime.types"
             (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-ingress.conf) arrProxy)
             (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-api.conf) arrProxy)
             (builtins.readFile ./sso/qbittorrent-ingress.conf)
             (builtins.readFile ./sso/seerr-ingress.conf)
+            (builtins.readFile ./sso/jellyfin-ingress.conf)
           ] (builtins.readFile ./sso/nginx.conf));
       qbitSsoSetup = pkgs.writeShellScriptBin "media-stack-qbittorrent-sso" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/qbittorrent-local.py}
       '';
       seerrBrokerRun = pkgs.writeShellScriptBin "media-stack-run-seerr-login" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/seerr-login.py}
+      '';
+      jellyfinBrokerRun = pkgs.writeShellScriptBin "media-stack-run-jellyfin-login" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/jellyfin-login.py}
       '';
       ssoProxyRun = pkgs.writeShellScriptBin "media-stack-run-proxy" ''
         exec ${pkgs.nginx}/bin/nginx -c ${ssoNginxConfig} -g 'daemon off;'
@@ -195,7 +199,7 @@
           wait "$overview_pid" 2>/dev/null || true
           kill "$provisioner" 2>/dev/null || true
           wait "$provisioner" 2>/dev/null || true
-          for svc in seerr-login proxy dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
+          for svc in jellyfin-login seerr-login proxy dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
             ${pkgs.runit}/bin/sv -w 15 down "/etc/service/$svc" || true
           done
           kill "$supervisor" 2>/dev/null || true
@@ -230,7 +234,7 @@
           (if ssoPrototype then dashboardSsoRun else dashboardRun)
           bootstrap configurator overview launcher
         ] ++ lib.optionals ssoPrototype [
-          pkgs.nginx ssoProxyRun seerrBrokerRun
+          pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun
         ];
 
         extraCommands = ''
@@ -253,6 +257,8 @@
             ln -s ${ssoProxyRun}/bin/media-stack-run-proxy etc/service/proxy/run
             mkdir -p etc/service/seerr-login
             ln -s ${seerrBrokerRun}/bin/media-stack-run-seerr-login etc/service/seerr-login/run
+            mkdir -p etc/service/jellyfin-login
+            ln -s ${jellyfinBrokerRun}/bin/media-stack-run-jellyfin-login etc/service/jellyfin-login/run
           ''}
 
           cat > etc/passwd <<'EOF'

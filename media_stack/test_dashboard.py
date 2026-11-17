@@ -38,8 +38,8 @@ class DashboardTests(unittest.TestCase):
         with patch("dashboard.available", return_value=True), \
              patch.dict("dashboard.os.environ", {"MEDIA_STACK_SONARR_INGRESS": "true"}):
             page = dashboard.render_services("dawnha.local:8123")
-        for service, port in (("sonarr", 8989), ("radarr", 7878), ("prowlarr", 9696), ("qbittorrent", 8080), ("seerr/sso", 5055)):
-            suffix = '' if service == 'seerr/sso' else '/'
+        for service, port in (("sonarr", 8989), ("radarr", 7878), ("prowlarr", 9696), ("qbittorrent", 8080), ("seerr/sso", 5055), ("jellyfin/sso", 8096)):
+            suffix = '' if service.endswith('/sso') else '/'
             self.assertIn(f'href="{service}{suffix}" target="_self"', page)
             self.assertNotIn(f'href="http://dawnha.local:{port}/"', page)
         self.assertEqual(page.count('class="launch"'), 6)

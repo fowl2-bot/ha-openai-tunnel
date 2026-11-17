@@ -133,3 +133,48 @@ code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0
   "http://$name:5056/" || true)"
 [[ "$code" == 000 ]] || { echo "Seerr internal backend leaked: HTTP $code" >&2; exit 1; }
 echo 'Seerr restricted pre-configuration SSO and raw-port isolation passed'
+
+# Jellyfin keeps its normal native authentication for TV/mobile clients. Its
+# web SSO bootstrap is only reachable through a verified HA ingress session.
+html="$(client "http://$name:8099/jellyfin/sso")"
+[[ "$html" == *"jellyfin_credentials"* ]] || { echo 'Missing HA Jellyfin web bootstrap' >&2; exit 1; }
+[[ "$html" != *'admin-password'* ]] || { echo 'Jellyfin password leaked in HTML' >&2; exit 1; }
+code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/sso")"
+[[ "$code" == 403 ]] || { echo "Jellyfin non-admin SSO bypass: $code" >&2; exit 1; }
+code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
+[[ "$code" == 503 ]] || { echo "Unprovisioned Jellyfin must not issue token: $code" >&2; exit 1; }
+code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html")"
+[[ "$code" == 200 ]] || { echo "Jellyfin web path routing failure: $code" >&2; exit 1; }
+echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
+
+# The ordinary app's first-run automation must work in the SSO build, too.
+# This tests the entire media stack, not just mocked HA proxy headers.
+docker exec "$name" sh -ec 'printf "{\"auto_configure\": true}\n" >/data/options.json'
+if ! docker exec "$name" /bin/media-stack-configure; then
+  echo 'Full automatic provisioning failed under SSO prototype' >&2
+  docker logs --tail 90 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig'
+  exit 1
+fi
+state="$(docker exec "$name" cat /data/status/provisioning.json)"
+[[ "$state" == *'"complete"'* ]] || { echo "Unexpected provisioning state: $state" >&2; exit 1; }
+echo 'Full six-app first-run provisioning succeeded under HA SSO image'
+
+auth="$(client -X POST -H 'Content-Type: application/json' \
+  -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
+if ! printf '%s' "$auth" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert all(j.get(k) for k in ("AccessToken", "ServerId", "UserId"))'; then
+  echo 'Jellyfin HA SSO native-token exchange failed' >&2
+  exit 1
+fi
+echo 'HA admin can obtain normal Jellyfin client session without password exposure'
+
+headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
+[[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
+  echo 'Seerr SSO did not provide a native session cookie after provisioning' >&2
+  echo "$headers" | sed -E 's/(connect\.sid=)[^; ]+/\1[redacted]/g' | head -12
+  exit 1
+}
+[[ "$headers" == *'/api/hassio_ingress/mocktoken/seerr/'* ]] || {
+  echo 'Seerr SSO cookie/redirect not scoped to HA ingress'; exit 1;
+}
+echo 'Seerr admin session issued from HA identity without password in browser'
