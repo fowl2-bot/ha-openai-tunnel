@@ -90,10 +90,25 @@
           --confirm-legal-notice
       '';
 
+      qbittorrentSsoRun = mkService "qbittorrent" ''
+        exec ${pkgs.runit}/bin/chpst -u qbittorrent:media \
+          ${lib.getExe pkgs.qbittorrent-nox} \
+          --profile=/data/qbittorrent --webui-port=8081 \
+          --confirm-legal-notice
+      '';
+
       seerrRun = mkService "seerr" ''
         export NODE_ENV=production
         export CONFIG_DIRECTORY=/data/seerr
         export PORT=5055
+        exec ${pkgs.runit}/bin/chpst -u seerr:media ${lib.getExe pkgs.seerr}
+      '';
+
+      seerrSsoRun = mkService "seerr" ''
+        export NODE_ENV=production
+        export CONFIG_DIRECTORY=/data/seerr
+        export HOSTNAME=127.0.0.1
+        export PORT=5056
         exec ${pkgs.runit}/bin/chpst -u seerr:media ${lib.getExe pkgs.seerr}
       '';
 
@@ -121,11 +136,19 @@
           (builtins.readFile path);
       ssoNginxConfig = pkgs.writeText "media-stack-sso-nginx.conf"
         (builtins.replaceStrings
-          [ "@NGINX_MIME_TYPES@" "@ARR_INGRESS_LOCATIONS@" "@ARR_API_SERVERS@" ]
+          [ "@NGINX_MIME_TYPES@" "@ARR_INGRESS_LOCATIONS@" "@ARR_API_SERVERS@" "@QBIT_INGRESS_LOCATION@" "@SEERR_INGRESS_LOCATION@" ]
           [ "${pkgs.nginx}/conf/mime.types"
             (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-ingress.conf) arrProxy)
             (lib.concatMapStringsSep "\n" (renderProxyTemplate ./sso/arr-api.conf) arrProxy)
+            (builtins.readFile ./sso/qbittorrent-ingress.conf)
+            (builtins.readFile ./sso/seerr-ingress.conf)
           ] (builtins.readFile ./sso/nginx.conf));
+      qbitSsoSetup = pkgs.writeShellScriptBin "media-stack-qbittorrent-sso" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/qbittorrent-local.py}
+      '';
+      seerrBrokerRun = pkgs.writeShellScriptBin "media-stack-run-seerr-login" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/seerr-login.py}
+      '';
       ssoProxyRun = pkgs.writeShellScriptBin "media-stack-run-proxy" ''
         exec ${pkgs.nginx}/bin/nginx -c ${ssoNginxConfig} -g 'daemon off;'
       '';
@@ -146,6 +169,9 @@
         set -eu
         umask 0027
         ${bootstrap}/bin/media-stack-bootstrap
+        if [ "''${MEDIA_STACK_SSO_PROTOTYPE:-false}" = true ]; then
+          ${qbitSsoSetup}/bin/media-stack-qbittorrent-sso
+        fi
         # The mapped volume can exist but have user-controlled permissions.
         # Test as the actual non-root service accounts before accepting writes.
         for spec in qbittorrent:downloads sonarr:tv radarr:movies; do
@@ -169,7 +195,7 @@
           wait "$overview_pid" 2>/dev/null || true
           kill "$provisioner" 2>/dev/null || true
           wait "$provisioner" 2>/dev/null || true
-          for svc in proxy dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
+          for svc in seerr-login proxy dashboard seerr jellyfin sonarr radarr prowlarr qbittorrent; do
             ${pkgs.runit}/bin/sv -w 15 down "/etc/service/$svc" || true
           done
           kill "$supervisor" 2>/dev/null || true
@@ -199,11 +225,12 @@
           (if ssoPrototype then sonarrSsoRun else sonarrRun)
           (if ssoPrototype then radarrSsoRun else radarrRun)
           (if ssoPrototype then prowlarrSsoRun else prowlarrRun)
-          jellyfinRun qbittorrentRun seerrRun
+          jellyfinRun (if ssoPrototype then qbittorrentSsoRun else qbittorrentRun)
+          (if ssoPrototype then seerrSsoRun else seerrRun)
           (if ssoPrototype then dashboardSsoRun else dashboardRun)
           bootstrap configurator overview launcher
         ] ++ lib.optionals ssoPrototype [
-          pkgs.nginx ssoProxyRun
+          pkgs.nginx ssoProxyRun seerrBrokerRun
         ];
 
         extraCommands = ''
@@ -218,12 +245,14 @@
           ln -s ${if ssoPrototype then radarrSsoRun else radarrRun}/bin/media-stack-run-radarr etc/service/radarr/run
           ln -s ${if ssoPrototype then prowlarrSsoRun else prowlarrRun}/bin/media-stack-run-prowlarr etc/service/prowlarr/run
           ln -s ${jellyfinRun}/bin/media-stack-run-jellyfin etc/service/jellyfin/run
-          ln -s ${qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
-          ln -s ${seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
+          ln -s ${if ssoPrototype then qbittorrentSsoRun else qbittorrentRun}/bin/media-stack-run-qbittorrent etc/service/qbittorrent/run
+          ln -s ${if ssoPrototype then seerrSsoRun else seerrRun}/bin/media-stack-run-seerr etc/service/seerr/run
           ln -s ${if ssoPrototype then dashboardSsoRun else dashboardRun}/bin/media-stack-run-dashboard etc/service/dashboard/run
           ${lib.optionalString ssoPrototype ''
             mkdir -p etc/service/proxy
             ln -s ${ssoProxyRun}/bin/media-stack-run-proxy etc/service/proxy/run
+            mkdir -p etc/service/seerr-login
+            ln -s ${seerrBrokerRun}/bin/media-stack-run-seerr-login etc/service/seerr-login/run
           ''}
 
           cat > etc/passwd <<'EOF'
@@ -258,7 +287,7 @@
             "SONARR__UPDATE__MECHANISM=external"
             "RADARR__UPDATE__MECHANISM=external"
             "PROWLARR__UPDATE__MECHANISM=external"
-          ];
+          ] ++ lib.optionals ssoPrototype [ "MEDIA_STACK_SSO_PROTOTYPE=true" ];
           ExposedPorts = {
             "8099/tcp" = { }; "8096/tcp" = { }; "5055/tcp" = { };
             "8989/tcp" = { }; "7878/tcp" = { }; "9696/tcp" = { };

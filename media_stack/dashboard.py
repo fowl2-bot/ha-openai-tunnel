@@ -142,9 +142,9 @@ def render_services(forwarded_host: str | None) -> str:
     for name, port in SERVICES:
         running = available(port)
         label = html.escape(name)
-        if (running and name in ("Sonarr", "Radarr", "Prowlarr")
+        if (running and name in ("Sonarr", "Radarr", "Prowlarr", "qBittorrent", "Seerr")
                 and os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true"):
-            path = name.lower() + "/"
+            path = name.lower() + ("/sso" if name == "Seerr" else "/")
             button = (f'<a class="launch" href="{path}" target="_self" '
                       f'aria-label="Open {label} through Home Assistant">Open</a>')
         elif host and running:

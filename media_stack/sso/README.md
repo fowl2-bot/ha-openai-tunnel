@@ -46,3 +46,29 @@ to enforce administrator identity at ingress and prevent native UI bypass.
   capability and bypass tests before replacing native logins.
 - API credentials remain independent of HA sessions. The default published
   image does not change the original app's authorization or network bindings.
+
+## Expanded isolated native UI scope
+
+The same CI-only image now also wraps **qBittorrent**. Its native WebUI moves
+from :8080 to **127.0.0.1:8081**, with localhost-only authorization bypass so
+HA-admin requests can render the UI through ingress without credentials. All
+ordinary inbound traffic to :8080 returns 403; this experiment cannot be
+released without preserving a separately authenticated native WebUI API for
+external download clients. The original `mediaImage` continues to expose the
+native Forms login on :8080 and is unaffected.
+
+**Seerr** has an experimental ingress route with the upstream-documented
+unsupported Next.js base-path rewrites. A separate root-owned Unix-socket
+broker exchanges the stored Jellyfin administrator password with Seerr's
+native Jellyfin login endpoint, then returns only the resulting HttpOnly
+Seerr session cookie, scoped to the HA ingress path. The browser never
+receives the Jellyfin password. It is reachable by nginx's `proxy` group,
+not the other services. This maps HA administrators to the common Seerr
+administrator identity and needs a *real* end-to-end initial-provisioning
+smoke test before claiming Seerr SSO works.
+
+The remaining Jellyfin Web client stores native access tokens in browser
+storage. A legitimate session handoff will need to follow Jellyfin's normal
+client credential format and not expose the stored administrator password.
+This prototype has **not** implemented that handoff or per-user identity
+mapping. Do not infer six-app SSO from passing the three Servarr tests.

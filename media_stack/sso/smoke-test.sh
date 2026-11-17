@@ -20,7 +20,8 @@ docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
   --mount "type=bind,src=$root/media,dst=/media/media-stack" \
   -p 127.0.0.1:18989:8989 -p 127.0.0.1:17878:7878 \
-  -p 127.0.0.1:19696:9696 -p 127.0.0.1:18099:8099 \
+  -p 127.0.0.1:19696:9696 -p 127.0.0.1:18080:8080 \
+  -p 127.0.0.1:15055:5055 -p 127.0.0.1:18099:8099 \
   "$image" >/dev/null
 
 specs=('sonarr:18989:8990:v3' 'radarr:17878:7879:v3' 'prowlarr:19696:9697:v1')
@@ -102,3 +103,33 @@ for spec in "${specs[@]}"; do
   [[ "$code" == 000 ]] || { echo "$svc raw backend leaked: HTTP $code" >&2; exit 1; }
   echo "$svc API key, HA admin permission, peer IP, backend loopback protections passed"
 done
+
+# qBittorrent's own WebUI uses localhost-only authentication bypass: it is
+# unreachable by other containers/host ports, but HA ingress can proxy it.
+qbit_html="$(client "http://$name:8099/qbittorrent/")"
+[[ "${qbit_html,,}" == *qbittorrent* ]] || { echo "qBittorrent UI unavailable: ${qbit_html:0:280}" >&2; exit 1; }
+code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/qbittorrent/api/v2/app/version")"
+[[ "$code" == 200 ]] || { echo "qBittorrent HA SSO API access returned $code" >&2; exit 1; }
+code="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:18080/)"
+[[ "$code" == 403 ]] || { echo "qBittorrent raw port bypass: $code" >&2; exit 1; }
+code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/qbittorrent/")"
+[[ "$code" == 403 ]] || { echo "qBittorrent non-admin bypass: $code" >&2; exit 1; }
+code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 \
+  "http://$name:8081/" || true)"
+[[ "$code" == 000 ]] || { echo "qBittorrent raw bypass-enabled backend leaked: HTTP $code" >&2; exit 1; }
+echo 'qBittorrent HA SSO, native-port isolation and admin checks passed'
+
+# Seerr uses an HA-guarded Unix-socket sign-in broker. Before provisioning,
+# login must fail closed rather than attempting to pass a Seerr auth page.
+code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/seerr/sso")"
+[[ "$code" == 503 ]] || { echo "Unprovisioned Seerr should refuse sign-in: $code" >&2; exit 1; }
+code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/seerr/sso")"
+[[ "$code" == 403 ]] || { echo "Seerr non-admin SSO bypass: $code" >&2; exit 1; }
+code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:15055/)"
+[[ "$code" == 403 ]] || { echo "Seerr direct port bypass: $code" >&2; exit 1; }
+code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 \
+  "http://$name:5056/" || true)"
+[[ "$code" == 000 ]] || { echo "Seerr internal backend leaked: HTTP $code" >&2; exit 1; }
+echo 'Seerr restricted pre-configuration SSO and raw-port isolation passed'
