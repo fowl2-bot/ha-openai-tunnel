@@ -68,6 +68,13 @@ def summarize_queue(payload: object) -> dict:
     return {"state": "ok", "total": total, "items": items}
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward X-Api-Key on a redirected request, even to loopback."""
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
 def fetch_queue(service: str, port: int) -> dict:
     api_key_path = DATA / "internal" / (service + ".key")
     key = api_key_path.read_text(encoding="ascii").strip()
@@ -76,7 +83,7 @@ def fetch_queue(service: str, port: int) -> dict:
     url = f"http://127.0.0.1:{port}/api/v3/queue?page=1&pageSize={MAX_ITEMS}"
     request = urllib.request.Request(url, headers={"X-Api-Key": key})
     # URL is fixed to loopback; never follow external redirects.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with opener.open(request, timeout=5) as response:
         if response.geturl() != url:
             raise ValueError("Unexpected queue redirect")

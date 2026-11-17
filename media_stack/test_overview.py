@@ -82,6 +82,16 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual(snapshot["items"][1]["status"], "unknown")
         self.assertIsNone(snapshot["items"][1]["progress"])
 
+    def test_redirects_never_forward_api_credentials(self):
+        req = __import__("urllib.request", fromlist=["Request"]).Request(
+            "http://127.0.0.1:8989/api/v3/queue",
+            headers={"X-Api-Key": "do-not-forward"},
+        )
+        redirect = overview.NoRedirect()
+        self.assertIsNone(redirect.redirect_request(
+            req, None, 302, "moved", {}, "https://outside.example/api"
+        ))
+
     def test_collector_degrades_gracefully_without_credentials(self):
         data = overview.collect()
         self.assertEqual(set(data["services"]), {"sonarr", "radarr"})
