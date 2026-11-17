@@ -1,0 +1,87 @@
+name: Publish experimental Media Stack HA SSO preview
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Validate and release HAOS apps"]
+    types: [completed]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: media-stack-sso-preview-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish-preview:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Identify preview version
+        id: version
+        run: |
+          version="$(sed -n -E 's/^version: "([^"]+)"/\1/p' media_stack_sso/config.yaml)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check existing preview image
+        id: exists
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image="ghcr.io/fowl2-bot/haos-media-stack-amd64:$VERSION"
+          if docker manifest inspect "$image" >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: cachix/install-nix-action@v31
+        if: steps.exists.outputs.present != 'true'
+      - name: Build isolated six-app HA SSO image
+        if: steps.exists.outputs.present != 'true'
+        working-directory: media_stack
+        run: |
+          nix flake lock
+          git diff --exit-code -- flake.lock
+          nix build -L --show-trace .#ssoPrototypeImage --out-link sso-result
+          docker load -i sso-result
+      - name: Install WebKit for iPhone browser test
+        if: steps.exists.outputs.present != 'true'
+        run: |
+          cd media_stack/sso
+          npm install --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps webkit
+      - name: Require full six-service auth, provisioning and iPhone Safari tests
+        if: steps.exists.outputs.present != 'true'
+        run: RUN_BROWSER_SSO=true IMAGE_TAG=haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh
+      - name: Label and publish verified HAOS SSO preview
+        if: steps.exists.outputs.present != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image="ghcr.io/fowl2-bot/haos-media-stack-amd64:$VERSION"
+          docker build -f media_stack_sso/release-image.Dockerfile \
+            --build-arg "BUILD_VERSION=$VERSION" -t "$image" media_stack_sso
+          for pair in "io.hass.version=$VERSION" "io.hass.arch=amd64" "io.hass.type=app"; do
+            key="${pair%%=*}"
+            expect="${pair#*=}"
+            actual="$(docker image inspect "$image" --format "{{ index .Config.Labels \"$key\" }}")"
+            [[ "$actual" == "$expect" ]] || { echo "Incorrect $key label" >&2; exit 1; }
+          done
+          docker push "$image"
+          echo "Published tested HA SSO preview $image"

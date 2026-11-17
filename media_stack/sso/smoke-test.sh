@@ -4,8 +4,10 @@ set -euo pipefail
 image="${IMAGE_TAG:-haos-media-stack:sso-ci}"
 root="$(mktemp -d)"
 name="sso-media-$$"
+mock="sso-ha-$$"
 net="sso-bridge-$$"
 cleanup() {
+  docker rm -f "$mock" >/dev/null 2>&1 || true
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   # Protected service state is owned by a non-runner UID in the test image.
@@ -186,3 +188,21 @@ headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
   echo 'Seerr SSO cookie/redirect not scoped to HA ingress'; exit 1;
 }
 echo 'Seerr admin session issued from HA identity without password in browser'
+
+if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
+  mock_conf="$root/mock-ha.conf"
+  sed "s/@MEDIA_CONTAINER@/$name/g" media_stack/sso/mock-ha-ingress.conf > "$mock_conf"
+  chmod 644 "$mock_conf"
+  docker run -d --name "$mock" --network "$net" --ip 172.30.32.2 \
+    --mount "type=bind,src=$mock_conf,dst=/etc/nginx/nginx.conf,readonly" \
+    -p 127.0.0.1:18123:8123 nginx:1.27-alpine >/dev/null
+  for _ in $(seq 1 30); do
+    if curl --noproxy '*' -sf --max-time 2 \
+      http://127.0.0.1:18123/api/hassio_ingress/mocktoken/ >/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  echo 'Testing full iOS Safari/WebKit native UIs through simulated HA Core ingress'
+  node media_stack/sso/browser-smoke.mjs
+fi
