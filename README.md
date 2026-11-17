@@ -10,7 +10,11 @@ You don't need router port forwarding, a public Home Assistant URL, or a manuall
 
 ## Other experiments and design discussions
 
-This repository also hosts a disposable systemd/cgroup feasibility probe and a proposed Nix-based Jellyfin/*arr stack on HAOS. Candidate upstream issues and design questions are tracked separately in the [upstream discussion backlog](docs/upstream-backlog.md); speculative ideas are not automatically feature requests. For Codex continuation, start with the [media-stack design handoff](docs/media-stack/README.md), including [open questions](docs/media-stack/open-questions.md). A broader repository name (e.g. `haos-apps`) has been proposed; no rename is assumed by these docs.
+This repository also hosts **Media Stack**, a six-service Jellyfin/Seerr/*arr/qBittorrent HAOS app, and a separate **Media Stack — HA sign-in preview**. The SSO preview is a one-install, six-UI experiment: Home Assistant administrators can open all six apps from its ingress dashboard without separate browser logins. Its first-run provisioning, native API checks and all six browser interfaces passed an automated iPhone WebKit test on **18 November 2026**. This is not yet a real-device HAOS/Safari validation, and the preview still maps all HA administrators to shared backend accounts. [Preview limitations and installation](media_stack_sso/README.md).
+
+**To try it:** In Home Assistant, open **Settings → Apps → Install app**, refresh this repository, and install **Media Stack — HA sign-in preview** (v0.0.1 or newer). Stop the regular Media Stack while testing because both share the media directory. Start the preview, open its Home Assistant panel, and use the six **Open** links. No native host ports are exposed by default. On a fresh installation, provisioning may take a little time after startup; use its dashboard to check progress. Keep the regular Media Stack installed as a fallback; the preview has separate configuration state.
+
+This repository also hosts a disposable systemd/cgroup feasibility probe. Candidate upstream issues and design questions are tracked separately in the [upstream discussion backlog](docs/upstream-backlog.md); speculative ideas are not automatically feature requests. For Codex continuation, start with the [media-stack design handoff](docs/media-stack/README.md), including [open questions](docs/media-stack/open-questions.md). A broader repository name (e.g. `haos-apps`) has been proposed; no rename is assumed by these docs.
 
 ## Is this the right option?
 
