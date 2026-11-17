@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import json
 import socket
+import re
+from urllib.parse import urlsplit
 
 # HAOS Supervisor's ingress proxy IP per its official ingress guide. Do not
 # trust other containers that can connect to the internal Docker network.
@@ -98,6 +100,63 @@ SERVICES = (
 )
 
 
+def linked_host(forwarded_host: str | None) -> str | None:
+    """Extract the browser-facing hostname passed by HA Core's ingress proxy.
+
+    Do not use the container Host header, which usually identifies Supervisor.
+    Never trust a forwarded URL or userinfo as a link destination. Supervisor
+    is our only accepted HTTP peer; this is still strictly validated to avoid
+    HTML injection or accidental links to a forged domain.
+    """
+    if not forwarded_host or len(forwarded_host) > 255:
+        return None
+    try:
+        forwarded_host.encode("ascii")
+        if any(c.isspace() or c in "/\\@?#," for c in forwarded_host):
+            return None
+        parsed = urlsplit("//" + forwarded_host)
+        name = parsed.hostname
+        # Verify an optional incoming HA port has valid syntax.
+        _ = parsed.port
+        if not name or parsed.username or parsed.password or parsed.path:
+            return None
+        if ":" in name:
+            # Bracketed IPv6 literals are valid; unbracketed are not.
+            return "[" + str(ipaddress.IPv6Address(name)) + "]"
+        try:
+            return str(ipaddress.IPv4Address(name))
+        except ipaddress.AddressValueError:
+            pass
+        labels = name.rstrip(".").split(".")
+        if not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                   for label in labels):
+            return None
+        return name.lower()
+    except (ValueError, UnicodeError):
+        return None
+
+
+def render_services(forwarded_host: str | None) -> str:
+    host = linked_host(forwarded_host)
+    parts = []
+    for name, port in SERVICES:
+        running = available(port)
+        label = html.escape(name)
+        if host and running:
+            path = "/web/" if name == "Jellyfin" else "/"
+            uri = html.escape(f"http://{host}:{port}{path}", quote=True)
+            button = (f'<a class="launch" href="{uri}" target="_blank" '
+                      f'rel="noopener noreferrer" aria-label="Open {label}">Open</a>')
+        else:
+            button = ""
+        parts.append(
+            f'<li><span>{label} <code>:{port}</code></span>'
+            f'<small>{"Running" if running else "Starting / unavailable"}</small>'
+            f'{button}</li>'
+        )
+    return "".join(parts)
+
+
 def available(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.45):
@@ -128,11 +187,14 @@ class Handler(BaseHTTPRequestHandler):
             + html.escape(identity, quote=True) + "</p>"
             if identity else ""
         )
-        items = "".join(
-            f"<li><span>{html.escape(name)}</span><code>:{port}</code>"
-            f"<em>{'Running' if available(port) else 'Starting / unavailable'}</em></li>"
-            for name, port in SERVICES
-        )
+        items = render_services(self.headers.get("X-Forwarded-Host"))
+        link_hint = ("Direct UI links use this Home Assistant hostname and the standard "
+                     "app ports. Enable the corresponding Network ports first. "
+                     "They work from LAN or Tailscale, not necessarily through a cloud "
+                     "or external reverse-proxy URL. Each app retains its own login."
+                     if linked_host(self.headers.get("X-Forwarded-Host")) else
+                     "Launch links are only available through Home Assistant ingress "
+                     "when it supplies the browser-facing hostname.")
         body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <meta http-equiv="refresh" content="20"><title>HAOS Media Stack</title>
@@ -140,8 +202,10 @@ class Handler(BaseHTTPRequestHandler):
 body {{font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 18px;background:#121923;color:#edf3f9}}
 h1 {{font-size:1.7rem}} h2 {{margin-top:1.8rem}} h3 {{margin-bottom:0.5rem}}
 p {{color:#bdc9d4}} ul {{list-style:none;padding:0}}
-li {{display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid #34404e;border-radius:10px;padding:14px;margin:9px 0}}
+li {{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;border:1px solid #34404e;border-radius:10px;padding:14px;margin:9px 0}}
 li span {{overflow-wrap:anywhere}} small {{color:#bdc9d4}}
+li .launch {{margin-left:auto;color:#b9d6f4;border:1px solid #52627a;border-radius:8px;padding:9px 13px;text-decoration:none;white-space:nowrap}}
+li .launch:focus-visible {{outline:2px solid #b9d6f4;outline-offset:3px}}
 code {{color:#b9d6f4}} em {{font-size:.75rem;color:#8fe3b1;font-style:normal}}
 small {{color:#a9b5bf}}
 </style></head><body><h1>Media Stack</h1>
@@ -151,12 +215,7 @@ small {{color:#a9b5bf}}
 <h2>Services</h2>
 <ul>{items}</ul>
 <h2>Download activity</h2>
-{render_activity()}<p><small>The component UIs use the ports shown above, and
-are not exposed to the LAN by default. To open them, enable the ports in
-Settings → Apps → Media Stack → Network (only on trusted networks).
-Home Assistant handles authentication for this dashboard.
-Original application UIs retain their own authentication; the optional
-installation password initializes direct application logins.</small></p>
+{render_activity()}<p><small>{html.escape(link_hint)}</small></p>
 </body></html>""".encode()
         self.respond(200, body, "text/html; charset=utf-8")
 
