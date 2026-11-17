@@ -46,21 +46,6 @@ foreach ($key in @($names) + @('DEV_SHELL_WSL_SCRIPT', 'DEV_SHELL_WSL_COMPAT_SCR
 }
 $awakeProcess = $null
 try {
-    foreach ($key in $names) {
-        if ($settings.ContainsKey($key)) { [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process') }
-    }
-    [Environment]::SetEnvironmentVariable('DEV_SHELL_WSL_SCRIPT', $scriptFile, 'Process')
-    [Environment]::SetEnvironmentVariable('DEV_SHELL_WSL_COMPAT_SCRIPT', $compatFile, 'Process')
-    $add = $forward -join ':'
-    $previous = $saved['WSLENV']
-    [Environment]::SetEnvironmentVariable('WSLENV', $(if ($previous) { "$($previous):$add" } else { $add }), 'Process')
-    Write-Host 'Starting native WSL tmux MCP. No GitHub login required.'
-    Write-Warning 'Do not run this and the wslc container simultaneously with the same tunnel ID.'
-    $args = @()
-    if ($Distribution) { $args += @('--distribution', $Distribution) }
-    $args += @('--exec', 'bash', '-c', 'set -o pipefail; sed ''s/\r$//'' "$DEV_SHELL_WSL_SCRIPT" | bash')
-    Write-Host 'Please wait: starting WSL and preparing the MCP service...'
-    Write-Host 'First launch may install dependencies. Press Ctrl+C to stop once running.'
     # Keep Windows awake during this tunnel session, but only while on AC.
     # The child also checks this launcher's PID so abrupt termination cannot
     # leave a permanent sleep inhibitor behind.
@@ -93,6 +78,21 @@ try {
     } catch {
         Write-Warning "Windows AC-only sleep guard unavailable: $($_.Exception.Message)"
     }
+    foreach ($key in $names) {
+        if ($settings.ContainsKey($key)) { [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process') }
+    }
+    [Environment]::SetEnvironmentVariable('DEV_SHELL_WSL_SCRIPT', $scriptFile, 'Process')
+    [Environment]::SetEnvironmentVariable('DEV_SHELL_WSL_COMPAT_SCRIPT', $compatFile, 'Process')
+    $add = $forward -join ':'
+    $previous = $saved['WSLENV']
+    [Environment]::SetEnvironmentVariable('WSLENV', $(if ($previous) { "$($previous):$add" } else { $add }), 'Process')
+    Write-Host 'Starting native WSL tmux MCP. No GitHub login required.'
+    Write-Warning 'Do not run this and the wslc container simultaneously with the same tunnel ID.'
+    $args = @()
+    if ($Distribution) { $args += @('--distribution', $Distribution) }
+    $args += @('--exec', 'bash', '-c', 'set -o pipefail; sed ''s/\r$//'' "$DEV_SHELL_WSL_SCRIPT" | bash')
+    Write-Host 'Please wait: starting WSL and preparing the MCP service...'
+    Write-Host 'First launch may install dependencies. Press Ctrl+C to stop once running.'
     & wsl.exe @args
     if ($LASTEXITCODE -ne 0) { throw "Native WSL launcher exited with code $LASTEXITCODE" }
 } finally {
