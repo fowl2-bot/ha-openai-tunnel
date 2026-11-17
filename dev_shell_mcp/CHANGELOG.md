@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 - 2026-11-17
+
+- feat(dev-shell): add cooperative HA write lock and tmux (#30)
+
 ## 0.1.2 - 2026-11-16
 
 - fix(wsl): normalize CRLF and update pinned GitHub CLI (#25)
