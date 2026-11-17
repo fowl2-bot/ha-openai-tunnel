@@ -1,40 +1,59 @@
-# Read-only attachment to native WSL agent tmux sessions.
+# Attach to native WSL agent tmux sessions from a Windows terminal.
 [CmdletBinding()]
 param(
-    [string]$Session = 'workspace',
+    [string]$Session = '',
     [string]$Distribution = '',
-    [switch]$Writable
+    [switch]$Writable,
+    [switch]$List
 )
 $ErrorActionPreference = 'Stop'
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     throw 'WSL is unavailable.'
 }
-if ($Writable) {
-    Write-Warning 'Writable mode permits editing the same terminal as the MCP agent.'
-} else {
-    Write-Host "Watching session '$Session' in read-only mode. Detach with Ctrl+B, then D."
+$scriptFile = Join-Path $PSScriptRoot 'watch-wsl.sh'
+if (-not (Test-Path -PathType Leaf $scriptFile)) {
+    throw "Missing $scriptFile"
 }
 $wslArgs = @()
 if ($Distribution) { $wslArgs += @('--distribution', $Distribution) }
+
+# Convert the Windows file path once, then pass only filenames and arguments.
+$wslPath = & wsl.exe @wslArgs --exec wslpath -u $scriptFile
+if ($LASTEXITCODE -ne 0 -or -not $wslPath) {
+    throw "Unable to translate watcher path for WSL: $scriptFile"
+}
+$wslPath = ([string]($wslPath | Select-Object -First 1)).Trim()
+
+if (-not $Session -or $List) {
+    $sessions = @(& wsl.exe @wslArgs --exec bash $wslPath '--list')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not list WSL tmux sessions.' }
+    $sessions = @($sessions | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($sessions.Count -eq 0) { throw 'No WSL tmux sessions found.' }
+
+    Write-Host 'Available tmux sessions:'
+    for ($i = 0; $i -lt $sessions.Count; $i++) {
+        Write-Host ("  {0}) {1}" -f ($i + 1), $sessions[$i])
+    }
+    if ($List) { return }
+
+    while ($true) {
+        $selection = Read-Host 'Session number (q to quit)'
+        if ($selection -eq 'q') { return }
+        $index = 0
+        if ([int]::TryParse($selection, [ref]$index) -and
+            $index -ge 1 -and $index -le $sessions.Count) {
+            $Session = $sessions[$index - 1]
+            break
+        }
+        if ($null -eq $selection) {
+            throw 'No selection. Pass -Session <name> to skip the menu.'
+        }
+        Write-Host 'Invalid selection.'
+    }
+}
 $mode = $(if ($Writable) { 'writable' } else { 'readonly' })
-$watch = @'
-set -e
-socket="$HOME/.local/share/dev-shell-mcp-native/tmux.sock"
-if ! command -v tmux >/dev/null; then
-  echo 'tmux not found in this WSL distribution.' >&2
-  exit 1
-fi
-if ! tmux -S "$socket" has-session -t "=$1" 2>/dev/null; then
-  echo "Session '$1' unavailable. Existing sessions:" >&2
-  tmux -S "$socket" list-sessions 2>&1 || true
-  exit 1
-fi
-if [[ "$2" = writable ]]; then
-  exec tmux -S "$socket" attach-session -t "=$1"
-else
-  exec tmux -S "$socket" attach-session -r -t "=$1"
-fi
-'@
-$wslArgs += @('--exec', 'bash', '-c', $watch, 'watch-wsl', $Session, $mode)
-& wsl.exe @wslArgs
+if ($Writable) {
+    Write-Warning 'Writable mode permits editing the same terminal as the MCP agent.'
+}
+& wsl.exe @wslArgs --exec bash $wslPath $Session $mode
 if ($LASTEXITCODE -ne 0) { throw "WSL tmux watcher exited with code $LASTEXITCODE" }
