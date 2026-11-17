@@ -28,10 +28,47 @@ USERS = {
 }
 
 
-def mkdir(path: Path, mode: int, uid: int | None = None) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
+def require_mounted_media(root: Path, mountinfo: Path = Path("/proc/self/mountinfo")) -> None:
+    """Refuse transient container storage if Supervisor's media bind is absent.
+
+    HAOS mounts the media share at /media; disposable CI mounts the app folder
+    directly at /media/media-stack. A root overlay mount is NOT sufficient.
+    Explicit alternate paths outside /media are for local bootstrap tests.
+    """
+    media = Path("/media")
+    if not root.is_absolute():
+        raise RuntimeError("Media root must be an absolute path")
+    if not root.is_relative_to(media):
+        return
+    try:
+        mounts = []
+        for record in mountinfo.read_text(encoding="utf-8").splitlines():
+            fields = record.split(" - ", 1)[0].split()
+            if len(fields) >= 5:
+                point = fields[4]
+                # Linux mountinfo encodes spaces, tabs and backslashes.
+                for escaped, raw in ((r"\040", " "), (r"\011", "\t"), (r"\134", chr(92))):
+                    point = point.replace(escaped, raw)
+                mounts.append(Path(point))
+    except OSError as error:
+        raise RuntimeError("Cannot confirm persistent media mount") from error
+    if not any(point == media or point.is_relative_to(media)
+               for point in mounts if point == root or point in root.parents):
+        raise RuntimeError(
+            f"Persistent media volume must be mounted at /media or within {root}; "
+            "refusing to write to ephemeral container storage"
+        )
+
+
+def mkdir(path: Path, mode: int, uid: int | None = None, *, preserve_existing: bool = False) -> None:
+    if any(parent.is_symlink() for parent in (path, *path.parents)):
         raise RuntimeError(f"Unsafe directory symlink: {path}")
+    existed = path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    # Existing media folders belong to their owners; do not silently chmod
+    # or chown them just because the app is being installed or updated.
+    if preserve_existing and existed:
+        return
     if os.geteuid() == 0 and uid is not None:
         os.chown(path, uid, GROUP)
     # Even when tested without root, created credential directories must be private.
@@ -69,6 +106,21 @@ def write_once(path: Path, content: str, uid: int, mode: int = 0o600) -> None:
         output.write(content)
     if os.geteuid() == 0:
         os.chown(path, uid, GROUP)
+
+
+def protect_supervisor_options() -> None:
+    """Don't expose a configured admin password to non-root services.
+
+    Supervisor rewrites options.json before each start, potentially resetting
+    its mode. The dashboard needs world-readable /data/status, not options.
+    """
+    options = DATA_ROOT / "options.json"
+    if options.is_symlink():
+        raise RuntimeError("Refusing symlinked Supervisor options file")
+    if options.exists():
+        if not options.is_file():
+            raise RuntimeError("Supervisor options path is not a regular file")
+        options.chmod(0o600)
 
 
 def configured_admin_password() -> str | None:
@@ -114,15 +166,26 @@ def qbittorrent_password_hash(password: str) -> str:
 
 
 def main() -> None:
+    require_mounted_media(MEDIA_ROOT)
     mkdir(DATA_ROOT, 0o755)
+    protect_supervisor_options()
     mkdir(INTERNAL, 0o700)
     # Sanitized health/queue snapshots are intentionally shared with the
     # non-root ingress user; private credentials remain in INTERNAL (0700).
     mkdir(DATA_ROOT / "status", 0o755)
+    # Per-service config databases and password hashes are private to their
+    # owning UID. The shared media group is only for /media, not /data.
+    # In particular, the ingress dashboard must not traverse an arr app's
+    # config directory and read its persisted API key.
     for name, uid in USERS.items():
-        mkdir(DATA_ROOT / name, 0o2770, uid)
+        mkdir(DATA_ROOT / name, 0o700, uid)
+    # Create the shared parent explicitly: mkdir(parents=True) would otherwise
+    # leave it root:root with a restrictive umask, blocking non-root services.
+    mkdir(MEDIA_ROOT, 0o2775, 0 if os.geteuid() == 0 else None,
+          preserve_existing=True)
     for item in ("downloads", "movies", "tv"):
-        mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None)
+        mkdir(MEDIA_ROOT / item, 0o2775, 0 if os.geteuid() == 0 else None,
+              preserve_existing=True)
 
     for name in ("sonarr", "radarr", "prowlarr"):
         secret(INTERNAL / f"{name}.key")
@@ -134,8 +197,8 @@ def main() -> None:
     password_secret(INTERNAL / "arr.admin-password", supplied_password)
     qb_password = password_secret(INTERNAL / "qbittorrent.password", supplied_password)
     qb_dir = DATA_ROOT / "qbittorrent" / "qBittorrent" / "config"
-    mkdir(DATA_ROOT / "qbittorrent" / "qBittorrent", 0o2770, USERS["qbittorrent"])
-    mkdir(qb_dir, 0o2770, USERS["qbittorrent"])
+    mkdir(DATA_ROOT / "qbittorrent" / "qBittorrent", 0o700, USERS["qbittorrent"])
+    mkdir(qb_dir, 0o700, USERS["qbittorrent"])
     qb_config = qb_dir / "qBittorrent.conf"
     write_once(
         qb_config,
@@ -147,6 +210,8 @@ def main() -> None:
         "WebUI\\Port=8080\n"
         "WebUI\\CSRFProtection=true\n"
         "WebUI\\HostHeaderValidation=true\n"
+        # Do not bypass the WebUI credentials even for loopback clients.
+        "WebUI\\LocalHostAuth=false\n"
         f"Downloads\\SavePath={MEDIA_ROOT}/downloads/\n",
         uid=USERS["qbittorrent"],
     )

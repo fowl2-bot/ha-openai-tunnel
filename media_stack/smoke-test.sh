@@ -128,20 +128,109 @@ test_wiring() {
   docker exec "$name" /bin/media-stack-overview --once
   docker exec "$name" cat /data/status/overview.json |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schema"]==1; assert set(d["services"])=={"sonarr","radarr"}; assert all(x["state"]=="ok" for x in d["services"].values()),d; print("Read-only queue snapshot: both arr APIs available")'
-  docker exec --user 2107:2100 "$name" sh -ec '
+  docker exec --user 2107:2107 "$name" sh -ec '
     test -r /data/status/overview.json
     test -r /data/status/provisioning.json
     ! test -r /data/internal/sonarr.key
     ! test -r /data/internal/radarr.key
     ! test -r /data/internal/jellyfin.admin-password
+    ! test -r /data/options.json
+    # The dashboard shares the media group, but MUST NOT read other app
+    # databases, API keys or the stored qBittorrent WebUI password hash.
+    ! test -x /data/sonarr
+    ! test -r /data/sonarr/config.xml
+    ! test -x /data/radarr
+    ! test -x /data/seerr
+    ! test -r /data/qbittorrent/qBittorrent/config/qBittorrent.conf
+    ! test -w /media/media-stack/downloads
+    ! test -w /media/media-stack/movies
+    ! test -w /media/media-stack/tv
   '
-  echo "Ingress UID can read sanitized status but cannot read credentials"
+  # Regression: if the parent media-stack directory is created implicitly
+  # with root:root + umask 0027, none of these service users can traverse it.
+  for uid in 2101 2102 2104 2105; do
+    docker exec --user "$uid:2100" "$name" sh -ec '
+      test -x /media/media-stack
+      test -w /media/media-stack/downloads
+      test -w /media/media-stack/movies
+      test -w /media/media-stack/tv
+      mkdir /media/media-stack/downloads/.media-stack-write-probe-$$
+      rmdir /media/media-stack/downloads/.media-stack-write-probe-$$
+    '
+  done
+  echo 'Non-root services can traverse and write the shared media directories'
+  docker exec --user 2101:2100 "$name" sh -ec '
+    test -r /data/sonarr/config.xml
+    ! test -x /data/radarr
+    ! test -x /data/jellyfin
+  '
+  echo "Ingress and service accounts cannot traverse one another's private state"
   curl -fsS --max-time 6 http://127.0.0.1:18099/ |
     python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; print("HA ingress download activity rendered")'
 
   # Verify persisted first-run onboarding and cross-service API configuration.
   curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["initialized"] is True, d; print("Seerr initialized")'
+
+  # Even though HAOS does not publish the component port by default, a
+  # future opt-in must not silently expose qBittorrent without a login.
+  local qbit_unauth_status
+  qbit_unauth_status="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' \
+    -H 'Host: 127.0.0.1:8080' \
+    -H 'Referer: http://127.0.0.1:8080' \
+    http://127.0.0.1:18080/api/v2/app/version)"
+  [[ "$qbit_unauth_status" == 401 || "$qbit_unauth_status" == 403 ]] || {
+    echo "qBittorrent unauthenticated API unexpectedly returned $qbit_unauth_status" >&2
+    return 1
+  }
+
+  # A configured download client is not necessarily a working one. Verify
+  # the actual qBittorrent WebUI login, including its session cookie and a
+  # protected API call; Arrsenal provisioning alone can mask auth regressions.
+  local qbit_password qbit_status qbit_cookies
+  qbit_password="$(docker exec "$name" cat /data/internal/qbittorrent.password)"
+  qbit_cookies="$test_dir/qbit-cookies.txt"
+  # The test publishes container :8080 on host :18080. Host and Referer
+  # must identify the server's configured port or its CSRF check rejects
+  # even correct credentials. v5 succeeds with HTTP 204 (no body); v4
+  # succeeds with HTTP 200/Ok. and returns 200/Fails. on invalid login.
+  qbit_status="$(curl -sS --max-time 8 -c "$qbit_cookies" \
+    -H 'Host: 127.0.0.1:8080' \
+    -H 'Referer: http://127.0.0.1:8080' \
+    -o "$test_dir/qbit-login.txt" -w '%{http_code}' \
+    --data-urlencode 'username=admin' \
+    --data-urlencode "password=$qbit_password" \
+    http://127.0.0.1:18080/api/v2/auth/login)"
+  [[ "$qbit_status" == 200 || "$qbit_status" == 204 ]] &&
+    ! grep -q '^Fails' "$test_dir/qbit-login.txt" || {
+      echo "qBittorrent login rejected stored credentials (HTTP $qbit_status)" >&2
+      return 1
+    }
+  # qBittorrent 5.3 names the cookie QBT_SID_<port>; older builds use SID.
+  grep -Eq $'\t(SID|QBT_SID_[0-9]+)\t' "$qbit_cookies" || {
+    echo 'qBittorrent did not issue a recognized session cookie' >&2
+    return 1
+  }
+  curl -fsS --max-time 8 -b "$qbit_cookies" \
+    -H 'Host: 127.0.0.1:8080' \
+    -H 'Referer: http://127.0.0.1:8080' \
+    http://127.0.0.1:18080/api/v2/app/version > /dev/null
+  echo 'qBittorrent: stored credentials authenticate and protected API works'
+
+  # Exercise Sonarr/Radarr's own connection tests, not just the presence of
+  # download-client records. A successful HTTP result is necessary, although
+  # some *arr versions defer individual test outcomes to health/diagnostics.
+  for spec in "sonarr:18989" "radarr:17878"; do
+    IFS=: read -r service port <<< "$spec"
+    local key
+    key="$(docker exec "$name" cat "/data/internal/$service.key")"
+    curl -fsS --max-time 30 -X POST -H "X-Api-Key: $key" \
+      "http://127.0.0.1:$port/api/v3/downloadclient/testall" > /dev/null || {
+      echo "$service: download client connection test request failed" >&2
+      return 1
+    }
+    echo "$service: download client connection test requested"
+  done
 
   local prowlarr_key sonarr_key radarr_key
   prowlarr_key="$(docker exec "$name" cat /data/internal/prowlarr.key)"
@@ -173,6 +262,62 @@ test_wiring() {
   done
 }
 
+test_service_restart() {
+  # runit must recover an unexpectedly killed child, not merely a clean
+  # container restart. Verify that Sonarr retains access to its API key.
+  local old_pid new_pid key status attempt
+  old_pid="$(docker exec "$name" sv status /etc/service/sonarr |
+    sed -nE 's/.*\(pid ([0-9]+)\).*/\1/p')"
+  [[ "$old_pid" =~ ^[0-9]+$ ]] || { echo 'Could not find supervised Sonarr PID' >&2; return 1; }
+  docker exec "$name" sv kill /etc/service/sonarr
+  key="$(docker exec "$name" cat /data/internal/sonarr.key)"
+  for attempt in $(seq 1 40); do
+    new_pid="$(docker exec "$name" sv status /etc/service/sonarr |
+      sed -nE 's/.*\(pid ([0-9]+)\).*/\1/p')"
+    if [[ "$new_pid" =~ ^[0-9]+$ && "$new_pid" != "$old_pid" ]]; then
+      status="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+        -H "X-Api-Key: $key" http://127.0.0.1:18989/api/v3/system/status || true)"
+      if [[ "$status" == 200 ]]; then
+        echo 'runit restarted a killed Sonarr process with working API authentication'
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  echo 'Sonarr failed to recover after unexpected child termination' >&2
+  return 1
+}
+
+# Deliberately omit the bind mount: startup must fail before media directories
+# or download data can be created inside the disposable container overlay.
+if docker run --rm --mount "type=bind,src=$test_dir/data,dst=/data" "$IMAGE_TAG" \
+    > "$test_dir/unmounted.log" 2>&1; then
+  echo "Image started without a persistent media mount" >&2
+  exit 1
+fi
+grep -q 'Persistent media volume must be mounted' "$test_dir/unmounted.log" || {
+  echo "Missing media mount did not produce the expected diagnostic" >&2
+  exit 1
+}
+echo "Missing /media mount fails closed"
+
+# Simulate existing shared storage that is mounted but inaccessible to the
+# non-root service accounts. The app must diagnose it before launching.
+chmod 700 "$test_dir/media"
+if docker run --rm \
+    --mount "type=bind,src=$test_dir/data,dst=/data" \
+    --mount "type=bind,src=$test_dir/media,dst=/media/media-stack" \
+    "$IMAGE_TAG" > "$test_dir/inaccessible.log" 2>&1; then
+  echo "Image started with inaccessible media directories" >&2
+  exit 1
+fi
+grep -q 'is not writable by' "$test_dir/inaccessible.log" || {
+  echo "Inaccessible media mount did not produce the expected diagnostic" >&2
+  exit 1
+}
+chmod 755 "$test_dir/media"
+echo "Inaccessible /media folders fail closed"
+
 start
 check
 # Assert the HA-first case works without any user-entered password.
@@ -181,6 +326,7 @@ if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" != "true" ]]; then
   echo "HA ingress first install: no administrator password required"
 fi
 test_wiring
+test_service_restart
 docker exec "$name" sh -ec '
   test -s /usr/share/licenses/media-stack/Arrsenal-MIT.txt
   test -s /data/internal/sonarr.key
