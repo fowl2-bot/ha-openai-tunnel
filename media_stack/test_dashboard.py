@@ -19,6 +19,38 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(dashboard.is_trusted_peer("172.17.0.1", "172.17.0.0/16"))
         self.assertFalse(dashboard.is_trusted_peer("172.18.0.1", "172.17.0.0/16"))
 
+    def test_ha_forwarded_hostname_lan_and_tailscale(self):
+        self.assertEqual(dashboard.linked_host("dawnha.local:8123"), "dawnha.local")
+        self.assertEqual(dashboard.linked_host("DawnHa.tailnet.ts.net:443"), "dawnha.tailnet.ts.net")
+        self.assertEqual(dashboard.linked_host("100.98.34.12:8123"), "100.98.34.12")
+        self.assertEqual(dashboard.linked_host("[fd7a:115c:a1e0::1]:8123"), "[fd7a:115c:a1e0::1]")
+
+    def test_reject_unsafe_forwarded_host(self):
+        for bad in (
+            "", "https://dawnha.local", "dawnha.local/path", "evil.com@dawnha.local",
+            "foo, bar", "example.com:invalid", "evil<script>.com", "::1",
+            "dawnha.local\r\nX-Test: forged", "dawnha.local#fragment", "-bad.example",
+            "a" * 256,
+        ):
+            self.assertIsNone(dashboard.linked_host(bad), bad)
+
+    def test_render_six_external_links_with_no_credentials(self):
+        with patch("dashboard.available", return_value=True):
+            page = dashboard.render_services("dawnha.local:8123")
+        self.assertEqual(page.count('class="launch"'), 6)
+        self.assertIn('href="http://dawnha.local:5055/"', page)
+        self.assertIn('href="http://dawnha.local:8096/web/"', page)
+        self.assertIn('href="http://dawnha.local:8989/"', page)
+        self.assertIn('href="http://dawnha.local:7878/"', page)
+        self.assertIn('href="http://dawnha.local:9696/"', page)
+        self.assertIn('href="http://dawnha.local:8080/"', page)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', page)
+        self.assertNotIn("password", page.lower())
+        with patch("dashboard.available", return_value=False):
+            self.assertNotIn("href=", dashboard.render_services("dawnha.local:8123"))
+        with patch("dashboard.available", return_value=True):
+            self.assertNotIn("href=", dashboard.render_services("fake<script>.local"))
+
     def test_queue_title_is_html_escaped_and_secrets_never_shown(self):
         import json
         import tempfile

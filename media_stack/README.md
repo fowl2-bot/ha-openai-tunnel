@@ -38,6 +38,12 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
   Supervisor's `/data/options.json` is also restricted to root on startup,
   because it may contain the optional initial administrator password.
 - Credentials never appear in the ingress page or status file. An optional chosen initial password is stored inside private `/data/internal/*password` files and is **not rotated** when the HAOS option changes; to change an existing account, use that application's own password UI. The option is initial provisioning only.
+- The ingress status dashboard includes six **Open** links for direct application UIs.
+  It derives the LAN/Tailscale host from Home Assistant's `X-Forwarded-Host`
+  ingress header and opens each native HTTP UI in a new tab. Publish the desired
+  component ports in the app's Network settings first; external/cloud HA domains
+  may not resolve to these ports and custom host-port mappings require care.
+  The links do not grant authentication or expose application credentials.
 - The ingress status page accepts **only HAOS Supervisor's documented proxy address** (`172.30.32.2`); tests use an explicit Docker-network override. The web UIs remain opt-in *published* ports, requiring their own login. Never expose these directly to the public internet.
 - Seerr has **no officially supported base URL** and cannot reliably be nested under a single ingress subpath. Providing six fully functional web UIs through one ingress URL is therefore **not implemented**.
 - Shared media paths live under `/media/media-stack/{downloads,movies,tv}`. HAOS maps the media folder read/write. Don't migrate any real media without storage/permissions review and backups.

@@ -165,8 +165,8 @@ test_wiring() {
     ! test -x /data/jellyfin
   '
   echo "Ingress and service accounts cannot traverse one another's private state"
-  curl -fsS --max-time 6 http://127.0.0.1:18099/ |
-    python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; print("HA ingress download activity rendered")'
+  curl -fsS --max-time 6 -H 'X-Forwarded-Host: dawnha.local:8123' http://127.0.0.1:18099/ |
+    python3 -c 'import sys; h=sys.stdin.read(); assert "Download activity" in h and "Movie downloads" in h and "TV downloads" in h; assert h.count("class=\"launch\"") == 6; assert "http://dawnha.local:5055/" in h; assert "http://dawnha.local:8096/web/" in h; print("HA ingress activity and six LAN/Tailscale launch links rendered")'
 
   # Verify persisted first-run onboarding and cross-service API configuration.
   curl -fsS --max-time 5 "http://127.0.0.1:15055/api/v1/settings/public" |
