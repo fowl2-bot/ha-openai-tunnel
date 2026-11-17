@@ -144,6 +144,8 @@
 
         extraCommands = ''
           mkdir -p etc/service data tmp run media/media-stack var/empty
+          mkdir -p usr/share/licenses/media-stack
+          cp ${./licenses/Arrsenal-MIT.txt} usr/share/licenses/media-stack/Arrsenal-MIT.txt
           chmod 1777 tmp
           for name in sonarr radarr prowlarr jellyfin qbittorrent seerr dashboard; do
             mkdir -p "etc/service/$name"

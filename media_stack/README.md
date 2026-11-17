@@ -80,6 +80,14 @@ The adapter is now packaged inside the Nix OCI closure, and tested against dispo
 | [Nixarr](https://github.com/nix-media-server/nixarr) | Media modules and declarative Nix integration | A NixOS stack |
 | [alexbelgium HAOS apps](https://github.com/alexbelgium/hassio-addons) | Existing individual HAOS packaging and ingress precedent | Several separate Supervisor apps requiring inter-app configuration |
 
+The pinned Arrsenal API wiring is MIT licensed (Copyright © 2026 Haroutio).
+The full required MIT notice is shipped in the image at
+`/usr/share/licenses/media-stack/Arrsenal-MIT.txt`, and in
+[licenses/Arrsenal-MIT.txt](licenses/Arrsenal-MIT.txt). The small Jellyfin 12
+and Seerr 3.5 compatibility patches are maintained here against the pinned
+source. Other packaged programs remain upstream projects with their own
+licensing; their source/version derivations are pinned in Nixpkgs.
+
 **The useful gap is a single, pinned, tested and preconnected HAOS app — not a new media API framework.** The first image is a packaging/bootstrapping PoC, not yet the final preconnected experience.
 
 See [media-stack design](../docs/media-stack/README.md) and [credential provisioning research](../docs/media-stack/provisioning.md).

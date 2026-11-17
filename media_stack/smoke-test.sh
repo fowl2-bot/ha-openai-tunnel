@@ -182,6 +182,7 @@ if [[ "${MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD:-false}" != "true" ]]; then
 fi
 test_wiring
 docker exec "$name" sh -ec '
+  test -s /usr/share/licenses/media-stack/Arrsenal-MIT.txt
   test -s /data/internal/sonarr.key
   test -s /data/internal/radarr.key
   test -s /data/internal/prowlarr.key
