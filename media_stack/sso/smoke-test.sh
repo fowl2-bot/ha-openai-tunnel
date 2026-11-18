@@ -188,7 +188,7 @@ echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization
 
 # The ordinary app's first-run automation must work in the SSO build, too.
 # This tests the entire media stack, not just mocked HA proxy headers.
-docker exec "$name" sh -ec 'printf "{\"auto_configure\": true}\n" >/data/options.json'
+docker exec "$name" sh -ec 'printf "{\"auto_configure\": true, \"plugins\": [\"playback-reporting\"]}\n" >/data/options.json'
 if ! docker exec "$name" /bin/media-stack-configure; then
   echo 'Full automatic provisioning failed under SSO prototype' >&2
   docker logs --tail 90 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig'
@@ -310,7 +310,8 @@ echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/
 docker restart "$name" >/dev/null
 for attempt in $(seq 1 60); do
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
-    docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1; then
+    docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
+    docker exec "$name" grep -q '"complete"' /data/status/provisioning.json 2>/dev/null; then
     break
   fi
   sleep 2
