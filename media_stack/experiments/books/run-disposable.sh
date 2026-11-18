@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Run only on a Docker CI host with ffmpeg/ffprobe. Nothing touches live HAOS.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+for cmd in docker ffmpeg ffprobe python3 sha256sum; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }; done
+root="$(mktemp -d)"
+container="books-contract-$$"
+cleanup() {
+  docker rm -f "$container" >/dev/null 2>&1 || true
+  rm -rf -- "$root"
+}
+trap cleanup EXIT
+python3 media_stack/experiments/books/fixture.py "$root/generated"
+mkdir -p "$root/jellyfin" "$root/cache"
+find "$root/generated/audiobooks" -type f -exec sha256sum '{}' + | sort > "$root/before.sha256"
+image='ghcr.io/jellyfin/jellyfin:12.4.20261026-211555@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771'
+docker run -d --name "$container" \
+  -p 127.0.0.1:18096:8096 \
+  --mount "type=bind,src=$root/generated/audiobooks,dst=/media/media-stack/audiobooks,readonly" \
+  --mount "type=bind,src=$root/jellyfin,dst=/config" \
+  --mount "type=bind,src=$root/cache,dst=/cache" \
+  "$image" >/dev/null
+BOOKS_DISPOSABLE_CI=true python3 media_stack/experiments/books/integration.py || {
+  docker logs --tail 70 "$container" 2>&1 | sed -E 's/([Tt]oken|[Pp]assword|[Ss]ecret)[=: ][^[:space:]]+/\1=[redacted]/g' >&2
+  exit 1
+}
+find "$root/generated/audiobooks" -type f -exec sha256sum '{}' + | sort > "$root/after.sha256"
+diff -u "$root/before.sha256" "$root/after.sha256" || { echo 'Mounted fixture was modified' >&2; exit 1; }
+echo 'Disposable Jellyfin BookPlayer contract and media immutability passed'
