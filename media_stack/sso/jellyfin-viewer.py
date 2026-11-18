@@ -26,9 +26,10 @@ class JellyfinError(RuntimeError):
 
 def request(method, path, token=None, payload=None, expected=200):
     """Talk only to loopback; never expose returned credentials to logs."""
-    headers = {'Authorization': AUTH_HEADER, 'Accept': 'application/json'}
-    if token:
-        headers['X-Emby-Token'] = token
+    # Jellyfin 12 disables the legacy X-Emby-Token header by default.
+    # Use its supported MediaBrowser Authorization scheme for both calls.
+    auth = AUTH_HEADER + (f', Token="{token}"' if token else '')
+    headers = {'Authorization': auth, 'Accept': 'application/json'}
     body = None if payload is None else json.dumps(payload).encode('utf-8')
     if body is not None:
         headers['Content-Type'] = 'application/json'

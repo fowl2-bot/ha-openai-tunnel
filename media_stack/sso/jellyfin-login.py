@@ -156,8 +156,8 @@ def authorize_viewer(code):
         # A Jellyfin administrator can authorize another user by userId.
         # Never pass the authenticated admin user ID to Quick Connect.
         path = f'/QuickConnect/Authorize?code={quote(code)}&userId={quote(viewer_id)}'
-        conn.request('POST', path, headers={'Authorization': header,
-                                          'X-Emby-Token': admin_token})
+        conn.request('POST', path, headers={
+            'Authorization': header + f', Token="{admin_token}"'})
         response = conn.getresponse()
         answer = response.read(128 * 1024)
         if response.status != 200 or answer.strip().lower() != b'true':

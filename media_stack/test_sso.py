@@ -67,6 +67,50 @@ class JellyfinDeviceOnboardingTests(unittest.TestCase):
         cls.pair = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.pair)
 
+    def test_viewer_api_uses_supported_jellyfin12_auth_header(self):
+        """Jellyfin 12 rejects X-Emby-Token even after successful login."""
+        from unittest.mock import MagicMock
+        response = MagicMock(status=200)
+        response.read.return_value = b'[]'
+        connection = MagicMock()
+        connection.getresponse.return_value = response
+        token = '0123456789abcdef0123456789abcdef'
+        with patch.object(self.viewer.http.client, 'HTTPConnection', return_value=connection):
+            self.assertEqual(self.viewer.request('GET', '/Users', token=token), [])
+        args, _ = connection.request.call_args
+        self.assertEqual(args[0:2], ('GET', '/Users'))
+        headers = args[3]
+        self.assertEqual(headers['Authorization'],
+                         self.viewer.AUTH_HEADER + f', Token="{token}"')
+        self.assertNotIn('X-Emby-Token', headers)
+
+    def test_quick_connect_authorizes_viewer_with_supported_header(self):
+        from unittest.mock import MagicMock
+        responses = [MagicMock(status=200), MagicMock(status=200)]
+        responses[0].read.return_value = json.dumps({
+            'AccessToken': 'abcdef0123456789abcdef0123456789'}).encode()
+        responses[1].read.return_value = b'true'
+        connection = MagicMock()
+        connection.getresponse.side_effect = responses
+        viewer_id = '152ee2b4-29f9-4785-a922-1898d1a7cbe7'
+        with tempfile.TemporaryDirectory() as root:
+            id_file, secret_file = Path(root) / 'viewer-id', Path(root) / 'password'
+            id_file.write_text(viewer_id)
+            secret_file.write_text('a-private-admin-password-1234')
+            with patch.object(self.pair, 'VIEWER_ID', id_file), \
+                 patch.object(self.pair, 'PASSWORD', secret_file), \
+                 patch.object(self.pair.http.client, 'HTTPConnection', return_value=connection):
+                self.assertTrue(self.pair.authorize_viewer('123456'))
+        calls = connection.request.call_args_list
+        self.assertEqual(len(calls), 2)
+        args, kwargs = calls[1]
+        self.assertIn('userId=' + viewer_id, args[1])
+        self.assertEqual(kwargs['headers']['Authorization'],
+                         'MediaBrowser Client="Media Stack", Device="HA device pairing", '
+                         'DeviceId="ha-pairing", Version="1.0", '
+                         'Token="abcdef0123456789abcdef0123456789"')
+        self.assertNotIn('X-Emby-Token', kwargs['headers'])
+
     def test_viewer_is_created_once_without_admin_privileges(self):
         with tempfile.TemporaryDirectory() as root:
             managed = Path(root) / 'viewer-id'
