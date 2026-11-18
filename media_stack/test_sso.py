@@ -139,6 +139,7 @@ class JellyfinDeviceOnboardingTests(unittest.TestCase):
                 with self.assertRaisesRegex(self.viewer.JellyfinError, 'already exists'):
                     self.viewer.ensure_viewer()
                 managed.write_text(viewer['Id'])
+                managed.chmod(0o600)  # CI runner umask differs from local development.
                 with self.assertRaisesRegex(self.viewer.JellyfinError, 'non-administrator'):
                     self.viewer.ensure_viewer()
 
