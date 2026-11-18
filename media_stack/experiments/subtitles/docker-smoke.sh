@@ -13,6 +13,14 @@ cleanup() {
   if [[ "$result" != 0 ]]; then
     echo "Disposable Jellyfin fixture failed (exit $result)" >&2
     docker inspect --format 'Docker status={{.State.Status}} exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$name" >&2 || true
+    docker port "$name" 8096/tcp >&2 || true
+    echo 'Host loopback API probe:' >&2
+    curl --noproxy '*' --silent --output /dev/null --write-out 'HTTP %{http_code}; connect=%{time_connect}s\n' \
+      --max-time 3 "$base/System/Info/Public" >&2 || true
+    echo 'Container namespace API probe:' >&2
+    docker run --rm --network "container:$name" curlimages/curl:8.16.0 --noproxy '*' \
+      --silent --output /dev/null --write-out 'HTTP %{http_code}; connect=%{time_connect}s\n' \
+      --max-time 4 http://127.0.0.1:8096/System/Info/Public >&2 || true
     docker logs --tail 65 "$name" 2>&1 | sed -E \
       's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2 || true
   fi
@@ -154,6 +162,15 @@ print('Verified standard + forced English subtitles on real Jellyfin 12 media so
 PY
 
 docker restart "$name" >/dev/null
+# Docker may reallocate ephemeral host ports across a restart; never assume the
+# original host mapping survived. Preserve loopback-only port safety.
+new_port="$(docker port "$name" 8096/tcp | sed -n -E 's/^127\.0\.0\.1:([0-9]+)$/\1/p')"
+[[ "$new_port" =~ ^[0-9]+$ ]] || { echo 'Restart lost loopback host port binding' >&2; exit 1; }
+if [[ "$new_port" != "$port" ]]; then
+  echo 'Docker reallocated a loopback-only ephemeral port on restart'
+  port="$new_port"
+  base="http://127.0.0.1:$port"
+fi
 # Public HTTP 200 precedes full plugin/database readiness; probe authenticated
 # endpoints until loaded again. An unhealthy restart is a hard CI failure.
 restarted=false
