@@ -282,5 +282,11 @@ if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
     sleep 1
   done
   echo 'Testing full iOS Safari/WebKit native UIs and sidebar reselect through simulated HA Core ingress'
-  node media_stack/sso/browser-smoke.mjs
+  # The official pinned Playwright image supplies WebKit and its system libraries.
+  # Reuse it instead of installing host apt dependencies on every CI run.
+  # Host networking reaches only the local disposable HA mock on 127.0.0.1.
+  docker run --rm --network host \
+    --mount "type=bind,src=$PWD,dst=/workspace" --workdir /workspace \
+    mcr.microsoft.com/playwright:v1.56.1-noble \
+    node media_stack/sso/browser-smoke.mjs
 fi

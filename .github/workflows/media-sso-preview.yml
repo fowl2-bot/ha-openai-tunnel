@@ -60,12 +60,12 @@ jobs:
           git diff --exit-code -- flake.lock
           nix build -L --show-trace .#ssoPrototypeImage --out-link sso-result
           docker load -i sso-result
-      - name: Install WebKit for iPhone browser test
+      - name: Prepare pinned WebKit container for iPhone browser test
         if: steps.exists.outputs.present != 'true'
         run: |
           cd media_stack/sso
           npm install --no-audit --no-fund --no-package-lock
-          npx playwright install --with-deps webkit
+          docker pull mcr.microsoft.com/playwright:v1.56.1-noble
       - name: Require full six-service auth, provisioning and iPhone Safari tests
         if: steps.exists.outputs.present != 'true'
         run: RUN_BROWSER_SSO=true IMAGE_TAG=haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh
