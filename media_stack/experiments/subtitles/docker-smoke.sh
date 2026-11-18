@@ -134,7 +134,18 @@ for attempt in $(seq 1 75); do
     "$base/Items?Recursive=true&IncludeItemTypes=Movie&Fields=MediaSources&Limit=20" || true)"
   if [[ "$code" == 200 ]]; then
     id="$(jq -er '(.Items // .items)[] | select((.Name // .name) | startswith("Synthetic Movie")) | (.Id // .id)' "$root/items.json" 2>/dev/null | head -1 || :)"
-    [[ -n "$id" ]] && break
+    if [[ -n "$id" ]] && python3 - "$root/items.json" "$id" >/dev/null 2>&1 <<'PYREADY'
+import json,sys
+j=json.load(open(sys.argv[1])); entries=j.get('Items', j.get('items', []))
+def f(x,k,d=None): return x.get(k,x.get(k[:1].lower()+k[1:],d))
+items=[x for x in entries if f(x,'Id') == sys.argv[2]]
+subs=[s for x in items for src in f(x,'MediaSources',[]) for s in f(src,'MediaStreams',[]) if f(s,'Type') == 'Subtitle']
+assert any(f(s,'Language') in ('en','eng') and not f(s,'IsForced') for s in subs)
+assert any(f(s,'Language') in ('en','eng') and f(s,'IsForced') for s in subs)
+PYREADY
+    then
+      break
+    fi
   fi
   sleep 2
 done
