@@ -187,11 +187,18 @@ def prepare(p, dest: Path):
     raw = source.read_bytes()
     z = validate_zip(p, raw)
     dest.mkdir(mode=0o755)
+    # Docker launcher uses umask 0027; chmod explicitly so the jellyfin UID
+    # can traverse root-owned plugin directories after an atomic rename.
+    dest.chmod(0o755)
     for info in z.infolist():
         if info.is_dir():
             continue
         child = dest.joinpath(*PurePosixPath(info.filename).parts)
         child.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        ancestor = child.parent
+        while ancestor != dest:
+            ancestor.chmod(0o755)
+            ancestor = ancestor.parent
         with z.open(info) as input_file, child.open('xb') as output:
             shutil.copyfileobj(input_file, output)
         child.chmod(0o644)

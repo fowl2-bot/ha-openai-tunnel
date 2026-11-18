@@ -85,6 +85,21 @@ class PluginsTests(unittest.TestCase):
         self.assertEqual(self.execute('verify')['verified'], ['report'])
         self.assertTrue((self.managed('report') / 'Plugin.dll').is_file())
 
+    def test_umask_027_still_allows_non_root_jellyfin_to_read_plugins(self):
+        self.add_plugin(entries={'nested/helper.dll': 'test helper'})
+        self.choose('report')
+        original = os.umask(0o027)
+        try:
+            self.execute()
+        finally:
+            os.umask(original)
+        parent = self.managed('report')
+        for directory in (parent, parent / 'nested'):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o755)
+        for name in ('Plugin.dll', 'nested/helper.dll', 'meta.json'):
+            self.assertEqual((parent / name).stat().st_mode & 0o444, 0o444)
+        self.assertEqual(self.execute('verify')['verified'], ['report'])
+
     def test_disabling_removes_only_managed_plugin_preserving_other_config(self):
         self.add_plugin()
         self.choose('report')
