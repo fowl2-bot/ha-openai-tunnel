@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Disposable Jellyfin 12 plugin, subtitle sidecar and segment API acceptance test.
+# Never runs against HAOS; host port is always randomly assigned on 127.0.0.1.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${JELLYFIN_FIXTURE_IMAGE:=jellyfin/jellyfin:12.4}"
+for tool in docker curl jq python3 ffmpeg sha256sum; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
+umask 077
+root="$(mktemp -d)"
+name="media-subs-ci-$$"
+cleanup() {
+  docker logs "$name" >"$root/server.log" 2>&1 || true
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    echo 'Subtitle plugin Docker fixture completed (diagnostics not published: disposable private logs)' >> "$GITHUB_STEP_SUMMARY"
+  fi
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  rm -rf "$root"
+}
+trap cleanup EXIT
+mkdir -p "$root/config/plugins" "$root/cache" "$root/media/movies"
+python3 "$here/verify.py" opensubtitles introdb tmdb-boxsets --dest "$root/config/plugins"
+media="$root/media/movies/Synthetic Movie (2026)"
+# Original, synthetic media; no external media inputs or rights considerations.
+ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=blue:s=160x90:r=8:d=4 \
+  -f lavfi -i sine=frequency=440:sample_rate=8000:duration=4 \
+  -shortest -c:v mpeg4 -c:a aac -y "$media.mp4"
+cat > "$media.en.srt" <<'SUBS'
+1
+00:00:00,500 --> 00:00:02,500
+Ordinary English subtitles for a synthetic scene.
+SUBS
+cat > "$media.en.forced.srt" <<'SUBS'
+1
+00:00:01,000 --> 00:00:02,000
+[FICTIONAL LANGUAGE: Hello]
+SUBS
+before="$(sha256sum "$media.mp4" "$media.en.srt" "$media.en.forced.srt")"
+
+docker pull "$JELLYFIN_FIXTURE_IMAGE"
+docker run -d --name "$name" \
+  --security-opt no-new-privileges \
+  --pids-limit 256 --memory 1024m --cpus 1 \
+  -p 127.0.0.1::8096 \
+  -v "$root/config:/config" -v "$root/cache:/cache" \
+  -v "$root/media:/media:ro" \
+  "$JELLYFIN_FIXTURE_IMAGE" >/dev/null
+port="$(docker port "$name" 8096/tcp | sed -n -E 's/^127\.0\.0\.1:([0-9]+)$/\1/p')"
+[[ "$port" =~ ^[0-9]+$ ]] || { echo 'Jellyfin leaked its port off loopback!' >&2; exit 1; }
+base="http://127.0.0.1:$port"
+status='000'
+for attempt in $(seq 1 90); do
+  status="$(curl --silent --output "$root/public.json" --write-out '%{http_code}' --max-time 2 "$base/System/Info/Public" || true)"
+  [[ "$status" == 200 ]] && break
+  sleep 2
+done
+[[ "$status" == 200 ]] || { echo 'Jellyfin not ready' >&2; docker logs "$name" | tail -100; exit 1; }
+python3 - "$root/public.json" <<'PY'
+import json,sys
+s=json.load(open(sys.argv[1]))
+assert s['Version'].startswith('12.4'), s
+PY
+
+# Complete wizard only inside this ephemeral container. No HA user credentials.
+password="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
+user_response="$(curl --silent --output "$root/startup-user" --write-out '%{http_code}' --max-time 15 \
+  -X POST -H 'Content-Type: application/json' --data "$(jq -cn --arg p "$password" '{Name:"ci-admin", Password:$p}')" "$base/Startup/User")"
+[[ "$user_response" == 204 ]] || { echo "Jellyfin setup user failed (HTTP $user_response)" >&2; exit 1; }
+complete_response="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 15 -X POST "$base/Startup/Complete")"
+[[ "$complete_response" == 204 ]] || { echo "Jellyfin wizard completion failed (HTTP $complete_response)" >&2; exit 1; }
+client_header='MediaBrowser Client="Subtitles Fixture", Device="CI", DeviceId="subtitles-ci", Version="1.0"'
+login="$(curl --silent --show-error --fail --max-time 15 -X POST \
+  -H "Authorization: $client_header" -H 'Content-Type: application/json' \
+  --data "$(jq -cn --arg p "$password" '{Username:"ci-admin",Pw:$p}')" \
+  "$base/Users/AuthenticateByName")"
+if ! jq -e '.AccessToken | length > 20' <<< "$login" >/dev/null; then
+  echo 'Jellyfin admin login failed in ephemeral fixture' >&2; exit 1
+fi
+jq -r '.AccessToken' <<< "$login" > "$root/token"
+unset login password
+
+# Index the generated title, then verify external English + English forced
+# subtitles survive a restart without rewriting any source media/sidecars.
+code="$(curl --silent --output "$root/create-library" --write-out '%{http_code}' --max-time 15 \
+  -X POST -G -H "X-Emby-Token: $(cat "$root/token")" \
+  --data-urlencode 'name=Fixture Movies' --data-urlencode 'collectionType=movies' \
+  --data-urlencode 'paths=/media/movies' "$base/Library/VirtualFolders")"
+[[ "$code" == 204 || "$code" == 200 ]] || { echo "Library creation failed (HTTP $code)" >&2; exit 1; }
+curl --silent --show-error --fail --max-time 15 -X POST \
+  -H "X-Emby-Token: $(cat "$root/token")" "$base/Library/Refresh" >/dev/null
+id=''
+for attempt in $(seq 1 75); do
+  code="$(curl --silent --output "$root/items.json" --write-out '%{http_code}' --max-time 3 \
+    -H "X-Emby-Token: $(cat "$root/token")" \
+    "$base/Items?Recursive=true&IncludeItemTypes=Movie&Fields=MediaSources&Limit=20" || true)"
+  if [[ "$code" == 200 ]]; then
+    id="$(jq -er '.Items[] | select(.Name | startswith("Synthetic Movie")) | .Id' "$root/items.json" 2>/dev/null | head -1 || :)"
+    [[ -n "$id" ]] && break
+  fi
+  sleep 2
+done
+[[ -n "$id" ]] || { echo 'No synthetic Jellyfin media indexed' >&2; exit 1; }
+
+# The read-only probe verifies authorization boundaries AND native segment API.
+python3 "$here/probe.py" --url "$base" --token-file "$root/token" \
+  --item-id "$id" --expect-plugin 'Open Subtitles' \
+  --expect-plugin 'TheIntroDB' --expect-plugin 'TMDb Box Sets'
+
+# MediaSources is a Jellyfin 12 API field; distinguish full and forced subtitles.
+# This accepts ISO-639 language normalization (en/eng) but not missing flags.
+python3 - "$root/items.json" "$id" <<'PY'
+import json,sys
+items=json.load(open(sys.argv[1]))['Items']
+matches=[i for i in items if i.get('Id')==sys.argv[2]]
+assert matches, 'fixture title missing'
+subs=[s for src in matches[0].get('MediaSources',[]) for s in src.get('MediaStreams',[]) if s.get('Type')=='Subtitle']
+assert any(s.get('Language') in ('en','eng') and not s.get('IsForced') for s in subs), subs
+assert any(s.get('Language') in ('en','eng') and s.get('IsForced') for s in subs), subs
+print('Verified standard + forced English subtitles on real Jellyfin 12 media sources')
+PY
+
+docker restart "$name" >/dev/null
+for attempt in $(seq 1 50); do
+  if curl --silent --fail --max-time 2 "$base/System/Info/Public" > /dev/null; then break; fi
+  sleep 2
+done
+python3 "$here/probe.py" --url "$base" --token-file "$root/token" \
+  --item-id "$id" --expect-plugin 'Open Subtitles' \
+  --expect-plugin 'TheIntroDB' --expect-plugin 'TMDb Box Sets'
+[[ "$before" == "$(sha256sum "$media.mp4" "$media.en.srt" "$media.en.forced.srt")" ]] || {
+  echo 'Source media or subtitles modified unexpectedly!' >&2; exit 1;
+}
+echo 'PASS: 12.4 plugin load, synthetic full/forced subtitles, segment API, authorization, restart, immutable fixture'

@@ -1,0 +1,33 @@
+name: Media subtitles, intro segments and metadata prototype
+
+on:
+  pull_request:
+    paths:
+      - "media_stack/experiments/subtitles/**"
+      - ".github/workflows/media-subtitles-experiment.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  subtitle-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify configuration, auth, rate-limit and malicious package cases
+        run: python3 -m unittest discover -s media_stack/experiments/subtitles -p 'test_*.py' -v
+      - name: Verify upstream release downloads against pinned SHA256 and archive metadata
+        run: python3 media_stack/experiments/subtitles/verify.py
+      - name: Compile check
+        run: python3 -m compileall -q media_stack/experiments/subtitles
+
+  disposable-jellyfin:
+    needs: subtitle-contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require disposable official Jellyfin 12.4 plugin and synthetic subtitle validation
+        run: bash media_stack/experiments/subtitles/docker-smoke.sh
