@@ -74,6 +74,13 @@ def bootstrap():
 def add_library(admin):
     params = urlencode({"name": "Audiobooks", "collectionType": "books", "paths": "/media/media-stack/audiobooks", "refreshLibrary": "true"})
     api("POST", "/Library/VirtualFolders?" + params, {"LibraryOptions": {}}, token=admin, expected=(200, 204))
+    folders, _ = api("GET", "/Library/VirtualFolders", token=admin)
+    matches = [folder for folder in folders if folder.get("Name") == "Audiobooks"]
+    if len(matches) != 1 or "/media/media-stack/audiobooks" not in matches[0].get("Locations", []):
+        raise ProbeError("New Books library is not mapped to the intended read-only media path")
+    # Jellyfin 12's create-with-refresh endpoint may run before its library
+    # monitor discovers the folder. Explicit scan also exercises the real API.
+    api("POST", "/Library/Refresh", token=admin, expected=(200, 204))
     viewer, _ = api("POST", "/Users/New", {"Name": "BookPlayer Test Listener", "Password": secrets.token_urlsafe(36)}, token=admin)
     if viewer.get("Policy", {}).get("IsAdministrator") is not False:
         raise ProbeError("Native playback account is admin or missing policy")
@@ -119,7 +126,12 @@ def check_books(user_id, token):
         time.sleep(2)
     playable = [item for item in books if client.usable_item(item)]
     if len(playable) < 2:
-        raise ProbeError(f"Expected M4B + MP3 audiobooks, found {len(playable)} usable items from {len(books)} entries")
+        # Failure-only, read-only diagnostics; never include titles, paths, tokens.
+        unfiltered, _ = api("GET", "/Items?" + urlencode({
+            "ParentId": library["Id"], "IsRecursive": "true"}), token=token)
+        available_types = sorted({str(item.get("Type")) for item in unfiltered.get("Items", [])})
+        raise ProbeError(f"Expected M4B + MP3 audiobooks; playable={len(playable)} book_items={len(books)} "
+                         f"total_items={unfiltered.get('TotalRecordCount')} item_types={available_types}")
     formats = set()
     with_chapters = False
     for item in playable:
