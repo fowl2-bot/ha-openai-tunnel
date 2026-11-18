@@ -25,7 +25,8 @@ python3 media_stack/experiments/books/fixture.py "$root/generated"
 mkdir -p "$root/jellyfin" "$root/cache"
 find "$root/generated/audiobooks" -type f -exec sha256sum '{}' + | sort > "$root/before.sha256"
 image='ghcr.io/jellyfin/jellyfin:12.4.20261026-211555@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771'
-docker run -d --name "$container" \
+# Ensure generated cache/config files remain owned by the CI user for cleanup.
+docker run -d --name "$container" --user "$(id -u):$(id -g)" \
   -p 127.0.0.1:18096:8096 \
   --mount "type=bind,src=$root/generated/audiobooks,dst=/media/media-stack/audiobooks,readonly" \
   --mount "type=bind,src=$root/jellyfin,dst=/config" \

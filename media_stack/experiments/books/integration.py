@@ -55,6 +55,11 @@ def bootstrap():
     if config.get("IsStartupWizardCompleted"):
         raise ProbeError("Refusing to operate on an already initialized server")
     api("POST", "/Startup/Configuration", {"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"}, expected=(200, 204))
+    # Jellyfin 12 lazily creates its initial user in GET /Startup/User.
+    # POST /Startup/User on a pristine server returns 404 before that call.
+    first_user, _ = api("GET", "/Startup/User")
+    if not first_user.get("Name"):
+        raise ProbeError("First-run Jellyfin user did not initialize")
     password = secrets.token_urlsafe(36)
     api("POST", "/Startup/User", {"Name": "Test Administrator", "Password": password}, expected=(200, 204))
     api("POST", "/Startup/RemoteAccess", {"EnableRemoteAccess": False, "EnableAutomaticPortMapping": False}, expected=(200, 204))
