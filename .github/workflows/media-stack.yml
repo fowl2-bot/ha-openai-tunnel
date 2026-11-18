@@ -68,6 +68,13 @@ jobs:
         run: |
           nix build -L --show-trace .#ssoPrototypeImage --out-link sso-result
           docker load -i sso-result
+      # Device pairing and auth must be independently visible even if
+      # installing WebKit browser dependencies stalls or fails on a runner.
+      - name: Exercise Jellyfin native Quick Connect and SSO security without browser
+        if: steps.sso_build.outcome == 'success'
+        env:
+          RUN_BROWSER_SSO: 'false'
+        run: IMAGE_TAG=haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh
       - name: Install iOS WebKit browser for experimental SSO
         if: steps.sso_build.outcome == 'success'
         id: webkit_setup
