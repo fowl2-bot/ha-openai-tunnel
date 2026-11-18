@@ -53,3 +53,22 @@ jobs:
       - uses: actions/checkout@v4
       - name: Boot real Jellyfin 12.4 with pinned JE 12 binary, then restart
         run: bash media_stack/sso/experience/docker-jellyfin.sh
+
+  recoplus-algorithm:
+    # Reco+ is research-only: this job does not add it to the HAOS preview.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Fetch pinned Reco+ algorithm and synthetic test histories
+        uses: actions/checkout@v4
+        with:
+          repository: crocodile13/jellyfin-plugin-recoplus
+          ref: 88570cfa9a2184be4328b2417e4056803849cb1b
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Recompute synthetic golden histories from pinned prototype
+        run: python3 prototype/golden.py tests/RecoPlus.Tests/golden.json
+      - name: Validate Reco+ ranking, history, user separation and parity
+        run: dotnet test tests/RecoPlus.Tests/RecoPlus.Tests.csproj --configuration Release --verbosity normal
