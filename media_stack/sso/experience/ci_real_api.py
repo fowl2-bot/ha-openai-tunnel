@@ -103,6 +103,22 @@ def main(root):
     result = configure(BASE, admin_token, 'http://127.0.0.1:5056', fixture['key'], apply=True)
     if result['web_injection'] is not False:
         raise ExperienceError('JE web injection enabled unexpectedly')
+    # A Jellyfin viewer must not be able to read JE's server-wide API key.
+    plugins = ok('/Plugins', token=admin_token)
+    ids = [p.get('Id') for p in plugins if p.get('Name') == 'Jellyfin Enhanced']
+    if len(ids) != 1:
+        raise ExperienceError('JE plugin not found for negative security check')
+    for identity in (allowed, denied):
+        code, _ = call('/Plugins/' + ids[0] + '/Configuration', token=identity[1])
+        if code not in (401, 403, 404):
+            raise ExperienceError('Ordinary user can read JE administrator secrets')
+    # Public-config is intentionally available before sign-in. Check every
+    # permitted auth state for accidental global-key disclosure.
+    for token in (None, allowed[1], admin_token):
+        code, public = call('/JellyfinEnhanced/public-config', token=token)
+        if code != 200 or fixture['key'] in json.dumps(public):
+            raise ExperienceError('JE public configuration disclosed Seerr key or was unavailable')
+    print('JE administrator secret not exposed by public config or viewer plugin config', flush=True)
     return True
 
 

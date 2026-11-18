@@ -100,3 +100,12 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
   --allowed-token-file "$root/ci-allowed-token" \
   --denied-token-file "$root/ci-denied-token"
 echo 'JE 12 + native Jellyfin 12.4 authentication + Seerr synthetic permissions/request/state: passed'
+
+# Avoid JE's 10-minute positive-response cache. The probe uses a unique
+# search and verifies a 5xx while unrelated native library reads still work.
+docker rm -f "$sidecar" >/dev/null
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
+  --mode outage --jellyfin-url http://127.0.0.1:18096 \
+  --allowed-token-file "$root/ci-allowed-token" \
+  --denied-token-file "$root/ci-denied-token"
+echo 'JE Seerr outage: structured failure and continued native Jellyfin library access passed'

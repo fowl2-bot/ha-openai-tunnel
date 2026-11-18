@@ -43,6 +43,8 @@ class FakeExperience(BaseHTTPRequestHandler):
             return self.reply(200, {'active': not self.outage, 'userFound': not self.outage,
                                     'reason': 'unreachable' if self.outage else 'linked'})
         if path.endswith('/search'):
+            if self.outage:
+                return self.reply(502, {'code': 'unreachable'})
             return self.reply(200, {'results': [{'id': 12345678, 'title': 'Media Stack Synthetic Film'}]})
         if path.endswith('/discover/trending'):
             return self.reply(200, {'results': [{'id': 12345678}]})

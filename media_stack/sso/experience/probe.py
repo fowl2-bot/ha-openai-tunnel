@@ -8,6 +8,7 @@ Never run on the HAOS installation. No credentials in argv or output.
 import argparse
 import json
 import os
+import secrets
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -60,8 +61,13 @@ def check(base, allowed_token, denied_token, *, mode, title, tmdb_id):
     if status != 200:
         raise ExperienceError('JE Seerr status endpoint unavailable')
     if mode == 'outage':
-        if linked.get('reason') != 'unreachable':
-            raise ExperienceError('Seerr outage not surfaced distinctly')
+        # JE caches positive linked identities for 30 minutes and responses
+        # for 10 minutes. Neither stale status nor a repeated search is a
+        # reliable outage probe; use an uncached query with a random suffix.
+        unique = 'media-stack-unavailable-' + secrets.token_hex(12)
+        status, _ = api(base, path + 'search?' + urlencode({'query': unique}), allowed_token)
+        if status not in (502, 503, 504):
+            raise ExperienceError('Seerr outage was not surfaced as service-unavailable')
         status, _ = api(base, '/Items?Limit=1', allowed_token)
         if status != 200:
             raise ExperienceError('Seerr outage broke Jellyfin library browsing')
