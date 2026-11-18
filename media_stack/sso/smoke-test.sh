@@ -16,6 +16,18 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
+# A tiny synthetic, legally unencumbered movie allows real per-user watch
+# history checks in the disposable Jellyfin library. Never touch real media.
+if command -v ffmpeg >/dev/null 2>&1; then
+  mkdir -p "$root/media/movies"
+  ffmpeg -nostdin -hide_banner -loglevel error -f lavfi \
+    -i 'color=c=black:s=64x64:r=2' -t 2 -c:v mpeg4 -y \
+    "$root/media/movies/Profile Isolation.mkv"
+  profile_fixture=true
+else
+  echo 'ffmpeg unavailable; native pairing checked, history fixture skipped'
+  profile_fixture=false
+fi
 echo '{"auto_configure": false}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
@@ -234,22 +246,26 @@ quick_secret="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.l
 
 wrong_origin="$(client -X POST -H 'Origin: https://attacker.example' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$wrong_origin" == 403 ]] || { echo 'Cross-origin pairing attempt accepted'; exit 1; }
 unauthorized="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$unauthorized" == 403 ]] || { echo "Invalid pairing CSRF accepted: $unauthorized"; exit 1; }
 paired="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   "http://$name:8099/jellyfin/pair")"
 [[ "$paired" == *'Device authorized'* ]] || { echo 'Jellyfin pairing failed'; exit 1; }
 replayed="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$replayed" == 403 ]] || { echo 'Pairing token replay accepted'; exit 1; }
 state="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
@@ -265,6 +281,10 @@ authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16
   "http://$name:8096/Users/AuthenticateWithQuickConnect")"
 printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
 echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
+
+# Two separately provisioned non-admin profiles, both paired natively and
+# checked for independent account ID and per-user played status.
+source media_stack/sso/profiles-docker-smoke.sh
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"
