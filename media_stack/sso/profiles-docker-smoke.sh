@@ -14,6 +14,8 @@ admin_access="$(printf '%s' "$auth" | python3 -c 'import json,sys; print(json.lo
 client_auth='MediaBrowser Client="Media Stack CI", Device="Native profile test", DeviceId="ci-native-profiles", Version="1.0"'
 # The administrator token used by SSO was issued to this exact device ID.
 browser_auth='MediaBrowser Client="Jellyfin Web", Device="HA Browser", DeviceId="ha-ci-test-device-123", Version="12.0.0"'
+alice_auth='MediaBrowser Client="Jellyfin TV", Device="Alice TV", DeviceId="ci-tv-alice-12345", Version="1.0"'
+bob_auth='MediaBrowser Client="Jellyfin iOS", Device="Bob phone", DeviceId="ci-phone-bob-12345", Version="1.0"'
 
 create_household() {
   local label="$1" form csrf content row
@@ -47,9 +49,9 @@ read -r bob_key bob_id <<< "$(create_household 'Bob')"
 }
 
 pair_household() {
-  local key="$1" expected_id="$2" device="$3" code secret form csrf response redeemed
+  local key="$1" expected_id="$2" device="$3" native_auth="$4" code secret form csrf response redeemed
   local quick_code quick_secret
-  quick="$(native -X POST -H "Authorization: $client_auth" \
+  quick="$(native -X POST -H "Authorization: $native_auth" \
     "http://$name:8096/QuickConnect/Initiate")"
   quick_code="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Code"])')"
   quick_secret="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Secret"])')"
@@ -64,15 +66,15 @@ pair_household() {
     echo "Quick Connect pairing failed for $device"; exit 1;
   }
   redeemed="$(native -X POST -H 'Content-Type: application/json' \
-    -H "Authorization: $client_auth" \
+    -H "Authorization: $native_auth" \
     --data-binary "{\"Secret\":\"$quick_secret\"}" \
     "http://$name:8096/Users/AuthenticateWithQuickConnect")"
   printf '%s' "$redeemed" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["User"]["Id"].replace("-","").lower()==sys.argv[1].replace("-","").lower(); assert r["User"]["Policy"]["IsAdministrator"] is False; assert r["User"]["Policy"]["IsDisabled"] is False' "$expected_id"
   printf '%s' "$redeemed" | python3 -c 'import json,sys; print(json.load(sys.stdin)["AccessToken"])'
 }
 
-alice_token="$(pair_household "$alice_key" "$alice_id" 'Alice TV')"
-bob_token="$(pair_household "$bob_key" "$bob_id" 'Bob phone')"
+alice_token="$(pair_household "$alice_key" "$alice_id" 'Alice TV' "$alice_auth")"
+bob_token="$(pair_household "$bob_key" "$bob_id" 'Bob phone' "$bob_auth")"
 [[ "$alice_token" != "$bob_token" ]] || { echo 'Jellyfin sessions unexpectedly identical'; exit 1; }
 echo 'Two native devices redeemed distinct least-privilege Jellyfin accounts'
 
@@ -91,7 +93,7 @@ native -X POST -H "Authorization: $browser_auth, Token=\"$admin_access\"" \
   "http://$name:8096/Library/Refresh" >/dev/null
 media_id=''
 for _ in $(seq 1 45); do
-  items="$(native -H "Authorization: $client_auth, Token=\"$alice_token\"" \
+  items="$(native -H "Authorization: $alice_auth, Token=\"$alice_token\"" \
     "http://$name:8096/Items?Recursive=true&IncludeItemTypes=Movie&SearchTerm=Profile%20Isolation")"
   media_id="$(printf '%s' "$items" | python3 -c 'import json,sys; items=json.load(sys.stdin)["Items"]; print(next((item["Id"] for item in items if item["Name"].startswith("Profile Isolation")), ""))')"
   [[ -n "$media_id" ]] && break
@@ -99,14 +101,14 @@ for _ in $(seq 1 45); do
 done
 [[ -n "$media_id" ]] || { echo 'Disposable movie absent from Jellyfin after scan'; exit 1; }
 
-before="$(native -H "Authorization: $client_auth, Token=\"$bob_token\"" \
+before="$(native -H "Authorization: $bob_auth, Token=\"$bob_token\"" \
   "http://$name:8096/UserItems/$media_id/UserData")"
 printf '%s' "$before" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Played") is False'
-native -X POST -H "Authorization: $client_auth, Token=\"$alice_token\"" \
+native -X POST -H "Authorization: $alice_auth, Token=\"$alice_token\"" \
   "http://$name:8096/UserPlayedItems/$media_id" >/dev/null
-alice_data="$(native -H "Authorization: $client_auth, Token=\"$alice_token\"" \
+alice_data="$(native -H "Authorization: $alice_auth, Token=\"$alice_token\"" \
   "http://$name:8096/UserItems/$media_id/UserData")"
-bob_data="$(native -H "Authorization: $client_auth, Token=\"$bob_token\"" \
+bob_data="$(native -H "Authorization: $bob_auth, Token=\"$bob_token\"" \
   "http://$name:8096/UserItems/$media_id/UserData")"
 printf '%s' "$alice_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is True'
 printf '%s' "$bob_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is False'
