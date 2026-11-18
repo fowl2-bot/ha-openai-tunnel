@@ -33,4 +33,9 @@ idempotence, Jellyfin plugin config auth, secret injection and rollback.
 Tizen stream owns skip-control validation on Samsung; profiles stream owns
 per-user settings. No credentials copied into the browser.
 
+Pinned Nix source audit found Jellyfin FFmpeg 8.1.3-2 via `ffmpeg_8-full`
+with Chromaprint enabled by default; actual OCI binary preflight is still required.
+Plugin-runtime PR #60 has been notified of the matching OpenSubtitles/Box Sets
+SHA256 pins and the optional IntroDB release.
+
 Full research/commands: `media_stack/experiments/subtitles/README.md`.

@@ -70,6 +70,24 @@ it, not an assumption about every library.
   unresolved for third-party scripts. These plugins serve backend metadata and
   segment data; any injected JS belongs to plugin-runtime security review.
 
+## Nix FFmpeg source audit
+
+The pinned nixpkgs revision `d5cc6833999746cffdfe0598f7bc801a57b887a9`
+defines `pkgs.jellyfin` **12.4** with a wrapper passing
+`--ffmpeg=${jellyfin-ffmpeg}/bin/ffmpeg`. Its `jellyfin-ffmpeg` is
+**8.1.3-2**, overriding `ffmpeg_8-full`. The pinned FFmpeg
+`generic.nix` defines `withChromaprint ? withFullDeps` and enables
+`--enable-chromaprint`. This is strong source evidence that the build
+supports fingerprinting; **it is not a runtime binary test**.
+Plugin-runtime should confirm `ffmpeg -hide_banner -muxers` includes
+`chromaprint` **inside the Nix-built OCI image** before allowing any
+Intro Skipper install or scan. Avoid assuming a generic system FFmpeg
+on the CI host is equivalent.
+
+- https://github.com/NixOS/nixpkgs/blob/d5cc6833999746cffdfe0598f7bc801a57b887a9/pkgs/by-name/je/jellyfin/package.nix
+- https://github.com/NixOS/nixpkgs/blob/d5cc6833999746cffdfe0598f7bc801a57b887a9/pkgs/by-name/je/jellyfin-ffmpeg/package.nix
+- https://github.com/NixOS/nixpkgs/blob/d5cc6833999746cffdfe0598f7bc801a57b887a9/pkgs/development/libraries/ffmpeg/generic.nix
+
 ## Tests
 
 ```

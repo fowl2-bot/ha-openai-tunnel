@@ -4,7 +4,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${JELLYFIN_FIXTURE_IMAGE:=jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771}"
-for tool in docker curl jq python3 ffmpeg sha256sum; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
+for tool in docker curl jq python3 sha256sum; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
 umask 077
 root="$(mktemp -d)"
 name="media-subs-ci-$$"
@@ -21,9 +21,17 @@ mkdir -p "$root/config/plugins" "$root/cache" "$root/media/movies"
 python3 "$here/verify.py" opensubtitles introdb tmdb-boxsets --dest "$root/config/plugins"
 media="$root/media/movies/Synthetic Movie (2026)"
 # Original, synthetic media; no external media inputs or rights considerations.
-ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=blue:s=160x90:r=8:d=4 \
+docker pull "$JELLYFIN_FIXTURE_IMAGE"
+ffmpeg_exec=(docker run --rm --user "$(id -u):$(id -g)" \
+  --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg \
+  -v "$root/media:/media" "$JELLYFIN_FIXTURE_IMAGE")
+"${ffmpeg_exec[@]}" -hide_banner -muxers | grep -qw chromaprint || {
+  echo 'Pinned Jellyfin FFmpeg has no Chromaprint muxer!' >&2; exit 1;
+}
+"${ffmpeg_exec[@]}" -hide_banner -loglevel error \
+  -f lavfi -i color=c=blue:s=160x90:r=8:d=4 \
   -f lavfi -i sine=frequency=440:sample_rate=8000:duration=4 \
-  -shortest -c:v mpeg4 -c:a aac -y "$media.mp4"
+  -shortest -c:v mpeg4 -c:a aac -y '/media/movies/Synthetic Movie (2026).mp4'
 cat > "$media.en.srt" <<'SUBS'
 1
 00:00:00,500 --> 00:00:02,500
@@ -36,7 +44,6 @@ cat > "$media.en.forced.srt" <<'SUBS'
 SUBS
 before="$(sha256sum "$media.mp4" "$media.en.srt" "$media.en.forced.srt")"
 
-docker pull "$JELLYFIN_FIXTURE_IMAGE"
 docker run -d --name "$name" \
   --user "$(id -u):$(id -g)" \
   --security-opt no-new-privileges \
