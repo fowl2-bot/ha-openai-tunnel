@@ -164,6 +164,20 @@ class TestProbe(unittest.TestCase):
         self.assertTrue(result['unauthorized_endpoints_denied'])
         self.assertEqual('not-tested', result['client_skip_intro_display'])
 
+    def test_camelcase_response(self):
+        class CamelCase(MockJellyfin):
+            def send_json(self, status, body):
+                def camel(x):
+                    if isinstance(x, list):
+                        return [camel(i) for i in x]
+                    if isinstance(x, dict):
+                        return {k[:1].lower() + k[1:]: camel(v) for k, v in x.items()}
+                    return x
+                super().send_json(status, camel(body))
+        with mock_jellyfin(CamelCase) as url:
+            result = validate_server(url, MockJellyfin.users_token, '1' * 32, ['TheIntroDB'])
+        self.assertEqual(1, result['segment_count'])
+
     def test_unavailable_plugin(self):
         with mock_jellyfin() as url, self.assertRaisesRegex(ProbeError, 'not loaded'):
             validate_server(url, MockJellyfin.users_token, expected_plugins=['Missing Plugin'])

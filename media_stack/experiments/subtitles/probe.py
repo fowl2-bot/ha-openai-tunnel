@@ -17,6 +17,11 @@ class ProbeError(RuntimeError):
     pass
 
 
+def field(record, key, default=None):
+    """Jellyfin 12 JSON property names can be PascalCase or camelCase."""
+    return record.get(key, record.get(key[:1].lower() + key[1:], default))
+
+
 def provider_outcome(status, retry_after=None):
     """Required error handling contract for a provider adapter, not an adapter."""
     if status in (200, 201, 204):
@@ -52,7 +57,7 @@ def request(base, path, token=None):
 
 def validate_server(base, token, item_id=None, expected_plugins=()):
     status, public = request(base, '/System/Info/Public')
-    if status != 200 or not isinstance(public, dict) or not public.get('Version', '').startswith('12.'):
+    if status != 200 or not isinstance(public, dict) or not field(public, 'Version', '').startswith('12.'):
         raise ProbeError('expected a running Jellyfin 12 server')
     for path in ('/Users', '/Plugins', '/MediaSegments/00000000000000000000000000000001'):
         code, _ = request(base, path)
@@ -62,23 +67,23 @@ def validate_server(base, token, item_id=None, expected_plugins=()):
     if status != 200 or not isinstance(plugins, list):
         raise ProbeError('plugin list inaccessible using supplied server-local token')
     for plugin in expected_plugins:
-        match = [x for x in plugins if x.get('Name') == plugin]
+        match = [x for x in plugins if field(x, 'Name') == plugin]
         if not match:
             raise ProbeError(f'plugin not loaded: {plugin}')
-        if match[0].get('Status', '').lower() not in ('active', 'installed'):
-            raise ProbeError(f'plugin unhealthy: {plugin} ({match[0].get("Status")})')
+        if field(match[0], 'Status', '').lower() not in ('active', 'installed'):
+            raise ProbeError(f'plugin unhealthy: {plugin} ({field(match[0], 'Status')})')
     segment_count = None
     if item_id:
         if not re.fullmatch('[a-fA-F0-9-]{32,36}', item_id):
             raise ProbeError('invalid Jellyfin item ID')
         code, result = request(base, '/MediaSegments/' + item_id, token)
-        if code != 200 or not isinstance(result, dict) or not isinstance(result.get('Items'), list):
+        if code != 200 or not isinstance(result, dict) or not isinstance(field(result, 'Items'), list):
             raise ProbeError(f'media segments endpoint failed: {code}')
-        segment_count = len(result['Items'])
-        for segment in result['Items']:
-            if segment.get('EndTicks', 0) <= segment.get('StartTicks', -1):
+        segment_count = len(field(result, 'Items'))
+        for segment in field(result, 'Items'):
+            if field(segment, 'EndTicks', 0) <= field(segment, 'StartTicks', -1):
                 raise ProbeError('invalid MediaSegment duration')
-    return {'version': public['Version'], 'verified_plugins': list(expected_plugins),
+    return {'version': field(public, 'Version'), 'verified_plugins': list(expected_plugins),
             'unauthorized_endpoints_denied': True, 'segment_count': segment_count,
             'client_skip_intro_display': 'not-tested'}
 

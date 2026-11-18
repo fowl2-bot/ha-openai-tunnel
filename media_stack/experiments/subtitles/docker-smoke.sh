@@ -66,7 +66,7 @@ done
 python3 - "$root/public.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1]))
-assert s['Version'].startswith('12.4'), s
+assert (s.get('Version') or s.get('version', '')).startswith('12.4'), s
 PY
 
 # Complete wizard only inside this ephemeral container. No HA user credentials.
@@ -83,10 +83,10 @@ login="$(curl --silent --show-error --fail --max-time 15 -X POST \
   -H "Authorization: $client_header" -H 'Content-Type: application/json' \
   --data "$(jq -cn --arg p "$password" '{Username:"ci-admin",Pw:$p}')" \
   "$base/Users/AuthenticateByName")"
-if ! jq -e '.AccessToken | length > 20' <<< "$login" >/dev/null; then
+if ! jq -e '(.AccessToken // .accessToken) | length > 20' <<< "$login" >/dev/null; then
   echo 'Jellyfin admin login failed in ephemeral fixture' >&2; exit 1
 fi
-jq -r '.AccessToken' <<< "$login" > "$root/token"
+jq -r '.AccessToken // .accessToken' <<< "$login" > "$root/token"
 unset login password
 auth_header="$client_header, Token=\"$(cat "$root/token")\""
 
@@ -105,7 +105,7 @@ for attempt in $(seq 1 75); do
     -H "Authorization: $auth_header" \
     "$base/Items?Recursive=true&IncludeItemTypes=Movie&Fields=MediaSources&Limit=20" || true)"
   if [[ "$code" == 200 ]]; then
-    id="$(jq -er '.Items[] | select(.Name | startswith("Synthetic Movie")) | .Id' "$root/items.json" 2>/dev/null | head -1 || :)"
+    id="$(jq -er '(.Items // .items)[] | select((.Name // .name) | startswith("Synthetic Movie")) | (.Id // .id)' "$root/items.json" 2>/dev/null | head -1 || :)"
     [[ -n "$id" ]] && break
   fi
   sleep 2
@@ -121,12 +121,15 @@ python3 "$here/probe.py" --url "$base" --token-file "$root/token" \
 # This accepts ISO-639 language normalization (en/eng) but not missing flags.
 python3 - "$root/items.json" "$id" <<'PY'
 import json,sys
-items=json.load(open(sys.argv[1]))['Items']
-matches=[i for i in items if i.get('Id')==sys.argv[2]]
+from pathlib import Path
+items=json.loads(Path(sys.argv[1]).read_text())
+items=items.get('Items', items.get('items', []))
+def field(x,k,default=None): return x.get(k, x.get(k[:1].lower()+k[1:], default))
+matches=[i for i in items if field(i,'Id')==sys.argv[2]]
 assert matches, 'fixture title missing'
-subs=[s for src in matches[0].get('MediaSources',[]) for s in src.get('MediaStreams',[]) if s.get('Type')=='Subtitle']
-assert any(s.get('Language') in ('en','eng') and not s.get('IsForced') for s in subs), subs
-assert any(s.get('Language') in ('en','eng') and s.get('IsForced') for s in subs), subs
+subs=[s for src in field(matches[0],'MediaSources',[]) for s in field(src,'MediaStreams',[]) if field(s,'Type')=='Subtitle']
+assert any(field(s,'Language') in ('en','eng') and not field(s,'IsForced') for s in subs), subs
+assert any(field(s,'Language') in ('en','eng') and field(s,'IsForced') for s in subs), subs
 print('Verified standard + forced English subtitles on real Jellyfin 12 media sources')
 PY
 
