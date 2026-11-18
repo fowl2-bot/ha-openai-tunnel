@@ -113,3 +113,22 @@ its administrator session); stripping it makes UI translations and settings
 fail to load. The direct published API ports continue to require valid keys,
 and tests explicitly reject missing/invalid ones. No API key is placed into
 our dashboard, ingress URL or browser-launch links.
+
+## Persistent dashboard navigation
+
+The HAOS sidebar entry is a single `ha-panel-app` iframe. Home Assistant's
+`navigate()` emits a `location-changed` event even when an already-selected
+sidebar item is clicked, but the app panel itself only reloads its iframe when
+switching app slugs. For the SSO preview, the dashboard now stays mounted as a
+small **outer shell**, with a second iframe containing the active native UI.
+The shell listens only to the same-origin HA parent's supported
+`location-changed` event; a reselect of the same HA panel route clears the
+child iframe and returns to the dashboard. An explicit **Dashboard** button is
+provided if the client doesn't emit the navigation event. A CSP nonce permits
+just this inline controller; its iframe is restricted to same-origin requests.
+The stable Media Stack image retains its original direct links and CSP.
+
+The iOS WebKit smoke now uses a disposable two-frame HA panel emulator that
+checks every native UI opens inside the shell without changing the top-level
+HA route, and that each reselect returns to the dashboard. It also checks the
+native child frame is removed to stop playback and websocket activity.

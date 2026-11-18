@@ -44,6 +44,16 @@ class DashboardTests(unittest.TestCase):
             self.assertNotIn(f'href="http://dawnha.local:{port}/"', page)
         self.assertEqual(page.count('class="launch"'), 6)
 
+    def test_sso_sidebar_reset_is_scoped_to_parent_route_and_cleans_up(self):
+        script = dashboard.SSO_SHELL_SCRIPT
+        self.assertIn("host.addEventListener('location-changed', onNavigation)", script)
+        self.assertIn("host.removeEventListener('location-changed', onNavigation)", script)
+        self.assertIn("host.location.pathname === panelPath", script)
+        self.assertIn("frame.removeAttribute('src')", script)
+        self.assertIn("back.addEventListener('click', showDashboard)", script)
+        self.assertIn("if (view.hidden && !document.hidden)", script)
+        self.assertNotIn("parent.document.querySelector", script)
+
     def test_render_six_external_links_with_no_credentials(self):
         with patch("dashboard.available", return_value=True):
             page = dashboard.render_services("dawnha.local:8123")

@@ -211,6 +211,7 @@ if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   chmod 644 "$mock_conf"
   docker run -d --name "$mock" --network "$net" --ip 172.30.32.2 \
     --mount "type=bind,src=$mock_conf,dst=/etc/nginx/nginx.conf,readonly" \
+    --mount "type=bind,src=$PWD/media_stack/sso/mock-ha-shell.html,dst=/etc/nginx/mock-ha-shell.html,readonly" \
     -p 127.0.0.1:18123:8123 nginx:1.27-alpine >/dev/null
   for _ in $(seq 1 30); do
     if curl --noproxy '*' -sf --max-time 2 \
@@ -219,6 +220,6 @@ if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
     fi
     sleep 1
   done
-  echo 'Testing full iOS Safari/WebKit native UIs through simulated HA Core ingress'
+  echo 'Testing full iOS Safari/WebKit native UIs and sidebar reselect through simulated HA Core ingress'
   node media_stack/sso/browser-smoke.mjs
 fi
