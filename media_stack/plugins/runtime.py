@@ -198,6 +198,11 @@ def prepare(p, dest: Path):
     record = {'slug': p['slug'], 'guid': p['guid'], 'version': p['version'],
               'archive_sha256': p['sha256'], 'target_abi': p['target_abi'],
               'files': plugin_files(dest)}
+    # Jellyfin 12 writes plugin state (Active/Disabled/Malfunctioned) into
+    # meta.json. Give only that file to the Jellyfin UID; assemblies and the
+    # integrity marker stay root-owned and remain immutable to the server.
+    if os.geteuid() == 0:
+        os.chown(dest / 'meta.json', 2105, 2100)
     (dest / MARKER).write_text(json.dumps(record, sort_keys=True) + '\n', encoding='utf-8')
     (dest / MARKER).chmod(0o644)
     return record
