@@ -182,8 +182,24 @@ code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http:
 code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
     -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
 [[ "$code" == 503 ]] || { echo "Unprovisioned Jellyfin must not issue token: $code" >&2; exit 1; }
-code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html")"
-[[ "$code" == 200 ]] || { echo "Jellyfin web path routing failure: $code" >&2; exit 1; }
+# The first load may compile plugin assemblies and initialize databases.
+# A transient 502 is not an ingress failure; require actual readiness while
+# bounding startup, and diagnose a stopped container immediately.
+code=''
+for attempt in $(seq 1 75); do
+  code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html" || true)"
+  [[ "$code" == 200 ]] && break
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
+    echo 'Jellyfin stack exited before Web became ready' >&2
+    exit 1
+  fi
+  sleep 2
+done
+[[ "$code" == 200 ]] || {
+  echo "Jellyfin Web not ready within 150s: HTTP $code" >&2
+  docker logs --tail 60 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+  exit 1
+}
 echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
 
 # The ordinary app's first-run automation must work in the SSO build, too.
