@@ -8,6 +8,7 @@ from pathlib import Path
 import json
 import socket
 import re
+import secrets
 from urllib.parse import urlsplit
 
 # HAOS Supervisor's ingress proxy IP per its official ingress guide. Do not
@@ -136,6 +137,78 @@ def linked_host(forwarded_host: str | None) -> str | None:
         return None
 
 
+# Remain mounted while native UIs navigate: Home Assistant does not rebuild its
+# ingress iframe when the already-selected sidebar entry is clicked again.
+# HA frontend navigate() emits "location-changed" even for a same-path click.
+# This script listens on the *same-origin* HA parent and resets the child UI.
+# An explicit Dashboard button is retained as a fallback for other frontends.
+SSO_SHELL_SCRIPT = r"""
+(() => {
+  'use strict';
+  const home = document.getElementById('media-home');
+  const view = document.getElementById('media-app-view');
+  const frame = document.getElementById('media-app-frame');
+  const back = document.getElementById('media-home-button');
+  const heading = document.getElementById('media-app-name');
+  if (!home || !view || !frame || !back || !heading) return;
+
+  const showDashboard = () => {
+    if (view.hidden) return;
+    view.hidden = true;
+    home.hidden = false;
+    document.body.classList.remove('sso-active');
+    // Tear down the nested app, including active websockets and media playback.
+    // Sessions are kept by each native app, not by this iframe instance.
+    frame.removeAttribute('src');
+    heading.textContent = '';
+    document.getElementById('media-home-title').focus();
+  };
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a[data-embedded="true"]');
+    if (!link || !home.contains(link)) return;
+    event.preventDefault();
+    // All six links are generated internally and remain under this ingress
+    // session. Refuse any malformed or cross-origin navigation as a defense
+    // against future dashboard changes.
+    const target = new URL(link.getAttribute('href'), window.location.href);
+    if (target.origin !== window.location.origin ||
+        !target.pathname.startsWith(window.location.pathname)) return;
+    heading.textContent = link.getAttribute('data-service-name') || 'Media app';
+    home.hidden = true;
+    view.hidden = false;
+    document.body.classList.add('sso-active');
+    frame.title = heading.textContent;
+    frame.src = target.href;
+  });
+  back.addEventListener('click', showDashboard);
+  // Preserve the old periodic status refresh only while on the dashboard.
+  window.setInterval(() => {
+    if (view.hidden && !document.hidden) window.location.reload();
+  }, 20000);
+
+  // Dedicated HAOS app panel iframe has the same origin as its parent. The
+  // Home Assistant navigation helper fires this event when the user clicks
+  // the *already selected* sidebar app entry. Do not inspect the sidebar DOM
+  // or monkeypatch HA's router: both would depend on private frontend markup.
+  try {
+    const host = window.parent;
+    if (host !== window && host.location.origin === window.location.origin) {
+      const panelPath = host.location.pathname;
+      const onNavigation = () => {
+        if (host.location.pathname === panelPath) showDashboard();
+      };
+      host.addEventListener('location-changed', onNavigation);
+      window.addEventListener('pagehide', () => {
+        host.removeEventListener('location-changed', onNavigation);
+      }, {once: true});
+    }
+  } catch (_) {
+    // Cross-origin previews can still use the visible Dashboard button.
+  }
+})();
+"""
+
+
 def render_services(forwarded_host: str | None) -> str:
     host = linked_host(forwarded_host)
     parts = []
@@ -146,6 +219,7 @@ def render_services(forwarded_host: str | None) -> str:
                 and os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true"):
             path = name.lower() + ("/sso" if name in ("Seerr", "Jellyfin") else "/")
             button = (f'<a class="launch" href="{path}" target="_self" '
+                      f'data-embedded="true" data-service-name="{label}" '
                       f'aria-label="Open {label} through Home Assistant">Open</a>')
         elif host and running:
             path = "/web/" if name == "Jellyfin" else "/"
@@ -209,9 +283,22 @@ class Handler(BaseHTTPRequestHandler):
                          if linked_host(self.headers.get("X-Forwarded-Host")) else
                          "Launch links are only available through Home Assistant ingress "
                          "when it supplies the browser-facing hostname.")
+        sso = os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true"
+        nonce = secrets.token_urlsafe(24) if sso else ""
+        shell_header = (
+            '<section id="media-app-view" class="app-shell" hidden>'
+            '<div class="app-toolbar">'
+            '<button id="media-home-button" type="button">← Dashboard</button>'
+            '<strong id="media-app-name" aria-live="polite"></strong>'
+            '</div><iframe id="media-app-frame" title="Media app" '
+            'referrerpolicy="no-referrer" allow="fullscreen"></iframe>'
+            '</section>' if sso else ""
+        )
+        shell_script = f'<script nonce="{nonce}">{SSO_SHELL_SCRIPT}</script>' if sso else ""
+        refresh = "" if sso else '<meta http-equiv="refresh" content="20">'
         body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta http-equiv="refresh" content="20"><title>HAOS Media Stack</title>
+{refresh}<title>HAOS Media Stack</title>
 <style>
 body {{font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 18px;background:#121923;color:#edf3f9}}
 h1 {{font-size:1.7rem}} h2 {{margin-top:1.8rem}} h3 {{margin-bottom:0.5rem}}
@@ -222,7 +309,17 @@ li .launch {{margin-left:auto;color:#b9d6f4;border:1px solid #52627a;border-radi
 li .launch:focus-visible {{outline:2px solid #b9d6f4;outline-offset:3px}}
 code {{color:#b9d6f4}} em {{font-size:.75rem;color:#8fe3b1;font-style:normal}}
 small {{color:#a9b5bf}}
-</style></head><body><h1>Media Stack</h1>
+[hidden] {{display:none !important}}
+body.sso-active {{overflow:hidden;max-width:none;margin:0;padding:0}}
+.app-shell {{position:fixed;inset:0;z-index:2;display:flex;flex-direction:column;
+    background:#121923;max-width:none;height:100vh;height:100dvh}}
+.app-toolbar {{display:flex;align-items:center;gap:16px;min-height:48px;padding:6px 12px;
+    box-sizing:border-box;border-bottom:1px solid #34404e}}
+.app-toolbar button {{background:#34404e;color:#edf3f9;border:1px solid #52627a;
+    border-radius:8px;padding:9px 12px;font:inherit;cursor:pointer}}
+.app-toolbar button:focus-visible {{outline:2px solid #b9d6f4;outline-offset:2px}}
+#media-app-frame {{display:block;width:100%;flex:1;min-height:0;border:0;background:#121923}}
+</style></head><body><main id="media-home"><h1 id="media-home-title" tabindex="-1">Media Stack</h1>
 <p>One Supervisor app, six independently supervised services.</p>
 {identity_line}
 <p>Automatic provisioning: <strong>{html.escape(provisioning_state())}</strong></p>
@@ -230,16 +327,22 @@ small {{color:#a9b5bf}}
 <ul>{items}</ul>
 <h2>Download activity</h2>
 {render_activity()}<p><small>{html.escape(link_hint)}</small></p>
+</main>{shell_header}{shell_script}
 </body></html>""".encode()
-        self.respond(200, body, "text/html; charset=utf-8")
+        csp = (
+            f"default-src 'none'; script-src 'nonce-{nonce}'; "
+            "style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'"
+            if sso else "default-src 'none'; style-src 'unsafe-inline'"
+        )
+        self.respond(200, body, "text/html; charset=utf-8", csp=csp)
 
-    def respond(self, status: int, body: bytes, kind: str):
+    def respond(self, status: int, body: bytes, kind: str, csp: str | None = None):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+        self.send_header("Content-Security-Policy", csp or "default-src 'none'; style-src 'unsafe-inline'")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

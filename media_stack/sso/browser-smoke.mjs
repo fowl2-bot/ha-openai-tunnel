@@ -9,6 +9,7 @@ import { mkdir } from 'node:fs/promises';
 
 const origin = process.env.MOCK_HA_ORIGIN || 'http://127.0.0.1:18123';
 const ingress = `${origin}/api/hassio_ingress/mocktoken/`;
+const panel = `${origin}/app/media-stack-sso`;
 const apps = [
   ['sonarr', 'Sonarr'], ['radarr', 'Radarr'], ['prowlarr', 'Prowlarr'],
   ['qbittorrent', 'qBittorrent'], ['seerr', 'Seerr'], ['jellyfin', 'Jellyfin'],
@@ -63,29 +64,35 @@ page.on('response', response => {
 page.on('request', request => {
   if (/^https:\/\/sentry\.(?:sonarr\.tv|servarr\.com)\//.test(request.url())) return;
   if (request.url().startsWith('https://image.tmdb.org/')) return;
+  if (request.url() === panel) return;
   if (!request.url().startsWith(origin + '/api/hassio_ingress/mocktoken/')) {
     escaped.push(safeUrl(request.url()));
   }
 });
 
 try {
-  const response = await page.goto(ingress, { waitUntil: 'domcontentloaded' });
-  assert.equal(response?.status(), 200, 'HA ingress dashboard must load');
+  const response = await page.goto(panel, { waitUntil: 'domcontentloaded' });
+  assert.equal(response?.status(), 200, 'HA sidebar panel shell must load');
+  const dashboard = page.frameLocator('#ha-app-iframe');
+  const native = dashboard.frameLocator('#media-app-frame');
+  await dashboard.getByRole('heading', { name: 'Media Stack' }).waitFor();
   for (const [slug, title] of apps) {
     failures.length = 0;
     escaped.length = 0;
     blockedTelemetry.length = 0;
     apiResponses.length = 0;
     try {
-      await page.goto(ingress, { waitUntil: 'domcontentloaded' });
-      const launch = page.getByRole('link', { name: `Open ${title}` });
-    assert.equal(await launch.count(), 1, `Dashboard must link to ${title}`);
-    await launch.click();
-    await page.waitForTimeout(2500);
-    assert(page.url().startsWith(ingress + slug + '/'), `${title}: escaped HA ingress origin: ${page.url()}`);
-    const body = (await page.locator('body').innerText()).slice(0, 300);
-    const header = await page.title();
-    console.log(`${slug}: url=${page.url()} title=${JSON.stringify(header)} body=${JSON.stringify(body)}`);
+      const launch = dashboard.getByRole('link', { name: `Open ${title}` });
+      assert.equal(await launch.count(), 1, `Dashboard must link to ${title}`);
+      await launch.click();
+      await native.locator('body').waitFor({ state: 'visible' });
+      await page.waitForTimeout(2500);
+      const serviceFrame = page.frames().find(f => f.url().startsWith(ingress + slug + '/'));
+      assert(serviceFrame, `${title} did not open inside persistent HA dashboard shell`);
+      assert.equal(page.url(), panel, `${title} changed parent HA sidebar route`);
+      const body = (await native.locator('body').innerText()).slice(0, 300);
+      const header = await serviceFrame.title();
+      console.log(`${slug}: url=${serviceFrame.url()} title=${JSON.stringify(header)} body=${JSON.stringify(body)}`);
     if (apiResponses.length) console.log(`${slug}: browser API responses: ${JSON.stringify(apiResponses.slice(0, 20))}`);
     if (failures.length) console.log(`${slug}: resource and JS errors: ${JSON.stringify(failures.slice(0, 18))}`);
     if (escaped.length) console.log(`${slug}: unexpected outgoing URLs: ${JSON.stringify(escaped.slice(0, 18))}`);
@@ -100,6 +107,14 @@ try {
       `${slug} shows a second login prompt`);
     assert(!/404\s+not found|FailedToLoadTranslationsFromApi|VersionNumber/i.test(body),
       `${slug} renders an untranslated or error page`);
+    // An already-selected HA sidebar entry is a same-route navigation, not
+    // an iframe reload. The dashboard's parent listener must reset the UI.
+    await page.getByRole('button', { name: 'Media Stack SSO' }).click();
+    await dashboard.getByRole('heading', { name: 'Media Stack' }).waitFor();
+    assert(await dashboard.locator('#media-app-view').isHidden(),
+      `${slug}: sidebar reselect did not restore the dashboard`);
+    assert.equal(await dashboard.locator('#media-app-frame').getAttribute('src'), null,
+      `${slug}: reselect left the old native UI running`);
     } catch (error) {
       appFailures.push(`${slug}: ${error.message.slice(0, 700)}`);
       console.error(`WEBKIT FAILURE [${slug}]: ${error.message.slice(0, 700)}`);
