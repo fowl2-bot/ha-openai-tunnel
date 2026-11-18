@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.3 - 2026-11-19
+
+- Jellyfin-first onboarding with a dedicated, managed non-admin playback account.
+- Native Jellyfin Quick Connect approval from the HA-authenticated dashboard.
+- Jellyfin 12 API authentication compatibility and negative pairing/security tests.
+- iPhone WebKit end-to-end checks via pinned Playwright browser container.
+- qBittorrent opens in a protected separate tab for native WebUI compatibility.
+
 ## 0.0.2 - 2026-11-18
 
 - feat(media): return to SSO dashboard on sidebar reselect (#50)
