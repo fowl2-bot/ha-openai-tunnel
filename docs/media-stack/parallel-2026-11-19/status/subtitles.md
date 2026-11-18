@@ -3,6 +3,14 @@
 **Owner:** `work/media-subtitles`, worktree `/data/workspace/haos-media-subtitles`.
 **Coordination target:** `work/media-plugin-runtime`.
 
+## Verified CI — 2026-11-19
+
+- **PASS** both jobs of dedicated workflow: [run 44417792969](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44417792969), head `cb55449`.
+- 20 Python tests, all 6 release artifact SHA256/ZIP checks, plus real disposable Jellyfin 12.4 container.
+- Official Jellyfin Docker runtime loaded Open Subtitles 25, TheIntroDB 1.3.1, TMDb Box Sets 15 and FFmpeg Chromaprint; both full and forced external English subtitles indexed; unauthorized API calls denied; `/MediaSegments/{itemId}` returned 200 (zero segments expected without a known synthetic media identifier); plugin and API state remained healthy after complete container restart; media and sidecar checksums unchanged.
+- Real Docker finding: random loopback host port was **reallocated on `docker restart`**. Smoke now re-reads and validates the port; the first iteration's false failure did not indicate broken Jellyfin plugin persistence.
+- **Not verified:** TheIntroDB nonempty intro segment detection on an identified real episode, native Tizen/iOS UI skip button, real OpenSubtitles account/API downloads and 429 semantics, or the final six-service Nix image on the preview integration branch.
+
 ## Delivered in branch
 
 - Pinned, HTTPS SHA256-verified catalog for OpenSubtitles 25, TheIntroDB 1.3.1,
