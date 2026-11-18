@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.4 - 2026-11-18
+
+- chore(media): prepare tested SSO preview 0.0.3
+- feat(media): Jellyfin-first onboarding and HA-secured native device pairing (#51)
+
 ## 0.0.3 - 2026-11-19
 
 - Jellyfin-first onboarding with a dedicated, managed non-admin playback account.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 - 2026-11-18
+
+- feat(media): Jellyfin-first onboarding and HA-secured native device pairing (#51)
+
 ## 0.1.13 - 2026-11-18
 
 - feat(media): return to SSO dashboard on sidebar reselect (#50)
