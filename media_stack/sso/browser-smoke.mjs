@@ -76,6 +76,19 @@ try {
   const dashboard = page.frameLocator('#ha-app-iframe');
   const native = dashboard.frameLocator('#media-app-frame');
   await dashboard.getByRole('heading', { name: 'Media Stack' }).waitFor();
+  const onboarding = dashboard.getByRole('link', { name: 'Pair a phone or TV' });
+  assert.equal(await onboarding.count(), 1, 'Device onboarding link absent');
+  await onboarding.click();
+  await native.getByRole('heading', { name: 'Connect a phone or TV' }).waitFor();
+  await native.getByRole('textbox', { name: 'Six-digit Quick Connect code' }).waitFor();
+  const managedNotice = await native.locator('body').innerText();
+  assert(managedNotice.includes('Media Stack Viewer') && managedNotice.includes('non-admin'),
+    'Device pairing must identify non-admin playback account');
+  await page.getByRole('button', { name: 'Media Stack SSO' }).click();
+  await dashboard.getByRole('heading', { name: 'Media Stack' }).waitFor();
+  assert(await dashboard.locator('#media-app-view').isHidden(),
+    'HA sidebar reselect did not close device pairing');
+  console.log('Onboarding: server address, non-admin pairing and sidebar return verified');
   for (const [slug, title] of apps) {
     failures.length = 0;
     escaped.length = 0;

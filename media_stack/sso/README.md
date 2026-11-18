@@ -132,3 +132,24 @@ The iOS WebKit smoke now uses a disposable two-frame HA panel emulator that
 checks every native UI opens inside the shell without changing the top-level
 HA route, and that each reselect returns to the dashboard. It also checks the
 native child frame is removed to stop playback and websocket activity.
+
+## Native Jellyfin device sign-in
+
+Jellyfin-native phone and TV players cannot use Home Assistant's web ingress
+session. Instead, the preview provisions a separate **Media Stack Viewer**
+account (non-administrator) after initial library wiring. Only its opaque
+Jellyfin user ID is retained in root-owned private state; its generated strong
+password is never displayed or required on a device. The restricted local
+Jellyfin sign-in broker exposes an HA-admin-only pairing form via ingress.
+Entering the device's six-digit Jellyfin Quick Connect code causes the broker
+to use its root-owned admin secret *server-side* to authorize that Quick Connect
+request for the managed viewer ID, not the administrator ID. CSRF tokens are
+short-lived, single-use, and bound to the verified HA user identity; the form
+requires a same-origin POST. Rate limiting/expiration are enforced by Jellyfin
+for the Quick Connect request. The browser sees no Jellyfin credential.
+
+Native playback needs Jellyfin's authenticated TCP 8096 endpoint; it remains
+unpublished by default in the SSO preview. Enable it in HAOS Network settings
+for a reachable LAN/Tailscale hostname. HA ingress does not substitute for a
+stable server origin on TVs. The provider's native clients keep separate
+sessions and can be individually revoked in Jellyfin's Devices UI.

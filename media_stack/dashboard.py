@@ -284,6 +284,32 @@ class Handler(BaseHTTPRequestHandler):
                          "Launch links are only available through Home Assistant ingress "
                          "when it supplies the browser-facing hostname.")
         sso = os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true"
+        host = linked_host(self.headers.get("X-Forwarded-Host"))
+        server_url = f"http://{host}:8096" if host else None
+        onboarding = ""
+        if sso:
+            native_address = (f'<code>{html.escape(server_url)}</code>' if server_url else
+                              '<code>http://YOUR-HA-HOST:8096</code>')
+            onboarding = (
+                '<section class="onboarding"><h2>Watch with Jellyfin</h2>'
+                '<p>Jellyfin is your library, player and everyday media app. '
+                'The other services run behind it for requests, downloads and organisation.</p>'
+                '<p><a class="primary-link" href="jellyfin/sso" data-embedded="true" '
+                'data-service-name="Jellyfin" aria-label="Watch in Jellyfin">'
+                'Open Jellyfin</a></p>'
+                '<h2>Connect a phone or TV</h2>'
+                '<p>In the Jellyfin app, add this server: '
+                f'{native_address}. Select <strong>Quick Connect</strong> to get a '
+                'six-digit code, then approve it here. The device signs in to a '
+                '<strong>non-admin playback account</strong>.</p>'
+                '<p><a class="primary-link" href="jellyfin/pair" data-embedded="true" '
+                'data-service-name="Connect device" aria-label="Pair a phone or TV">'
+                'Pair a phone or TV</a></p>'
+                '<p><small>For phones and TVs, enable TCP 8096 in this app’s Network '
+                'settings if it is disabled. The address must be reachable by the '
+                'device (LAN or Tailscale). Never forward an unencrypted port '
+                'directly onto the public internet.</small></p></section>'
+            )
         nonce = secrets.token_urlsafe(24) if sso else ""
         shell_header = (
             '<section id="media-app-view" class="app-shell" hidden>'
@@ -307,6 +333,10 @@ li {{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:spa
 li span {{overflow-wrap:anywhere}} small {{color:#bdc9d4}}
 li .launch {{margin-left:auto;color:#b9d6f4;border:1px solid #52627a;border-radius:8px;padding:9px 13px;text-decoration:none;white-space:nowrap}}
 li .launch:focus-visible {{outline:2px solid #b9d6f4;outline-offset:3px}}
+.onboarding {{border:1px solid #536786;border-radius:12px;padding:12px 18px;margin:22px 0}}
+.primary-link {{display:inline-block;border:1px solid #5c9aff;border-radius:8px;
+    padding:10px 14px;color:#e8f0ff;text-decoration:none;background:#274567}}
+.onboarding code {{overflow-wrap:anywhere}}
 code {{color:#b9d6f4}} em {{font-size:.75rem;color:#8fe3b1;font-style:normal}}
 small {{color:#a9b5bf}}
 [hidden] {{display:none !important}}
@@ -323,7 +353,8 @@ body.sso-active {{overflow:hidden;max-width:none;margin:0;padding:0}}
 <p>One Supervisor app, six independently supervised services.</p>
 {identity_line}
 <p>Automatic provisioning: <strong>{html.escape(provisioning_state())}</strong></p>
-<h2>Services</h2>
+{onboarding}
+<h2>Services and diagnostics</h2>
 <ul>{items}</ul>
 <h2>Download activity</h2>
 {render_activity()}<p><small>{html.escape(link_hint)}</small></p>
