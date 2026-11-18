@@ -2,14 +2,25 @@
 # Run only on a Docker CI host with ffmpeg/ffprobe. Nothing touches live HAOS.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-for cmd in docker ffmpeg ffprobe python3 sha256sum; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }; done
+for cmd in docker python3 sha256sum; do command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }; done
 root="$(mktemp -d)"
 container="books-contract-$$"
+tools_container="books-ffmpeg-tools-$$"
 cleanup() {
+  docker rm -f "$tools_container" >/dev/null 2>&1 || true
   docker rm -f "$container" >/dev/null 2>&1 || true
   rm -rf -- "$root"
 }
 trap cleanup EXIT
+# Use content-addressed static FFmpeg/FFprobe binaries, not apt's mutable mirrors.
+# Extract into CI temp storage; no privileged package installs or host mutation.
+mkdir -p "$root/bin"
+ffmpeg_image='mwader/static-ffmpeg:9.0.2-1@sha256:f5d100184884eb3e82b0eb14bb5ebf98da99826ac824989720297fb9ef21c822'
+docker create --name "$tools_container" "$ffmpeg_image" >/dev/null
+docker cp "$tools_container:/ffmpeg" "$root/bin/ffmpeg"
+docker cp "$tools_container:/ffprobe" "$root/bin/ffprobe"
+chmod 755 "$root/bin/ffmpeg" "$root/bin/ffprobe"
+export PATH="$root/bin:$PATH"
 python3 media_stack/experiments/books/fixture.py "$root/generated"
 mkdir -p "$root/jellyfin" "$root/cache"
 find "$root/generated/audiobooks" -type f -exec sha256sum '{}' + | sort > "$root/before.sha256"

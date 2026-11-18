@@ -13,8 +13,8 @@
 ## Work / validation
 
 - Added `contract.py` (read-only Jellyfin native request probe with non-admin enforcement and bounded download request) and local `test_contract.py` HTTP fixture tests including auth denial and progress opt-in guard.
-- Added original-tone `fixture.py`: chaptered 9s M4B and three 3s MP3s, `ffprobe` asserts chapter names; refuses existing/symlink output. Requires FFmpeg (absent from the DawnHA shell container).
-- Added disposable Jellyfin CI integration: pinned official image, read-only media mount, wizard setup, separate Books library, non-admin native Quick Connect approval/redeem, HTTP download auth/stream, chapter extraction, MP3 listing, progress persistence and SHA-256 no-content-write. No Docker or FFmpeg is available **inside this DawnHA dev-shell container**, hence actual Docker test must run in GitHub Actions, not be claimed passing locally.
+- Added original-tone `fixture.py`: chaptered 9s M4B and three 3s MP3s, `ffprobe` asserts chapter names; refuses existing/symlink output. The disposable runner extracts pinned FFmpeg/FFprobe static binaries from Docker; absent from DawnHA shell itself.
+- Added disposable Jellyfin CI integration: pinned official image, read-only media mount, wizard setup, separate Books library, non-admin native Quick Connect approval/redeem, HTTP download auth/stream, chapter extraction, MP3 listing, progress persistence and SHA-256 no-content-write. No Docker is available **inside this DawnHA dev-shell container**, hence actual Docker test must run in GitHub Actions, not be claimed passing locally.
 - Local unit test: `python3 -m unittest discover -s media_stack/experiments/books -v` — **6 passed**.
 
 ## Recommendations / coordination

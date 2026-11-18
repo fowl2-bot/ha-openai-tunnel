@@ -6,10 +6,10 @@ BookPlayer is retained as the player. No Audiobookshelf deployment is required t
 
 ```sh
 python3 -m unittest discover -s media_stack/experiments/books -v
-bash media_stack/experiments/books/run-disposable.sh # Docker + FFmpeg + ffprobe; isolated mount
+bash media_stack/experiments/books/run-disposable.sh # Docker only; pinned static FFmpeg/FFprobe extracted into temporary directory
 ```
 
-The Docker check uses **Jellyfin 12.4** fixed packaging build `12.4.20261026-211555`, pinned to the published multi-architecture manifest digest `sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`. It creates unique original-tone M4B (three chapters) and three tagged MP3s; bootstraps only a disposable Jellyfin; creates a Books library and non-admin account; simulates BookPlayer's native Quick Connect; verifies that a self-approval request is rejected, no-admin native session, download requires authorization (the `Authorization: MediaBrowser ... Token=...` header, not a URL query token), M4B chapters, MP3 listing, persistence of `/UserItems/{id}/UserData`, and SHA-256 immutability of media during the test. Container media is **read-only**. No published credentials, no HAOS host ports/settings changed.
+The Docker check uses **Jellyfin 12.4** fixed packaging build `12.4.20261026-211555`, pinned to the published multi-architecture manifest digest `sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`. Pinned static FFmpeg/FFprobe image: `mwader/static-ffmpeg:9.0.2-1@sha256:f5d100184884eb3e82b0eb14bb5ebf98da99826ac824989720297fb9ef21c822`. It creates unique original-tone M4B (three chapters) and three tagged MP3s; bootstraps only a disposable Jellyfin; creates a Books library and non-admin account; simulates BookPlayer's native Quick Connect; verifies that a self-approval request is rejected, no-admin native session, download requires authorization (the `Authorization: MediaBrowser ... Token=...` header, not a URL query token), M4B chapters, MP3 listing, persistence of `/UserItems/{id}/UserData`, and SHA-256 immutability of media during the test. Container media is **read-only**. No published credentials, no HAOS host ports/settings changed.
 
 Read-only probe against a **test** Jellyfin non-admin account:
 
