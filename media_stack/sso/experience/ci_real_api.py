@@ -70,6 +70,9 @@ def main(root):
     ok('/Startup/Configuration', {'ServerName': 'Synthetic CI Jellyfin', 'UICulture': 'en-US',
                                   'MetadataCountryCode': 'AU', 'PreferredMetadataLanguage': 'en'},
        expected=(204,))
+    # Jellyfin 12.4 startup POST expects a pre-existing user; its GET path
+    # initializes the default first user (see StartupController.GetFirstUser).
+    ok('/Startup/User')
     ok('/Startup/User', {'Name': 'admin', 'Password': admin_password}, expected=(204,))
     ok('/Startup/RemoteAccess', {'EnableRemoteAccess': False, 'EnableAutomaticPortMapping': False}, expected=(204,))
     ok('/Startup/Complete', {}, expected=(204,))
