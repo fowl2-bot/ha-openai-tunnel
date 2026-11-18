@@ -59,12 +59,11 @@ jobs:
           git diff --exit-code -- flake.lock
           nix build -L --show-trace .#mediaImage --out-link result
           docker load -i result
-      # Prototype SSO is intentionally non-blocking until browser/API
-      # integration is validated. Normal published-media-image tests remain
-      # blocking; experimental failures are still visible in step outcomes.
+      # The SSO preview is now released separately and must pass its Docker,
+      # provisioning and iPhone WebKit checks before any media PR can merge.
+      # Never mask an experimental step's failure as a green aggregate job.
       - name: Build isolated six-app HA ingress SSO prototype
         id: sso_build
-        continue-on-error: true
         working-directory: media_stack
         run: |
           nix build -L --show-trace .#ssoPrototypeImage --out-link sso-result
@@ -72,7 +71,6 @@ jobs:
       - name: Install iOS WebKit browser for experimental SSO
         if: steps.sso_build.outcome == 'success'
         id: webkit_setup
-        continue-on-error: true
         run: |
           cd media_stack/sso
           npm install --no-audit --no-fund --no-package-lock
@@ -80,7 +78,6 @@ jobs:
       - name: Exercise experimental HA SSO, native APIs, and iOS WebKit
         if: steps.sso_build.outcome == 'success'
         id: sso_test
-        continue-on-error: true
         env:
           RUN_BROWSER_SSO: ${{ steps.webkit_setup.outcome == 'success' }}
         run: IMAGE_TAG=haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh

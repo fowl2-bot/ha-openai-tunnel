@@ -212,7 +212,7 @@ echo 'Seerr admin session issued from HA identity without password in browser'
 viewer="$(docker exec "$name" cat /data/internal/jellyfin.viewer-id)"
 [[ "$viewer" =~ ^[0-9a-fA-F-]{32,36}$ ]] || { echo 'Missing viewer identity'; exit 1; }
 form="$(client "http://$name:8099/jellyfin/pair")"
-csrf="$(printf '%s' "$form" | python3 -c 'import re,sys; text=sys.stdin.read(); m=re.search(r'name="csrf" value="([a-zA-Z0-9_-]+)"',text); assert m; print(m.group(1))')"
+csrf="$(printf '%s' "$form" | python3 -c 'import re,sys; text=sys.stdin.read(); m=re.search(r"name=\"csrf\" value=\"([a-zA-Z0-9_-]+)\"",text); assert m; print(m.group(1))')"
 [[ -n "$csrf" && "$form" == *'Media Stack Viewer'* ]] || {
   echo 'Pairing form must show the non-admin account'; exit 1;
 }
