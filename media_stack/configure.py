@@ -185,6 +185,13 @@ def main() -> int:
         # services. Converting them back to Forms would bypass HA SSO.
         if not sso_prototype():
             initialize_web_logins()
+        else:
+            # Native TV/mobile Quick Connect must never provision an admin
+            # profile. This idempotent step creates a dedicated playback user.
+            viewer = subprocess.run(["/bin/media-stack-jellyfin-viewer"],
+                                    timeout=45, check=False)
+            if viewer.returncode:
+                raise RuntimeError("Jellyfin playback user provisioning failed")
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0

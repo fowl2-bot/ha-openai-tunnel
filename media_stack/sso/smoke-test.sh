@@ -205,6 +205,67 @@ headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 }
 echo 'Seerr admin session issued from HA identity without password in browser'
 
+# The installed preview sets up a dedicated non-admin Jellyfin account. The
+# native TV/mobile client itself creates the code; an HA administrator enters
+# that code through the trusted ingress broker, which authorizes only the
+# managed playback identity (never the Jellyfin administrator).
+viewer="$(docker exec "$name" cat /data/internal/jellyfin.viewer-id)"
+[[ "$viewer" =~ ^[0-9a-fA-F-]{32,36}$ ]] || { echo 'Missing viewer identity'; exit 1; }
+form="$(client "http://$name:8099/jellyfin/pair")"
+csrf="$(printf '%s' "$form" | python3 -c 'import re,sys; text=sys.stdin.read(); m=re.search(r"name=\"csrf\" value=\"([a-zA-Z0-9_-]+)\"",text); assert m; print(m.group(1))')"
+[[ -n "$csrf" && "$form" == *'Media Stack Viewer'* ]] || {
+  echo 'Pairing form must show the non-admin account'; exit 1;
+}
+code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$code" == 403 ]] || { echo 'Non-admin HA user could open device pairing'; exit 1; }
+code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 \
+  http://127.0.0.1:18099/jellyfin/pair)"
+[[ "$code" == 403 ]] || { echo 'Non-Supervisor peer could reach pairing'; exit 1; }
+
+# Simulate the native Jellyfin client. Its own backend-issued secret remains
+# inside this test and is never shown by the HA browser pairing page.
+quick="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -fsS --max-time 5 -X POST \
+  -H 'Authorization: MediaBrowser Client="Jellyfin TV", Device="Demo TV", DeviceId="ci-tv-12345", Version="1.0"' \
+  "http://$name:8096/QuickConnect/Initiate")"
+quick_code="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Code"])')"
+quick_secret="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Secret"])')"
+[[ "$quick_code" =~ ^[1-9][0-9]{5}$ ]] || { echo 'Native client did not receive six-digit Quick Connect code'; exit 1; }
+
+wrong_origin="$(client -X POST -H 'Origin: https://attacker.example' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$wrong_origin" == 403 ]] || { echo 'Cross-origin pairing attempt accepted'; exit 1; }
+unauthorized="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "code=$quick_code" \
+  -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$unauthorized" == 403 ]] || { echo "Invalid pairing CSRF accepted: $unauthorized"; exit 1; }
+paired="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  "http://$name:8099/jellyfin/pair")"
+[[ "$paired" == *'Device authorized'* ]] || { echo 'Jellyfin pairing failed'; exit 1; }
+replayed="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$replayed" == 403 ]] || { echo 'Pairing token replay accepted'; exit 1; }
+state="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -fsS --max-time 6 \
+  "http://$name:8096/QuickConnect/Connect?secret=$quick_secret")"
+printf '%s' "$state" | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["Authenticated"] is True'
+# Actually redeem the code as the *native* phone/TV client and confirm the
+# account ID is the limited Viewer, never the HA/Jellyfin administrator.
+authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -fsS --max-time 6 -X POST \
+  -H 'Content-Type: application/json' \
+  --data-binary "{\"Secret\":\"$quick_secret\"}" \
+  "http://$name:8096/Users/AuthenticateWithQuickConnect")"
+printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
+echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
+
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"
   sed "s/@MEDIA_CONTAINER@/$name/g" media_stack/sso/mock-ha-ingress.conf > "$mock_conf"
@@ -221,5 +282,11 @@ if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
     sleep 1
   done
   echo 'Testing full iOS Safari/WebKit native UIs and sidebar reselect through simulated HA Core ingress'
-  node media_stack/sso/browser-smoke.mjs
+  # The official pinned Playwright image supplies WebKit and its system libraries.
+  # Reuse it instead of installing host apt dependencies on every CI run.
+  # Host networking reaches only the local disposable HA mock on 127.0.0.1.
+  docker run --rm --network host \
+    --mount "type=bind,src=$PWD,dst=/workspace" --workdir /workspace \
+    mcr.microsoft.com/playwright:v1.56.1-noble \
+    node media_stack/sso/browser-smoke.mjs
 fi

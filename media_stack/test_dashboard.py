@@ -38,10 +38,17 @@ class DashboardTests(unittest.TestCase):
         with patch("dashboard.available", return_value=True), \
              patch.dict("dashboard.os.environ", {"MEDIA_STACK_SONARR_INGRESS": "true"}):
             page = dashboard.render_services("dawnha.local:8123")
-        for service, port in (("sonarr", 8989), ("radarr", 7878), ("prowlarr", 9696), ("qbittorrent", 8080), ("seerr/sso", 5055), ("jellyfin/sso", 8096)):
+        for service, port in (("sonarr", 8989), ("radarr", 7878), ("prowlarr", 9696), ("seerr/sso", 5055), ("jellyfin/sso", 8096)):
             suffix = '' if service.endswith('/sso') else '/'
             self.assertIn(f'href="{service}{suffix}" target="_self"', page)
             self.assertNotIn(f'href="http://dawnha.local:{port}/"', page)
+        # qBittorrent's upstream WebUI assumes parent===self and cannot be
+        # safely nested inside the HA dashboard. Keep HA ingress auth and
+        # explicitly isolate the new tab instead of patching vendor scripts.
+        self.assertIn('href="qbittorrent/" target="_blank"', page)
+        self.assertIn('rel="noopener noreferrer" referrerpolicy="no-referrer"', page)
+        self.assertIn('aria-label="Open qBittorrent in a new tab"', page)
+        self.assertEqual(page.count('data-embedded="true"'), 5)
         self.assertEqual(page.count('class="launch"'), 6)
 
     def test_sso_sidebar_reset_is_scoped_to_parent_route_and_cleans_up(self):

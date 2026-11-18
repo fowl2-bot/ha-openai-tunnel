@@ -69,6 +69,22 @@ page.on('request', request => {
     escaped.push(safeUrl(request.url()));
   }
 });
+// The qBittorrent diagnostics UI intentionally opens in a separate tab:
+// upstream scripts rely on parent === self and cannot run in a nested iframe.
+// Capture errors and URL escapes there, just as we do for embedded apps.
+context.on('page', other => {
+  if (other === page) return;
+  other.on('pageerror', error => failures.push(`popup JS: ${(error.stack || error.message).slice(0, 450)}`));
+  other.on('requestfailed', req => failures.push(`popup network: ${safeUrl(req.url())} (${req.failure()?.errorText})`));
+  other.on('response', res => {
+    if (res.status() >= 400 && !res.url().includes('/favicon'))
+      failures.push(`popup HTTP ${res.status()}: ${safeUrl(res.url())}`);
+  });
+  other.on('request', req => {
+    if (!req.url().startsWith(ingress + 'qbittorrent/'))
+      escaped.push(safeUrl(req.url()));
+  });
+});
 
 try {
   const response = await page.goto(panel, { waitUntil: 'domcontentloaded' });
@@ -76,13 +92,51 @@ try {
   const dashboard = page.frameLocator('#ha-app-iframe');
   const native = dashboard.frameLocator('#media-app-frame');
   await dashboard.getByRole('heading', { name: 'Media Stack' }).waitFor();
+  const onboarding = dashboard.getByRole('link', { name: 'Pair a phone or TV' });
+  assert.equal(await onboarding.count(), 1, 'Device onboarding link absent');
+  await onboarding.click();
+  await native.getByRole('heading', { name: 'Connect a phone or TV' }).waitFor();
+  await native.getByRole('textbox', { name: 'Six-digit Quick Connect code' }).waitFor();
+  const managedNotice = await native.locator('body').innerText();
+  assert(managedNotice.includes('Media Stack Viewer') && managedNotice.includes('non-admin'),
+    'Device pairing must identify non-admin playback account');
+  await page.getByRole('button', { name: 'Media Stack SSO' }).click();
+  await dashboard.getByRole('heading', { name: 'Media Stack' }).waitFor();
+  assert(await dashboard.locator('#media-app-view').isHidden(),
+    'HA sidebar reselect did not close device pairing');
+  console.log('Onboarding: server address, non-admin pairing and sidebar return verified');
   for (const [slug, title] of apps) {
     failures.length = 0;
     escaped.length = 0;
     blockedTelemetry.length = 0;
     apiResponses.length = 0;
     try {
-      const launch = dashboard.getByRole('link', { name: `Open ${title}` });
+      if (slug === 'qbittorrent') {
+        const launch = dashboard.getByRole('link', { name: 'Open qBittorrent in a new tab' });
+        assert.equal(await launch.count(), 1, 'qBittorrent diagnostic launch missing');
+        const opened = context.waitForEvent('page');
+        await launch.click();
+        const popup = await opened;
+        try {
+          await popup.waitForLoadState('domcontentloaded');
+          await popup.waitForTimeout(2500);
+          assert(popup.url().startsWith(ingress + 'qbittorrent/'),
+            'qBittorrent new tab escaped HA ingress');
+          const content = await popup.locator('body').innerText();
+          assert(/qbittorrent|add torrent|transfers/i.test(content),
+            'qBittorrent did not load a functional native UI');
+          assert(!/log in|username.*password/i.test(content),
+            'qBittorrent should not require a second login');
+          assert.equal(failures.length, 0, `qBittorrent JS/network errors: ${failures.join(' | ')}`);
+          assert.equal(escaped.length, 0, `qBittorrent escaped HA ingress: ${escaped.join(' | ')}`);
+          assert.equal(page.url(), panel, 'qBittorrent took over the HA dashboard');
+          console.log('qBittorrent: new-tab HA ingress native UI passed');
+        } finally { await popup.close(); }
+        continue;
+      }
+      const launchName = slug === 'jellyfin'
+        ? 'Watch in Jellyfin' : `Open ${title} through Home Assistant`;
+      const launch = dashboard.getByRole('link', { name: launchName });
       assert.equal(await launch.count(), 1, `Dashboard must link to ${title}`);
       await launch.click();
       await native.locator('body').waitFor({ state: 'visible' });

@@ -1,5 +1,7 @@
 """Prototype-specific security checks that run without Docker."""
 import importlib.util
+from unittest.mock import patch
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -53,6 +55,121 @@ class SeerrNginxRewriteTests(unittest.TestCase):
         self.assertIn("sub_filter '`/api/v1'", conf)
         self.assertIn('/sw.js', conf)
         self.assertIn('sub_filter_once off;', conf)
+
+
+class JellyfinDeviceOnboardingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('jellyfin_viewer', HERE / 'sso/jellyfin-viewer.py')
+        cls.viewer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.viewer)
+        spec = importlib.util.spec_from_file_location('jellyfin_pair', HERE / 'sso/jellyfin-login.py')
+        cls.pair = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.pair)
+
+    def test_viewer_api_uses_supported_jellyfin12_auth_header(self):
+        """Jellyfin 12 rejects X-Emby-Token even after successful login."""
+        from unittest.mock import MagicMock
+        response = MagicMock(status=200)
+        response.read.return_value = b'[]'
+        connection = MagicMock()
+        connection.getresponse.return_value = response
+        token = '0123456789abcdef0123456789abcdef'
+        with patch.object(self.viewer.http.client, 'HTTPConnection', return_value=connection):
+            self.assertEqual(self.viewer.request('GET', '/Users', token=token), [])
+        args, _ = connection.request.call_args
+        self.assertEqual(args[0:2], ('GET', '/Users'))
+        headers = args[3]
+        self.assertEqual(headers['Authorization'],
+                         self.viewer.AUTH_HEADER + f', Token="{token}"')
+        self.assertNotIn('X-Emby-Token', headers)
+
+    def test_quick_connect_authorizes_viewer_with_supported_header(self):
+        from unittest.mock import MagicMock
+        responses = [MagicMock(status=200), MagicMock(status=200)]
+        responses[0].read.return_value = json.dumps({
+            'AccessToken': 'abcdef0123456789abcdef0123456789'}).encode()
+        responses[1].read.return_value = b'true'
+        connection = MagicMock()
+        connection.getresponse.side_effect = responses
+        viewer_id = '152ee2b4-29f9-4785-a922-1898d1a7cbe7'
+        with tempfile.TemporaryDirectory() as root:
+            id_file, secret_file = Path(root) / 'viewer-id', Path(root) / 'password'
+            id_file.write_text(viewer_id)
+            secret_file.write_text('a-private-admin-password-1234')
+            with patch.object(self.pair, 'VIEWER_ID', id_file), \
+                 patch.object(self.pair, 'PASSWORD', secret_file), \
+                 patch.object(self.pair.http.client, 'HTTPConnection', return_value=connection):
+                self.assertTrue(self.pair.authorize_viewer('123456'))
+        calls = connection.request.call_args_list
+        self.assertEqual(len(calls), 2)
+        args, kwargs = calls[1]
+        self.assertIn('userId=' + viewer_id, args[1])
+        self.assertEqual(kwargs['headers']['Authorization'],
+                         'MediaBrowser Client="Media Stack", Device="HA device pairing", '
+                         'DeviceId="ha-pairing", Version="1.0", '
+                         'Token="abcdef0123456789abcdef0123456789"')
+        self.assertNotIn('X-Emby-Token', kwargs['headers'])
+
+    def test_viewer_is_created_once_without_admin_privileges(self):
+        with tempfile.TemporaryDirectory() as root:
+            managed = Path(root) / 'viewer-id'
+            user_id = '152ee2b4-29f9-4785-a922-1898d1a7cbe7'
+            viewer = {'Name': self.viewer.VIEWER_NAME, 'Id': user_id,
+                      'Policy': {'IsAdministrator': False, 'IsDisabled': False}}
+            calls = []
+            def api(method, path, **kwargs):
+                calls.append((method, path))
+                if path == '/Users':
+                    return [] if not managed.exists() else [viewer]
+                if path == '/Users/New':
+                    assert kwargs['payload']['Name'] == self.viewer.VIEWER_NAME
+                    assert len(kwargs['payload']['Password']) >= 32
+                    return viewer
+                self.fail('unexpected Jellyfin call')
+            with patch.object(self.viewer, 'ID_FILE', managed), \
+                 patch.object(self.viewer, 'admin_token', return_value='valid-admin-token'), \
+                 patch.object(self.viewer, 'request', side_effect=api):
+                self.viewer.ensure_viewer()
+                self.viewer.ensure_viewer()
+            self.assertEqual(managed.read_text().strip(), user_id)
+            self.assertEqual(sum(path == '/Users/New' for _, path in calls), 1)
+
+    def test_administrator_or_unmanaged_existing_viewer_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            managed = Path(root) / 'viewer-id'
+            viewer = {'Name': self.viewer.VIEWER_NAME,
+                      'Id': '152ee2b4-29f9-4785-a922-1898d1a7cbe7',
+                      'Policy': {'IsAdministrator': True}}
+            with patch.object(self.viewer, 'ID_FILE', managed), \
+                 patch.object(self.viewer, 'admin_token', return_value='valid-admin-token'), \
+                 patch.object(self.viewer, 'request', return_value=[viewer]):
+                with self.assertRaisesRegex(self.viewer.JellyfinError, 'already exists'):
+                    self.viewer.ensure_viewer()
+                managed.write_text(viewer['Id'])
+                with self.assertRaisesRegex(self.viewer.JellyfinError, 'non-administrator'):
+                    self.viewer.ensure_viewer()
+
+    def test_pairing_csrf_token_is_one_time_and_bound_to_ha_user(self):
+        self.pair.PAIR_TOKENS.clear()
+        token = self.pair.new_pair_token('ha-admin-one')
+        self.assertFalse(self.pair.consume_pair_token(token, 'ha-admin-two'))
+        self.assertFalse(self.pair.consume_pair_token(token, 'ha-admin-one'))
+        token = self.pair.new_pair_token('ha-admin-one')
+        self.assertTrue(self.pair.consume_pair_token(token, 'ha-admin-one'))
+        self.assertFalse(self.pair.consume_pair_token(token, 'ha-admin-one'))
+        with self.pair.PAIR_LOCK:
+            self.pair.PAIR_TOKENS.clear()
+
+    def test_pairing_page_never_exposes_admin_credentials(self):
+        page = self.pair.pair_page('/api/hassio_ingress/mocktoken', 'random-token').decode()
+        self.assertIn('Six-digit Quick Connect code', page)
+        self.assertIn('non-admin', page)
+        self.assertIn('name="csrf"', page)
+        self.assertNotIn('admin-password', page)
+        self.assertIsNotNone(self.pair.PAIR_CODE.fullmatch('123456'))
+        for code in ('000000', '12345', '1234567', '1234ab', '123456\n'):
+            self.assertIsNone(self.pair.PAIR_CODE.fullmatch(code), code)
 
 
 class JellyfinBrokerPathTests(unittest.TestCase):
