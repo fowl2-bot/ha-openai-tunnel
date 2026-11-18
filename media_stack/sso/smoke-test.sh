@@ -20,7 +20,11 @@ mkdir -p "$root/data" "$root/media"
 # without ffmpeg. The generator uses only Python's standard library.
 mkdir -p "$root/media/movies"
 python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.avi"
-profile_fixture=true
+# The launcher deliberately preserves user-provided folders and refuses
+# non-writable media; prepare this test-owned directory with the same
+# root:media(2100)/2775 ownership as a fresh bootstrap creates.
+sudo chown 0:2100 "$root/media/movies"
+sudo chmod 2775 "$root/media/movies"
 echo '{"auto_configure": false}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \

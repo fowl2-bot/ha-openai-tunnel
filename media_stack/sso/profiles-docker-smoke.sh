@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by smoke-test.sh after the disposable real Jellyfin 12 server starts.
 # Uses only HA mock-ingress + Jellyfin's native Quick Connect + playback APIs.
-# Inherited variables: name, net, root, profile_fixture, auth and client().
+# Inherited variables: name, net, root, auth and client().
 # Shell xtrace MUST remain disabled: redeemed native tokens are test secrets.
 set -euo pipefail
 
