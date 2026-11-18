@@ -25,7 +25,8 @@ docker pull "$JELLYFIN_FIXTURE_IMAGE"
 ffmpeg_exec=(docker run --rm --user "$(id -u):$(id -g)" \
   --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg \
   -v "$root/media:/media" "$JELLYFIN_FIXTURE_IMAGE")
-"${ffmpeg_exec[@]}" -hide_banner -muxers | grep -qw chromaprint || {
+muxers="$("${ffmpeg_exec[@]}" -hide_banner -muxers)"
+grep -qw chromaprint <<< "$muxers" || {
   echo 'Pinned Jellyfin FFmpeg has no Chromaprint muxer!' >&2; exit 1;
 }
 "${ffmpeg_exec[@]}" -hide_banner -loglevel error \
