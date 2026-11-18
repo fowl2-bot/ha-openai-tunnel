@@ -1,5 +1,7 @@
 # HAOS media stack — design handoff for Codex
 
+> **Current implementation:** This November 15 design document is historical; the SSO preview is now working. For live architecture and the open Jellyfin native-device onboarding PR, read [the 2026-11-19 session handover](handover-2026-11-19.md) first.
+
 **Status:** design discussion, not a deployed media stack. **Updated:** 2026-11-15.
 
 This repository already contains several HAOS apps and a systemd/cgroup diagnostic app. This proposal is for **Jellyfin + Sonarr/Radarr/Prowlarr + downloader/VPN on the existing Home Assistant OS host**, with configuration defined in GitHub and built reproducibly using Nix. It is *not* a request to move media services to a separate NixOS host.
