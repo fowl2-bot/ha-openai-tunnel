@@ -264,7 +264,7 @@
           bootstrap configurator overview (launcher ssoPrototype)
         ] ++ lib.optionals ssoPrototype [
           pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun jellyfinViewerSetup
-          pluginManager pinnedPluginManifest seerrKeySetup
+          pluginManager seerrKeySetup
         ];
 
         extraCommands = ''
