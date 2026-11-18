@@ -256,7 +256,15 @@ state="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.
   --noproxy '*' -fsS --max-time 6 \
   "http://$name:8096/QuickConnect/Connect?secret=$quick_secret")"
 printf '%s' "$state" | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["Authenticated"] is True'
-echo 'A native Jellyfin client paired successfully as non-admin via HA; invalid/expired CSRF rejected'
+# Actually redeem the code as the *native* phone/TV client and confirm the
+# account ID is the limited Viewer, never the HA/Jellyfin administrator.
+authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -fsS --max-time 6 -X POST \
+  -H 'Content-Type: application/json' \
+  --data-binary "{\"Secret\":\"$quick_secret\"}" \
+  "http://$name:8096/Users/AuthenticateWithQuickConnect")"
+printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
+echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"
