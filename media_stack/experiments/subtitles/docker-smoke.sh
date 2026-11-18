@@ -3,7 +3,7 @@
 # Never runs against HAOS; host port is always randomly assigned on 127.0.0.1.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-: "${JELLYFIN_FIXTURE_IMAGE:=jellyfin/jellyfin:12.4}"
+: "${JELLYFIN_FIXTURE_IMAGE:=jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771}"
 for tool in docker curl jq python3 ffmpeg sha256sum; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
 umask 077
 root="$(mktemp -d)"
@@ -80,20 +80,21 @@ if ! jq -e '.AccessToken | length > 20' <<< "$login" >/dev/null; then
 fi
 jq -r '.AccessToken' <<< "$login" > "$root/token"
 unset login password
+auth_header="$client_header, Token=\"$(cat "$root/token")\""
 
 # Index the generated title, then verify external English + English forced
 # subtitles survive a restart without rewriting any source media/sidecars.
 code="$(curl --silent --output "$root/create-library" --write-out '%{http_code}' --max-time 15 \
-  -X POST -G -H "X-Emby-Token: $(cat "$root/token")" \
+  -X POST -G -H "Authorization: $auth_header" \
   --data-urlencode 'name=Fixture Movies' --data-urlencode 'collectionType=movies' \
   --data-urlencode 'paths=/media/movies' "$base/Library/VirtualFolders")"
 [[ "$code" == 204 || "$code" == 200 ]] || { echo "Library creation failed (HTTP $code)" >&2; exit 1; }
 curl --silent --show-error --fail --max-time 15 -X POST \
-  -H "X-Emby-Token: $(cat "$root/token")" "$base/Library/Refresh" >/dev/null
+  -H "Authorization: $auth_header" "$base/Library/Refresh" >/dev/null
 id=''
 for attempt in $(seq 1 75); do
   code="$(curl --silent --output "$root/items.json" --write-out '%{http_code}' --max-time 3 \
-    -H "X-Emby-Token: $(cat "$root/token")" \
+    -H "Authorization: $auth_header" \
     "$base/Items?Recursive=true&IncludeItemTypes=Movie&Fields=MediaSources&Limit=20" || true)"
   if [[ "$code" == 200 ]]; then
     id="$(jq -er '.Items[] | select(.Name | startswith("Synthetic Movie")) | .Id' "$root/items.json" 2>/dev/null | head -1 || :)"

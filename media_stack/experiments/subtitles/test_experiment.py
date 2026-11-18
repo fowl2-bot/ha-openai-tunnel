@@ -121,7 +121,7 @@ class MockJellyfin(BaseHTTPRequestHandler):
             return self.send_json(200, {'Version': '12.4.0'})
         if self.path == '/mock/provider':
             return self.send_json(429, {'error': 'throttled'})
-        if self.headers.get('X-Emby-Token') != self.users_token or self.should_reject_auth:
+        if f'Token="{self.users_token}"' not in self.headers.get('Authorization', '') or self.should_reject_auth:
             return self.send_json(401, {'error': 'unauthorized'})
         if self.path == '/Plugins':
             return self.send_json(200, [{'Name': n, 'Status': 'Active'} for n in self.plugin_names])

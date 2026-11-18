@@ -36,7 +36,10 @@ def request(base, path, token=None):
         raise ProbeError('URL must be loopback HTTP (avoid sending credentials to LAN/Internet)')
     headers = {'Accept': 'application/json'}
     if token:
-        headers['X-Emby-Token'] = token
+        headers['Authorization'] = (
+            'MediaBrowser Client="Subtitle Probe", Device="CI", '
+            'DeviceId="subtitles-probe", Version="1.0", Token="' + token + '"'
+        )
     try:
         with urlopen(Request(base.rstrip('/') + path, headers=headers), timeout=15) as resp:
             data = resp.read(2_000_000)
