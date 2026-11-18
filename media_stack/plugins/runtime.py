@@ -132,7 +132,8 @@ def verify_installed(path: Path):
     meta = json.loads(meta_path.read_text(encoding='utf-8'))
     if (str(meta.get('guid', '')).lower() != marker.get('guid') or
             meta.get('version') != marker.get('version') or
-            meta.get('targetAbi') != marker.get('target_abi')):
+            meta.get('targetAbi') != marker.get('target_abi') or
+            meta.get('autoUpdate') is not False):
         raise PluginError('Installed plugin identity/ABI was modified')
     return marker
 
@@ -199,8 +200,18 @@ def prepare(p, dest: Path):
         while ancestor != dest:
             ancestor.chmod(0o755)
             ancestor = ancestor.parent
-        with z.open(info) as input_file, child.open('xb') as output:
-            shutil.copyfileobj(input_file, output)
+        if info.filename == 'meta.json':
+            # Jellyfin 12's PluginManifest.AutoUpdate defaults to TRUE when
+            # absent from the ZIP. Explicitly disable updates for Nix pins;
+            # otherwise a catalog refresh can replace our vetted assemblies.
+            meta = json.loads(z.read(info).decode('utf-8'))
+            meta['autoUpdate'] = False
+            with child.open('x', encoding='utf-8') as output:
+                json.dump(meta, output, sort_keys=True)
+                output.write('\n')
+        else:
+            with z.open(info) as input_file, child.open('xb') as output:
+                shutil.copyfileobj(input_file, output)
         child.chmod(0o644)
     record = {'slug': p['slug'], 'guid': p['guid'], 'version': p['version'],
               'archive_sha256': p['sha256'], 'target_abi': p['target_abi'],

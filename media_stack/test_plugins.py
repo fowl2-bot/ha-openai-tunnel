@@ -84,6 +84,7 @@ class PluginsTests(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), original)
         self.assertEqual(self.execute('verify')['verified'], ['report'])
         self.assertTrue((self.managed('report') / 'Plugin.dll').is_file())
+        self.assertIs(json.loads((self.managed('report') / 'meta.json').read_text())['autoUpdate'], False)
 
     def test_umask_027_still_allows_non_root_jellyfin_to_read_plugins(self):
         self.add_plugin(entries={'nested/helper.dll': 'test helper'})
@@ -159,6 +160,11 @@ class PluginsTests(unittest.TestCase):
         doc['status'] = 'Active'
         meta.write_text(json.dumps(doc))
         self.assertEqual(self.execute('verify')['verified'], ['report'])
+        doc['autoUpdate'] = True
+        meta.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(plugin.PluginError, 'identity/ABI'):
+            self.execute('verify')
+        doc['autoUpdate'] = False
         doc['version'] = '1.0.0.0'
         meta.write_text(json.dumps(doc))
         with self.assertRaisesRegex(plugin.PluginError, 'identity/ABI'):
@@ -281,7 +287,7 @@ class SeerrKeyTests(unittest.TestCase):
         self.out = self.internal / 'seerr.key'
 
     def test_admin_cookie_to_settings_key_is_private_and_idempotent(self):
-        secret = 'this-key-is-test-only-1234567890'
+        secret = 'c2VlcnItY2ktdGVzdC1zZWNyZXQta2V5LTEyMzQ1Njc4OTA='
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.server.seen_password = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['password']
@@ -309,7 +315,7 @@ class SeerrKeyTests(unittest.TestCase):
         self.assertEqual(self.out.stat().st_mode & 0o777, 0o600)
         self.assertEqual(seerr_key.store_key(key, self.out), 'preserved')
         with self.assertRaisesRegex(seerr_key.SeerrKeyError, 'rotation'):
-            seerr_key.store_key('different-key-test-1234567890', self.out)
+            seerr_key.store_key('ZGlmZmVyZW50LWtleS1mb3ItY2ktdGVzdA==', self.out)
         self.assertEqual(self.out.read_text().strip(), secret)
 
     def test_missing_secret_or_symlink_never_overwrites(self):

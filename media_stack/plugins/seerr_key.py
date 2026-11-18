@@ -49,7 +49,7 @@ def fetch_key(password: str, port: int = PORT):
             raise SeerrKeyError(f'Seerr settings returned HTTP {result.status}')
         payload = json.loads(result.read(128 * 1024))
         key = payload.get('apiKey')
-        if not isinstance(key, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{24,256}', key):
+        if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9+/]{24,256}={0,2}', key):
             raise SeerrKeyError('Seerr settings returned an invalid API key')
         return key
     except (OSError, ValueError, http.client.HTTPException) as exc:
