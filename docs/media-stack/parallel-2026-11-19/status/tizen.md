@@ -35,7 +35,9 @@ Branch: `work/media-tizen`. Do not deploy to any TV or live HAOS.
   `1006eca0be0560668a66d26d16c853135fcac22eed770a79c204d36858842c55`)
   from release `2026-11-18-2123`. Not an official Store WGT and not deployed.
 - Isolated `.github/workflows/media-tizen.yml` pins upstream commit and tests
-  both independently on GH Actions; check branch/PR run outcomes before merge.
+  both independently on GH Actions. **Verified success:**
+  [run 44412423616](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44412423616),
+  all steps `success`, 2026-11-19. Main implementation commit `90fa69f`.
 
 ## Stream interfaces and requests
 

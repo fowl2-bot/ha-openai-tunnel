@@ -15,8 +15,8 @@ and the TV was off when checked. No TV connections or changes were made.
    Regional/model listing gaps have been reported in
    [jellyfin-tizen #420](https://github.com/jellyfin/jellyfin-tizen/issues/420).
    Do not assume it is listed on this *Australian* Q70A until physically checked.
-2. **Only if not listed or a demonstrated client defect:** use an audited official
-   Jellyfin WGT with [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)
+2. **Only if not listed or a demonstrated client defect:** use an audited WGT built from official
+   Jellyfin source with [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)
    (GPL-3.0, client signing + installation from separate computer). This requires
    Developer Mode, TV address, and an appropriate signing certificate; a Samsung
    login may be necessary. Use a pinned trustworthy artifact and inspect before
