@@ -71,7 +71,20 @@ PY
 
 # Complete wizard only inside this ephemeral container. No HA user credentials.
 # Jellyfin 12 lazily creates its first user when querying /Startup/User.
-curl --silent --show-error --fail --max-time 15 "$base/Startup/User" > "$root/first-user.json"
+user_code=000
+for attempt in $(seq 1 30); do
+  user_code="$(curl --silent --output "$root/first-user.json" --write-out '%{http_code}' \
+    --max-time 4 "$base/Startup/User" || true)"
+  [[ "$user_code" == 200 ]] && break
+  sleep 2
+done
+if [[ "$user_code" != 200 ]]; then
+  echo "Jellyfin 12 first-user initialization failed (HTTP $user_code)" >&2
+  # Redact errors from the disposable server; never include API tokens or secrets.
+  docker logs --tail 35 "$name" 2>&1 | sed -E \
+    's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+  exit 1
+fi
 password="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
 user_response="$(curl --silent --output "$root/startup-user" --write-out '%{http_code}' --max-time 15 \
   -X POST -H 'Content-Type: application/json' --data "$(jq -cn --arg p "$password" '{Name:"ci-admin", Password:$p}')" "$base/Startup/User")"
