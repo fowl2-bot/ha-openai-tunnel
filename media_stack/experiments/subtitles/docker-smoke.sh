@@ -9,6 +9,13 @@ umask 077
 root="$(mktemp -d)"
 name="media-subs-ci-$$"
 cleanup() {
+  local result=$?
+  if [[ "$result" != 0 ]]; then
+    echo "Disposable Jellyfin fixture failed (exit $result)" >&2
+    docker inspect --format 'Docker status={{.State.Status}} exit={{.State.ExitCode}} OOM={{.State.OOMKilled}}' "$name" >&2 || true
+    docker logs --tail 65 "$name" 2>&1 | sed -E \
+      's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2 || true
+  fi
   docker logs "$name" >"$root/server.log" 2>&1 || true
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo 'Subtitle plugin Docker fixture completed (diagnostics not published: disposable private logs)' >> "$GITHUB_STEP_SUMMARY"
@@ -147,13 +154,24 @@ print('Verified standard + forced English subtitles on real Jellyfin 12 media so
 PY
 
 docker restart "$name" >/dev/null
-for attempt in $(seq 1 50); do
-  if curl --silent --fail --max-time 2 "$base/System/Info/Public" > /dev/null; then break; fi
+# Public HTTP 200 precedes full plugin/database readiness; probe authenticated
+# endpoints until loaded again. An unhealthy restart is a hard CI failure.
+restarted=false
+for attempt in $(seq 1 75); do
+  if python3 "$here/probe.py" --url "$base" --token-file "$root/token" \
+    --item-id "$id" --expect-plugin 'Open Subtitles' \
+    --expect-plugin 'TheIntroDB' --expect-plugin 'TMDb Box Sets' \
+    >"$root/restart-probe.json" 2>"$root/restart-error"; then
+    restarted=true
+    break
+  fi
   sleep 2
 done
-python3 "$here/probe.py" --url "$base" --token-file "$root/token" \
-  --item-id "$id" --expect-plugin 'Open Subtitles' \
-  --expect-plugin 'TheIntroDB' --expect-plugin 'TMDb Box Sets'
+if [[ "$restarted" != true ]]; then
+  echo "Jellyfin restart did not recover: $(head -1 "$root/restart-error")" >&2
+  exit 1
+fi
+cat "$root/restart-probe.json"
 [[ "$before" == "$(sha256sum "$media.mp4" "$media.en.srt" "$media.en.forced.srt")" ]] || {
   echo 'Source media or subtitles modified unexpectedly!' >&2; exit 1;
 }
