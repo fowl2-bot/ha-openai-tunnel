@@ -192,6 +192,12 @@ def main() -> int:
                                     timeout=45, check=False)
             if viewer.returncode:
                 raise RuntimeError("Jellyfin playback user provisioning failed")
+            # Obtain Seerr's global key only through its authenticated settings
+            # API, never by scraping or serving its internal settings files.
+            key_provision = subprocess.run(["/bin/media-stack-seerr-key"],
+                                           timeout=45, check=False)
+            if key_provision.returncode:
+                raise RuntimeError("Seerr API key provisioning failed")
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0

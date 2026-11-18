@@ -16,7 +16,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
-echo '{"auto_configure": false}' > "$root/data/options.json"
+echo '{"auto_configure": false, "plugins": ["playback-reporting"]}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
@@ -25,6 +25,18 @@ docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   -p 127.0.0.1:19696:9696 -p 127.0.0.1:18080:8080 \
   -p 127.0.0.1:15055:5055 -p 127.0.0.1:18099:8099 \
   "$image" >/dev/null
+
+# Plugin archive was bundled at Nix build, pinned to Jellyfin 12.4 and applied
+# before runit starts the server. Verify persisted files and exact manifest.
+for attempt in $(seq 1 40); do
+  if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$name" /bin/media-stack-plugins verify
+[[ "$(docker exec "$name" cat /data/jellyfin/plugins/media-stack-playback-reporting/meta.json)" == *'"version": "19.0.0.0"'* ]] || {
+  echo 'Pinned plugin metadata missing from persisted volume' >&2; exit 1;
+}
+echo 'Pinned offline Jellyfin plugin installed and verified before service startup'
 
 specs=('sonarr:18989:8990:v3' 'radarr:17878:7879:v3' 'prowlarr:19696:9697:v1')
 for spec in "${specs[@]}"; do
@@ -186,6 +198,22 @@ state="$(docker exec "$name" cat /data/status/provisioning.json)"
 [[ "$state" == *'"complete"'* ]] || { echo "Unexpected provisioning state: $state" >&2; exit 1; }
 echo 'Full six-app first-run provisioning succeeded under HA SSO image'
 
+# Key sourced from Seerr's authenticated /settings/main API, not its private
+# settings store. Only root in the container may read the result.
+docker exec -i "$name" python3 - <<'PYSEERR'
+from pathlib import Path
+import os, stat, urllib.request
+p = Path('/data/internal/seerr.key')
+assert p.is_file() and not p.is_symlink()
+assert stat.S_IMODE(p.stat().st_mode) == 0o600
+key = p.read_text().strip()
+req = urllib.request.Request('http://127.0.0.1:5056/api/v1/settings/main',
+                             headers={'X-Api-Key': key})
+with urllib.request.urlopen(req, timeout=8) as result:
+    assert result.status == 200
+PYSEERR
+echo 'Seerr global API key retrieved using authenticated administrator API and stored privately'
+
 auth="$(client -X POST -H 'Content-Type: application/json' \
   -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
 if ! printf '%s' "$auth" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert all(j.get(k) for k in ("AccessToken", "ServerId", "UserId"))'; then
@@ -193,6 +221,17 @@ if ! printf '%s' "$auth" | python3 -c 'import json,sys; j=json.load(sys.stdin); 
   exit 1
 fi
 echo 'HA admin can obtain normal Jellyfin client session without password exposure'
+
+# Jellyfin must report a loaded (not just unpacked) plugin over its native
+# administrator API. Neither the plugin nor its auth material is served in HA.
+admin_token="$(printf '%s' "$auth" | python3 -c 'import json,sys; print(json.load(sys.stdin)["AccessToken"])')"
+plugin_status="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -fsS --max-time 8 \
+  -H "Authorization: MediaBrowser Client=\"Media Stack CI\", Device=\"Integration Test\", DeviceId=\"plugin-test\", Version=\"1.0\", Token=\"$admin_token\"" \
+  "http://$name:8096/Plugins")"
+printf '%s' "$plugin_status" | python3 -c 'import json,sys; p=[x for x in json.load(sys.stdin) if x.get("Name")=="Playback Reporting"]; assert len(p)==1,p; assert p[0].get("Status")=="Active",p[0]; assert p[0].get("Version")=="19.0.0.0",p[0]'
+unset plugin_status admin_token
+echo 'Jellyfin 12 native API confirms pinned Playback Reporting plugin loaded and active'
 
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 [[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
@@ -265,6 +304,19 @@ authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16
   "http://$name:8096/Users/AuthenticateWithQuickConnect")"
 printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
 echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
+
+# A container restart must retain the selected plugin on the bind-mounted
+# Jellyfin data directory; no startup network fetch or replacement occurs.
+docker restart "$name" >/dev/null
+for attempt in $(seq 1 60); do
+  if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
+    docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+docker exec "$name" /bin/media-stack-plugins verify >/dev/null
+echo 'Pinned plugin and private credentials survive full container restart'
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"

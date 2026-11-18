@@ -1,0 +1,35 @@
+{
+  "server_abi": "12.4.0.0",
+  "plugins": [
+    {
+      "slug": "playback-reporting",
+      "name": "Playback Reporting",
+      "guid": "5c534381-91a3-43cb-907a-35aa02eb9d2c",
+      "version": "19.0.0.0",
+      "target_abi": "12.0.0.0",
+      "sha256": "6599f6d84406e170a176d5177ddea04af682ddb2f34fe9424392f2a81a511180",
+      "url": "https://repo.jellyfin.org/files/plugin/playback-reporting/playback-reporting_19.0.0.0.zip",
+      "web_injection": false
+    },
+    {
+      "slug": "open-subtitles",
+      "name": "Open Subtitles",
+      "guid": "4b9ed42f-5185-48b5-9803-6ff2989014c4",
+      "version": "25.0.0.0",
+      "target_abi": "12.0.0.0",
+      "sha256": "8f2251ee42067b8ff32a4b3bd373879f3603bf5ebf72ccb4756cee23a51b18b0",
+      "url": "https://repo.jellyfin.org/files/plugin/open-subtitles/open-subtitles_25.0.0.0.zip",
+      "web_injection": false
+    },
+    {
+      "slug": "tmdb-box-sets",
+      "name": "TMDb Box Sets",
+      "guid": "bc4aad2e-d3d0-4725-a5e2-fd07949e5b42",
+      "version": "15.0.0.0",
+      "target_abi": "12.1.0.0",
+      "sha256": "a0a847f3a62f67b745539aa6e2697adfbb0cfbe6a902a30cbaf7462a39eea297",
+      "url": "https://repo.jellyfin.org/files/plugin/tmdb-box-sets/tmdb-box-sets_15.0.0.0.zip",
+      "web_injection": false
+    }
+  ]
+}
