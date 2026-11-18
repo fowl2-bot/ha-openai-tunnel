@@ -1,8 +1,10 @@
 # Media Stack — Home Assistant sign-in preview
 
 **Experimental alternative to Media Stack**, with genuine Home Assistant
-administrator sign-in for the six embedded browser UIs. No user-created
-password, independent login prompts or external identity provider are needed.
+administrator sign-in for the media services. Five native browser UIs stay
+inside the dashboard; qBittorrent opens in its own HA-authenticated tab to
+preserve upstream WebUI compatibility. No user-created password, independent
+login prompts or external identity provider are needed.
 
 For testing, install from the same Home Assistant app repository and open its
 **Media Stack SSO** panel. This is a separate app, with separate configuration
@@ -11,9 +13,12 @@ repository, so there are no package-visibility setup steps. It uses the shared
 `/media/media-stack/` media folder; stop the other Media Stack while testing to
 avoid two sets of download/organizer services working against the same files.
 
-The dashboard remains the navigation shell while browsing native apps. Click
+The dashboard remains the navigation shell for Jellyfin, Seerr and the
+Servarr UIs. qBittorrent launches in a separate browser tab because its
+upstream scripts assume the main page is not inside an iframe; it still
+requires the verified Home Assistant administrator session. Click
 **Media Stack SSO** in the Home Assistant sidebar again to return to the
-six-service dashboard, or use the **Dashboard** button above the active app.
+onboarding dashboard, or use **Dashboard** above an embedded app.
 This uses Home Assistant's same-path navigation event rather than depending on
 its private sidebar DOM structure; the Dashboard button also works in other
 embedded-browser environments.

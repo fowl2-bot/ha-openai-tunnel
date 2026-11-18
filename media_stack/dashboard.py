@@ -215,7 +215,15 @@ def render_services(forwarded_host: str | None) -> str:
     for name, port in SERVICES:
         running = available(port)
         label = html.escape(name)
-        if (running and name in ("Sonarr", "Radarr", "Prowlarr", "qBittorrent", "Seerr", "Jellyfin")
+        if running and name == "qBittorrent" and os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true":
+            # qBittorrent WebUI assumes window.parent === window for its main
+            # page (ClientData and MooTools dialogs). Running in our nested
+            # dashboard iframe breaks its own JS. A new tab retains the HA
+            # ingress guard without rewriting fragile upstream scripts.
+            button = ('<a class="launch" href="qbittorrent/" target="_blank" '
+                      'rel="noopener noreferrer" referrerpolicy="no-referrer" '
+                      'aria-label="Open qBittorrent in a new tab">Open</a>')
+        elif (running and name in ("Sonarr", "Radarr", "Prowlarr", "Seerr", "Jellyfin")
                 and os.environ.get("MEDIA_STACK_SONARR_INGRESS") == "true"):
             path = name.lower() + ("/sso" if name in ("Seerr", "Jellyfin") else "/")
             button = (f'<a class="launch" href="{path}" target="_self" '
