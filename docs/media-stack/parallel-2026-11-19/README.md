@@ -14,6 +14,7 @@ This supersedes the *implementation status* in `../handover-2026-11-19.md` (whic
 - Jellyfin is the **everyday UI**; HA ingress dashboard is for onboarding and diagnostics. Seerr supplies requests/discovery, Servarr and qBittorrent stay behind the scenes.
 - BookPlayer on iOS is the selected audiobook **player**; do not reflexively replace it with the Audiobookshelf app.
 - The current managed playback user is **one shared non-admin Viewer**. No per-person watch-history isolation yet.
+- **Security hold:** embedded Jellyfin Web currently stores an **administrator** bearer token in HA shared-origin localStorage. Never ship unreviewed third-party injected web scripts/plugins with this arrangement or claim per-user web isolation. Disposable CI-only evaluation is permitted; production requires trusted code review and token/origin isolation or a deliberately reduced-privilege session.
 
 ## Parallel assignments: one owner per area
 
