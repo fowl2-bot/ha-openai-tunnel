@@ -7,7 +7,9 @@ asset='Jellyfin.Plugin.JellyfinEnhanced_12.0.0.zip'
 sha='2598d53fef00aa5c234c602cf0ee99ad216b83058d0d8e1d6531405479b9db2c'
 root="$(mktemp -d)"
 name="media-experience-ci-$$"
+sidecar="media-experience-seerr-$$"
 cleanup() {
+  docker rm -f "$sidecar" >/dev/null 2>&1 || true
   docker rm -f "$name" >/dev/null 2>&1 || true
   sudo rm -rf -- "$root" 2>/dev/null || true
 }
@@ -71,3 +73,30 @@ verify
 echo 'JE actual binary survived Jellyfin restart in throwaway persistent config'
 # Host is CI-only; report resource point-in-time, not a claimed production benchmark.
 docker stats --no-stream --format 'CPU={{.CPUPerc}} MEM={{.MemUsage}}' "$name"
+
+# Full contract across actual JE .NET plugin, Jellyfin 12.4 authentication
+# and a strict synthetic Seerr API. No real media/Seerr credentials used.
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/ci_real_api.py "$root"
+docker pull python:3.12-alpine
+docker run -d --name "$sidecar" --network "container:$name" \
+  --security-opt no-new-privileges \
+  --mount "type=bind,src=$root/fixture.json,dst=/tmp/media-experience-ci/fixture.json,readonly" \
+  --mount "type=bind,src=$PWD/media_stack/sso/experience/mock_seerr.py,dst=/tmp/mock_seerr.py,readonly" \
+  python:3.12-alpine python3 -u /tmp/mock_seerr.py >/dev/null
+# Sidecar gets the existing media container's network namespace, so the
+# Jellyfin plugin sees Seerr at loopback:5056 without any extra open ports.
+for i in $(seq 1 30); do
+  [[ "$(docker inspect -f '{{.State.Running}}' "$sidecar")" == true ]] || {
+    docker logs "$sidecar" | tail -40; exit 1;
+  }
+  if docker exec "$sidecar" python3 -c \
+    'import socket; s=socket.create_connection(("127.0.0.1",5056),2); s.close()' 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
+  --jellyfin-url http://127.0.0.1:18096 \
+  --allowed-token-file "$root/ci-allowed-token" \
+  --denied-token-file "$root/ci-denied-token"
+echo 'JE 12 + native Jellyfin 12.4 authentication + Seerr synthetic permissions/request/state: passed'

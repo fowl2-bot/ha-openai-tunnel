@@ -116,6 +116,39 @@ def json_request(url, token, *, method='GET', data=None):
         raise ExperienceError(f'Jellyfin API {method} failed ({type(exc).__name__})') from None
 
 
+
+def login_admin(base_url, password):
+    """Exchange existing root-only Jellyfin admin password for a transient token.
+
+    Reuses the native Jellyfin sign-in flow, never storing or printing the token.
+    """
+    if not 16 <= len(password) <= 512 or '\x00' in password:
+        raise ExperienceError('Invalid Jellyfin administrator password')
+    base_url = loopback(base_url)
+    payload = json.dumps({'Username': 'admin', 'Pw': password}).encode('utf-8')
+    request = Request(base_url + '/Users/AuthenticateByName', data=payload, method='POST',
+                      headers={'Authorization':
+                               'MediaBrowser Client="Media Stack Experience", Device="CI Container", '
+                               'DeviceId="media-stack-experience-ci", Version="1.0.0"',
+                               'Content-Type': 'application/json'})
+    try:
+        with HTTP.open(request, timeout=12) as response:
+            raw = response.read(128 * 1024)
+            if response.status != 200:
+                raise ExperienceError('Jellyfin admin sign-in failed')
+            result = json.loads(raw)
+    except (HTTPError, URLError, json.JSONDecodeError):
+        raise ExperienceError('Jellyfin admin sign-in failed') from None
+    # Never use an ordinary viewer token to update server-wide JE settings.
+    if result.get('User', {}).get('Policy', {}).get('IsAdministrator') is not True:
+        raise ExperienceError('Jellyfin sign-in is not an administrator')
+    token = result.get('AccessToken')
+    if not isinstance(token, str):
+        raise ExperienceError('Jellyfin did not return a token')
+    authorization(token)  # validates input before it can become a header
+    return token
+
+
 def select_plugin(plugins):
     found = [p for p in plugins if p.get('Name') == 'Jellyfin Enhanced'
              and p.get('Status') == 'Active']
@@ -156,12 +189,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--jellyfin-url', default='http://127.0.0.1:8096')
     parser.add_argument('--seerr-url', default='http://127.0.0.1:5056')
-    parser.add_argument('--jellyfin-token-file', required=True)
+    auth = parser.add_mutually_exclusive_group(required=True)
+    auth.add_argument('--jellyfin-token-file')
+    auth.add_argument('--jellyfin-admin-password-file')
     parser.add_argument('--seerr-key-file', required=True)
     parser.add_argument('--apply-disposable', action='store_true')
     args = parser.parse_args()
     try:
-        result = configure(args.jellyfin_url, private_secret(args.jellyfin_token_file),
+        token = (private_secret(args.jellyfin_token_file)
+                 if args.jellyfin_token_file else
+                 login_admin(args.jellyfin_url, private_secret(args.jellyfin_admin_password_file)))
+        result = configure(args.jellyfin_url, token,
                            args.seerr_url, private_secret(args.seerr_key_file),
                            apply=args.apply_disposable)
         print(json.dumps(result, sort_keys=True))

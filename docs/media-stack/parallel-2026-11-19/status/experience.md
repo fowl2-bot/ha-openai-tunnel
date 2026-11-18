@@ -25,7 +25,7 @@ Current shared Quick Connect viewer cannot produce per-person history. Profiles 
 `media_stack/sso/experience/je_seerr.py` is an isolated integration adapter:
 
 - Discovers the active JE 12.x plugin through Jellyfin's authenticated `GET /Plugins` (Jellyfin 12 `Authorization: MediaBrowser` token, not legacy `X-Emby-Token`), obtains live `GET /Plugins/{id}/Configuration`, and preserves every unrelated field in an idempotent update.
-- Configures internal Seerr `http://127.0.0.1:5056` and its global API key **server-side**, via private-file input only. It never prints key values, URL credentials or auth tokens. Independent Jellyfin admin API token also comes from a private file.
+- Configures internal Seerr `http://127.0.0.1:5056` and its global API key **server-side**, via private-file input only. It never prints key values, URL credentials or auth tokens. Jellyfin administrator identity can come from a private token file or, preferably, a transient native token obtained from existing `/data/internal/jellyfin.admin-password`; no new token file is required.
 - Defaults to `DisableScriptInjectionMiddleware=true`, `DisableBrandingMiddleware=true`, `JellyseerrAutoImportUsers=false`, `RecommendationsPageEnabled=false`, `JellyseerrShowSearchResults=false`, no advanced options/issues/4K. Server-side JE proxy may work, but there is **no injected browser UI** in this phase.
 - `--apply-disposable` requires `MEDIA_EXPERIENCE_DISPOSABLE=1` and loopback URLs. No production apply path; plugin-runtime should adapt only after security review and independent CI. A read-only plan is available without the environment switch.
 
@@ -33,18 +33,18 @@ Sample **inside a throwaway test container**, never on DawnHA's live HAOS:
 
 ```sh
 python3 media_stack/sso/experience/je_seerr.py \
-  --jellyfin-token-file /data/internal/ci-jellyfin-admin-token \
-  --seerr-key-file /data/internal/ci-seerr-api-key
+  --jellyfin-admin-password-file /data/internal/jellyfin.admin-password \
+  --seerr-key-file /data/internal/seerr.key
 MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/je_seerr.py \
-  --jellyfin-token-file /data/internal/ci-jellyfin-admin-token \
-  --seerr-key-file /data/internal/ci-seerr-api-key --apply-disposable
+  --jellyfin-admin-password-file /data/internal/jellyfin.admin-password \
+  --seerr-key-file /data/internal/seerr.key --apply-disposable
 ```
 
 `probe.py` separately exercises real `JellyfinEnhanced/jellyseerr/{user-status,search,discover/trending,request,movie/{tmdb}}` endpoints using **two distinct non-admin** identities. Requires a synthetic absent TMDb movie, linked permitted Seerr user and linked denied user. It verifies denial before posting, successful request, state transition, and continued Jellyfin library access. An `outage` mode checks Seerr failure without breaking Jellyfin library reads. Both modes require `MEDIA_EXPERIENCE_DISPOSABLE=1`. Local mock tests validate the probe's contract, **not** plugin functionality.
 
 ## Cross-stream integration requests (do not silently merge)
 
-**plugin-runtime:** Pin the JE **Jellyfin 12** ZIP above with sha256; install as versioned plugin under correct 12.4 data dir with rollback; stage a separate disposable setup. Provision *one* app-private Seerr global key from a supported Seerr admin path (currently **missing**), plus a private Jellyfin admin token for setup. Do not expose either key in browser, config GET from ordinary users, HA dashboard or logs. Call the adapter after plugin loaded and before enabling web injection. Add fresh isolated Docker test for plugin load/API, restart/persistence, failure/rollback. Existing Arrsenal Seerr→Sonarr/Radarr API wiring is separate: do not ask users to copy *arr keys.
+**plugin-runtime:** Pin the JE **Jellyfin 12** ZIP above with sha256; install as versioned plugin under correct 12.4 data dir with rollback; stage a separate disposable setup. Consume plugin-runtime’s now-implemented app-private `/data/internal/seerr.key` from its supported Seerr administrator settings API, and use existing `/data/internal/jellyfin.admin-password` transiently for Jellyfin admin authentication. Do not introduce a duplicate Seerr-key provider or persisted Jellyfin token. Do not expose either key in browser, config GET from ordinary users, HA dashboard or logs. Call the adapter after plugin loaded and before enabling web injection. Add fresh isolated Docker test for plugin load/API, restart/persistence, failure/rollback. Existing Arrsenal Seerr→Sonarr/Radarr API wiring is separate: do not ask users to copy *arr keys.
 
 **profiles:** Per-Jellyfin-user accounts with independent watch histories; import/link Seerr users by **Jellyfin user ID** (not username). Explicitly grant Seerr `REQUEST_MOVIE`/`REQUEST_TV` only to authorized accounts. JE's user import must stay OFF by default. Confirm every browser session using injected JE has **non-admin** Jellyfin token on an isolated origin; an iframe on HA's origin is not sufficient. Protect admin token in HA localStorage even if no script injection is active. Record the user status (`linked`, `unlinked`, `blocked`, `unreachable`) for diagnostics.
 
@@ -54,7 +54,7 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/je_seerr.py \
 
 ## Test state and blockers
 
-- 9 local Python unittest tests pass: plan/no writes; secret file mode+symlink; loopback-only; preserved configuration; fail-closed web injection; fixture request and permission checks; outage and distinct identities.
-- No native Docker/Node/dotnet tools on DawnHA shell. CI now runs pinned JE upstream `ApiSeerrTests` and `SeerrCsrfHandlerTests` against .NET 10, plus a **real official Jellyfin 12.4 Docker plugin binary-load/restart** check. The upstream tests exercise permission code; the real Docker check verifies plugin compatibility, not Seerr connectivity.
-- **Unrun pending new CI:** disposable real Jellyfin 12.4 plugin load; Seerr synthetic request propagation and status; iOS WebKit injected UI; 12.4 native Tizen row behavior; CPU/RAM/startup and provider request comparison; rollback. Need plugin-runtime and profiles stream deliverables first.
-- Security gates: HA shared origin currently exposes Jellyfin admin bearer token to any injected third-party JS; Seerr global key acquisition missing; shared viewer prevents per-user personalization. Do not enable JE web injection or Reco+ in production yet.
+- 10 local Python unittest tests pass: plan/no writes; secret file mode+symlink; loopback-only; preserved configuration; fail-closed web injection; fixture request and permission checks; outage and distinct identities.
+- No native Docker/Node/dotnet tools on DawnHA shell. CI now runs pinned JE upstream `ApiSeerrTests` and `SeerrCsrfHandlerTests` against .NET 10, plus a **real official Jellyfin 12.4 Docker plugin binary-load/restart** check. Latest completed run 44413109011 passed all three steps. The upstream tests exercise permission code; the real Docker check verifies plugin compatibility, not Seerr connectivity.
+- **Already passed:** disposable real Jellyfin 12.4 JE binary load/restart and upstream permission tests. **New CI pending:** synthetic Seerr API request propagation/status via real Jellyfin 12.4/JE, then full Seerr service tests; iOS WebKit injected UI; 12.4 native Tizen row behavior; CPU/RAM/startup and provider request comparison; rollback. Need plugin-runtime and profiles stream deliverables first.
+- Security gates: HA shared origin currently exposes Jellyfin admin bearer token to any injected third-party JS; Seerr key provider exists in plugin-runtime PR #60 but is not yet merged; shared viewer prevents per-user personalization. Do not enable JE web injection or Reco+ in production yet.

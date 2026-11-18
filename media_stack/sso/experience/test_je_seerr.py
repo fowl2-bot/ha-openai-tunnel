@@ -9,7 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from je_seerr import (ExperienceError, configure, desired_configuration,
+from je_seerr import (ExperienceError, configure, login_admin, desired_configuration,
                       loopback, private_secret)
 
 KEY = 'seerr-test-key-never-sent-to-browser-12345'
@@ -20,6 +20,7 @@ PID = 'f79decb0-1111-4444-8888-2bc1022cbead'
 class FakeJellyfin(BaseHTTPRequestHandler):
     config = {}
     writes = []
+    admin = True
 
     def reply(self, status, obj):
         body = json.dumps(obj).encode()
@@ -40,6 +41,13 @@ class FakeJellyfin(BaseHTTPRequestHandler):
         self.reply(404, {'error': 'not found'})
 
     def do_POST(self):
+        if self.path == '/Users/AuthenticateByName':
+            content = self.rfile.read(int(self.headers['Content-Length']))
+            request = json.loads(content)
+            if request.get('Username') != 'admin' or request.get('Pw') != 'long-test-admin-password':
+                return self.reply(401, {})
+            return self.reply(200, {'AccessToken': TOKEN,
+                                    'User': {'Policy': {'IsAdministrator': type(self).admin}}})
         if self.headers.get('Authorization', '').split('Token="')[-1].split('"', 1)[0] != TOKEN:
             return self.reply(401, {'error': 'not authorized'})
         raw = self.rfile.read(int(self.headers['Content-Length']))
@@ -56,6 +64,7 @@ class ExperienceTests(unittest.TestCase):
     def setUp(self):
         FakeJellyfin.config = {'CustomSetting': 'leave as-is', 'JellyseerrEnabled': False}
         FakeJellyfin.writes = []
+        FakeJellyfin.admin = True
 
     def test_secure_configuration_defaults(self):
         cfg = desired_configuration(FakeJellyfin.config, seerr_url='http://127.0.0.1:5056',
@@ -94,6 +103,23 @@ class ExperienceTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(ExperienceError):
                 private_secret(link)
+
+    def test_password_exchange_uses_short_lived_admin_token(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), FakeJellyfin)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}'
+            self.assertEqual(login_admin(base, 'long-test-admin-password'), TOKEN)
+            FakeJellyfin.admin = False
+            with self.assertRaisesRegex(ExperienceError, 'not an administrator'):
+                login_admin(base, 'long-test-admin-password')
+            with self.assertRaises(ExperienceError):
+                login_admin(base, 'wrong-super-secret')
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
     def test_configuration_http_plan_apply_idempotent_and_secret_redaction(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), FakeJellyfin)
