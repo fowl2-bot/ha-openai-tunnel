@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13 - 2026-11-18
+
+- feat(media): return to SSO dashboard on sidebar reselect (#50)
+
 ## 0.1.12 - 2026-11-17
 
 - fix(media): route Seerr status and service worker through HA ingress (#48)
