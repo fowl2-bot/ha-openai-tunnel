@@ -12,6 +12,8 @@ native() {
 
 admin_access="$(printf '%s' "$auth" | python3 -c 'import json,sys; print(json.load(sys.stdin)["AccessToken"])')"
 client_auth='MediaBrowser Client="Media Stack CI", Device="Native profile test", DeviceId="ci-native-profiles", Version="1.0"'
+# The administrator token used by SSO was issued to this exact device ID.
+browser_auth='MediaBrowser Client="Jellyfin Web", Device="HA Browser", DeviceId="ha-ci-test-device-123", Version="12.0.0"'
 
 create_household() {
   local label="$1" form csrf content row
@@ -85,29 +87,27 @@ unknown="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$unknown" == 503 ]] || { echo "Unmanaged identity accepted: HTTP $unknown"; exit 1; }
 
-if [[ "$profile_fixture" == true ]]; then
-  native -X POST -H "Authorization: $client_auth, Token=\"$admin_access\"" \
-    "http://$name:8096/Library/Refresh" >/dev/null
-  media_id=''
-  for _ in $(seq 1 45); do
-    items="$(native -H "Authorization: $client_auth, Token=\"$alice_token\"" \
-      "http://$name:8096/Items?Recursive=true&IncludeItemTypes=Movie&SearchTerm=Profile%20Isolation")"
-    media_id="$(printf '%s' "$items" | python3 -c 'import json,sys; items=json.load(sys.stdin)["Items"]; print(next((item["Id"] for item in items if item["Name"].startswith("Profile Isolation")), ""))')"
-    [[ -n "$media_id" ]] && break
-    sleep 2
-  done
-  [[ -n "$media_id" ]] || { echo 'Disposable movie absent from Jellyfin after scan'; exit 1; }
+native -X POST -H "Authorization: $browser_auth, Token=\"$admin_access\"" \
+  "http://$name:8096/Library/Refresh" >/dev/null
+media_id=''
+for _ in $(seq 1 45); do
+  items="$(native -H "Authorization: $client_auth, Token=\"$alice_token\"" \
+    "http://$name:8096/Items?Recursive=true&IncludeItemTypes=Movie&SearchTerm=Profile%20Isolation")"
+  media_id="$(printf '%s' "$items" | python3 -c 'import json,sys; items=json.load(sys.stdin)["Items"]; print(next((item["Id"] for item in items if item["Name"].startswith("Profile Isolation")), ""))')"
+  [[ -n "$media_id" ]] && break
+  sleep 2
+done
+[[ -n "$media_id" ]] || { echo 'Disposable movie absent from Jellyfin after scan'; exit 1; }
 
-  before="$(native -H "Authorization: $client_auth, Token=\"$bob_token\"" \
-    "http://$name:8096/UserItems/$media_id/UserData")"
-  printf '%s' "$before" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Played") is False'
-  native -X POST -H "Authorization: $client_auth, Token=\"$alice_token\"" \
-    "http://$name:8096/UserPlayedItems/$media_id" >/dev/null
-  alice_data="$(native -H "Authorization: $client_auth, Token=\"$alice_token\"" \
-    "http://$name:8096/UserItems/$media_id/UserData")"
-  bob_data="$(native -H "Authorization: $client_auth, Token=\"$bob_token\"" \
-    "http://$name:8096/UserItems/$media_id/UserData")"
-  printf '%s' "$alice_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is True'
-  printf '%s' "$bob_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is False'
-  echo 'Real Jellyfin per-user played status remained isolated after marking Alice watched'
-fi
+before="$(native -H "Authorization: $client_auth, Token=\"$bob_token\"" \
+  "http://$name:8096/UserItems/$media_id/UserData")"
+printf '%s' "$before" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Played") is False'
+native -X POST -H "Authorization: $client_auth, Token=\"$alice_token\"" \
+  "http://$name:8096/UserPlayedItems/$media_id" >/dev/null
+alice_data="$(native -H "Authorization: $client_auth, Token=\"$alice_token\"" \
+  "http://$name:8096/UserItems/$media_id/UserData")"
+bob_data="$(native -H "Authorization: $client_auth, Token=\"$bob_token\"" \
+  "http://$name:8096/UserItems/$media_id/UserData")"
+printf '%s' "$alice_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is True'
+printf '%s' "$bob_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is False'
+echo 'Real Jellyfin per-user played status remained isolated after marking Alice watched'

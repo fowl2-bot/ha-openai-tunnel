@@ -62,6 +62,22 @@ class JellyfinStub:
         raise AssertionError(f'Unexpected Jellyfin request {method} {path}')
 
 
+class MediaFixtureTests(unittest.TestCase):
+    def test_original_avi_fixture_has_two_indexed_uncompressed_frames(self):
+        import struct
+        spec = importlib.util.spec_from_file_location(
+            'media_fixture', BROKER_FILE.with_name('create-fixture.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        content = module.avi_fixture()
+        self.assertEqual(content[:4], b'RIFF')
+        self.assertEqual(struct.unpack_from('<I', content, 4)[0], len(content) - 8)
+        self.assertEqual(content[8:12], b'AVI ')
+        self.assertIn(b'vidsDIB ', content)
+        self.assertEqual(content.count(b'00db'), 4)  # 2 frame chunks + 2 indexes
+        self.assertIn(b'idx1', content)
+
+
 class ProfileTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

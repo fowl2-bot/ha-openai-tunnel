@@ -14,7 +14,7 @@ Owner branch: `work/media-profiles`; isolated worktree: `/data/workspace/haos-me
 
 - Local `python3 -m unittest discover -s media_stack -p 'test_*.py' -q` — **64 passed**.
 - New in-process HTTP tests cover create/select, two non-admin identities, recorded HA creator, concurrent duplicate attempts, unmanaged casefold collisions, corrupt/versioned/symlinked/hardlinked/over-permissioned state, simulated interruption on atomic replace, wrong-origin, cross-HA-admin identity/action, replay, expiry, malformed codes and disabled/admin/renamed Jellyfin policy.
-- Disposable Docker smoke now includes full native Quick Connect initiation/approval/redemption for shared Viewer plus separately provisioned Alice and Bob accounts, missing/unknown profile and cross-user identity cases, and (when runner has ffmpeg) a locally generated 2-second movie whose watched state must be *isolated by native user token* using Jellyfin 12 `/UserItems/{id}/UserData` + `/UserPlayedItems/{id}`. No actual household media, credentials, or live HAOS writes.
+- Disposable Docker smoke now includes full native Quick Connect initiation/approval/redemption for shared Viewer plus separately provisioned Alice and Bob accounts, missing/unknown profile and cross-user identity cases, and a mandatory stdlib-generated 2-second uncompressed AVI whose watched state must be *isolated by native user token* using Jellyfin 12 `/UserItems/{id}/UserData` + `/UserPlayedItems/{id}`. No actual household media, credentials, or live HAOS writes.
 - Real Docker and iPhone WebKit **not run locally**: DawnHA shell has neither `docker` nor `nix`; require GitHub PR CI before integration and check experimental SSO **step outcome**, not a misleading green aggregate job.
 
 ## Security and integration cautions
@@ -30,3 +30,9 @@ Owner branch: `work/media-profiles`; isolated worktree: `/data/workspace/haos-me
 - Jellyfin 12 SDK documents admin-authorized optional userId: https://typescript-sdk.jellyfin.org/functions/generated-client.AuthenticationApiFp.html
 - Jellyfin native Quick Connect reference: https://jellyfin.org/docs/general/server/quick-connect/
 - Jellyfin 12 UserData API uses per-token `UserItems`/`UserPlayedItems` routes: https://pypi.org/project/jellyfin-py/12.4.1/
+
+
+## CI iteration
+
+- [Run 44412591352](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44412591352) exposed a CI umask fixture defect, fixed without weakening private-file validation.
+- [Run 44412788562](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44412788562) passed both Nix builds, full real native Quick Connect checks, and two distinct native account redemptions. Its WebKit step found the shared profile name was visible only as an HTML dropdown option (not in browser body text); fixed by adding accessible explanatory text outside the selector. The runner had no ffmpeg and therefore skipped watched-state isolation; replaced with a mandatory original uncompressed AVI fixture generator using only the Python standard library. New full run required before integration.

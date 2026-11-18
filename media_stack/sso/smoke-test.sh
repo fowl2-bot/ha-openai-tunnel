@@ -16,18 +16,11 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
-# A tiny synthetic, legally unencumbered movie allows real per-user watch
-# history checks in the disposable Jellyfin library. Never touch real media.
-if command -v ffmpeg >/dev/null 2>&1; then
-  mkdir -p "$root/media/movies"
-  ffmpeg -nostdin -hide_banner -loglevel error -f lavfi \
-    -i 'color=c=black:s=64x64:r=2' -t 2 -c:v mpeg4 -y \
-    "$root/media/movies/Profile Isolation.mkv"
-  profile_fixture=true
-else
-  echo 'ffmpeg unavailable; native pairing checked, history fixture skipped'
-  profile_fixture=false
-fi
+# Always exercise real per-user watch-history isolation, including runners
+# without ffmpeg. The generator uses only Python's standard library.
+mkdir -p "$root/media/movies"
+python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.avi"
+profile_fixture=true
 echo '{"auto_configure": false}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \

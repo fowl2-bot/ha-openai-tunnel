@@ -380,7 +380,8 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
     button{{display:block;background:#5d8dd4;border:0;border-radius:.4rem;color:#fff}}
     </style></head><body><h1>{heading}</h1>
     <p>Open Jellyfin on your device and select <b>Quick Connect</b>.
-    Choose the non-admin playback profile and enter the code shown on that device.</p>
+    Choose the non-admin playback profile and enter the code shown on that device.
+    The default shared profile is <b>Media Stack Viewer</b>.</p>
     {feedback}{form}{create}
     <p><small>Codes expire after 10 minutes. Only pair devices you recognise.
     All Home Assistant administrators can pair any household profile.</small></p>
