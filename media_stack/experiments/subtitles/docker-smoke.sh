@@ -38,6 +38,7 @@ before="$(sha256sum "$media.mp4" "$media.en.srt" "$media.en.forced.srt")"
 
 docker pull "$JELLYFIN_FIXTURE_IMAGE"
 docker run -d --name "$name" \
+  --user "$(id -u):$(id -g)" \
   --security-opt no-new-privileges \
   --pids-limit 256 --memory 1024m --cpus 1 \
   -p 127.0.0.1::8096 \
@@ -61,6 +62,8 @@ assert s['Version'].startswith('12.4'), s
 PY
 
 # Complete wizard only inside this ephemeral container. No HA user credentials.
+# Jellyfin 12 lazily creates its first user when querying /Startup/User.
+curl --silent --show-error --fail --max-time 15 "$base/Startup/User" > "$root/first-user.json"
 password="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
 user_response="$(curl --silent --output "$root/startup-user" --write-out '%{http_code}' --max-time 15 \
   -X POST -H 'Content-Type: application/json' --data "$(jq -cn --arg p "$password" '{Name:"ci-admin", Password:$p}')" "$base/Startup/User")"
