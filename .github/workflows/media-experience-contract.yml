@@ -45,3 +45,11 @@ jobs:
           -p:RestoreLockedMode=true
           --filter 'FullyQualifiedName~ApiSeerrTests|FullyQualifiedName~SeerrCsrfHandlerTests'
           --verbosity normal
+
+  disposable-binary-load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot real Jellyfin 12.4 with pinned JE 12 binary, then restart
+        run: bash media_stack/sso/experience/docker-jellyfin.sh

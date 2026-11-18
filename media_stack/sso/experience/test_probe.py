@@ -30,7 +30,7 @@ class FakeExperience(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        token = self.headers.get('X-Emby-Token')
+        token = self.headers.get('Authorization', '').split('Token="')[-1].split('"', 1)[0]
         path = urlsplit(self.path).path
         if token not in (self.allowed, self.denied):
             return self.reply(401, {})
@@ -53,9 +53,9 @@ class FakeExperience(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.path.endswith('/request'):
             return self.reply(404, {})
-        if self.headers.get('X-Emby-Token') == self.denied:
+        if self.headers.get('Authorization', '').split('Token="')[-1].split('"', 1)[0] == self.denied:
             return self.reply(self.denied_status, {})
-        if self.headers.get('X-Emby-Token') != self.allowed:
+        if self.headers.get('Authorization', '').split('Token="')[-1].split('"', 1)[0] != self.allowed:
             return self.reply(401, {})
         type(self).requests.append(True)
         return self.reply(201, {'id': 91})

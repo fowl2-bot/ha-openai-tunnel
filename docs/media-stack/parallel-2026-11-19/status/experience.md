@@ -24,7 +24,7 @@ Current shared Quick Connect viewer cannot produce per-person history. Profiles 
 
 `media_stack/sso/experience/je_seerr.py` is an isolated integration adapter:
 
-- Discovers the active JE 12.x plugin through Jellyfin's authenticated `GET /Plugins`, obtains live `GET /Plugins/{id}/Configuration`, and preserves every unrelated field in an idempotent update.
+- Discovers the active JE 12.x plugin through Jellyfin's authenticated `GET /Plugins` (Jellyfin 12 `Authorization: MediaBrowser` token, not legacy `X-Emby-Token`), obtains live `GET /Plugins/{id}/Configuration`, and preserves every unrelated field in an idempotent update.
 - Configures internal Seerr `http://127.0.0.1:5056` and its global API key **server-side**, via private-file input only. It never prints key values, URL credentials or auth tokens. Independent Jellyfin admin API token also comes from a private file.
 - Defaults to `DisableScriptInjectionMiddleware=true`, `DisableBrandingMiddleware=true`, `JellyseerrAutoImportUsers=false`, `RecommendationsPageEnabled=false`, `JellyseerrShowSearchResults=false`, no advanced options/issues/4K. Server-side JE proxy may work, but there is **no injected browser UI** in this phase.
 - `--apply-disposable` requires `MEDIA_EXPERIENCE_DISPOSABLE=1` and loopback URLs. No production apply path; plugin-runtime should adapt only after security review and independent CI. A read-only plan is available without the environment switch.
@@ -55,6 +55,6 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/je_seerr.py \
 ## Test state and blockers
 
 - 9 local Python unittest tests pass: plan/no writes; secret file mode+symlink; loopback-only; preserved configuration; fail-closed web injection; fixture request and permission checks; outage and distinct identities.
-- No native Docker/Node/dotnet tools on DawnHA shell. CI runs separate pinned JE upstream `ApiSeerrTests` and `SeerrCsrfHandlerTests` against .NET 10. These test **upstream implementation**, not our runtime build.
-- **Unrun:** disposable real Jellyfin 12.4 plugin load; Seerr synthetic request propagation and status; iOS WebKit injected UI; 12.4 native Tizen row behavior; CPU/RAM/startup and provider request comparison; rollback. Need plugin-runtime and profiles stream deliverables first.
+- No native Docker/Node/dotnet tools on DawnHA shell. CI now runs pinned JE upstream `ApiSeerrTests` and `SeerrCsrfHandlerTests` against .NET 10, plus a **real official Jellyfin 12.4 Docker plugin binary-load/restart** check. The upstream tests exercise permission code; the real Docker check verifies plugin compatibility, not Seerr connectivity.
+- **Unrun pending new CI:** disposable real Jellyfin 12.4 plugin load; Seerr synthetic request propagation and status; iOS WebKit injected UI; 12.4 native Tizen row behavior; CPU/RAM/startup and provider request comparison; rollback. Need plugin-runtime and profiles stream deliverables first.
 - Security gates: HA shared origin currently exposes Jellyfin admin bearer token to any injected third-party JS; Seerr global key acquisition missing; shared viewer prevents per-user personalization. Do not enable JE web injection or Reco+ in production yet.

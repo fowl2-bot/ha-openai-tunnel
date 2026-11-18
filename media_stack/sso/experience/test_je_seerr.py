@@ -30,7 +30,7 @@ class FakeJellyfin(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.headers.get('X-Emby-Token') != TOKEN:
+        if self.headers.get('Authorization', '').split('Token="')[-1].split('"', 1)[0] != TOKEN:
             return self.reply(401, {'error': 'not authorized'})
         if self.path == '/Plugins':
             return self.reply(200, [{'Id': PID, 'Name': 'Jellyfin Enhanced',
@@ -40,7 +40,7 @@ class FakeJellyfin(BaseHTTPRequestHandler):
         self.reply(404, {'error': 'not found'})
 
     def do_POST(self):
-        if self.headers.get('X-Emby-Token') != TOKEN:
+        if self.headers.get('Authorization', '').split('Token="')[-1].split('"', 1)[0] != TOKEN:
             return self.reply(401, {'error': 'not authorized'})
         raw = self.rfile.read(int(self.headers['Content-Length']))
         obj = json.loads(raw)

@@ -14,13 +14,13 @@ from urllib.parse import urlencode
 from urllib.request import Request
 from je_seerr import HTTP
 
-from je_seerr import ExperienceError, loopback, private_secret
+from je_seerr import ExperienceError, loopback, private_secret, authorization
 
 
 def api(base, path, token, body=None):
     payload = None if body is None else json.dumps(body).encode()
     req = Request(base + path, data=payload,
-                  headers={'X-Emby-Token': token, 'Accept': 'application/json',
+                  headers={'Authorization': authorization(token), 'Accept': 'application/json',
                            'Content-Type': 'application/json'},
                   method='POST' if body is not None else 'GET')
     try:

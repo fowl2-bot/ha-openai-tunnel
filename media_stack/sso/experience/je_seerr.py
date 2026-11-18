@@ -87,10 +87,19 @@ def desired_configuration(current, *, seerr_url, seerr_key, safe_web=False):
     return next_config
 
 
+def authorization(token):
+    # Jellyfin 12 does not reliably support legacy X-Emby-Token headers.
+    if not re.fullmatch(r'[A-Za-z0-9._-]{16,4096}', token):
+        raise ExperienceError('Invalid Jellyfin authorization token')
+    return ('MediaBrowser Client="Media Stack Experience", Device="CI Container", '
+            'DeviceId="media-stack-experience-ci", Version="1.0.0", '
+            f'Token="{token}"')
+
+
 def json_request(url, token, *, method='GET', data=None):
     payload = None if data is None else json.dumps(data, separators=(',', ':')).encode()
     request = Request(url, data=payload, method=method, headers={
-        'X-Emby-Token': token,
+        'Authorization': authorization(token),
         'Accept': 'application/json',
         'Content-Type': 'application/json',
     })
