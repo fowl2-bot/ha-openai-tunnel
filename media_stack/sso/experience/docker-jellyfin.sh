@@ -168,5 +168,17 @@ for i in $(seq 1 120); do
   sleep 1
 done
 [[ "$code" == 200 ]] || { echo "Real Seerr never became ready: HTTP $code" >&2; exit 1; }
-MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr.py "$root"
+# Diagnose namespace reachability before attributing a 404/502 to Jellyfin API
+# compatibility. Does not make authenticated requests or log credentials.
+docker exec "$real_seerr" node -e '
+const url="http://127.0.0.1:8096/System/Info/Public";
+fetch(url).then(r=>{console.log("Real Seerr container -> Jellyfin public API: HTTP",r.status);if(r.status!==200)process.exitCode=1})
+.catch(()=>{console.error("Seerr cannot contact Jellyfin public endpoint");process.exitCode=1});'
+if ! MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr.py "$root"; then
+  echo 'Real Seerr first-run diagnostics (redacted; no auth cookies in request log)' >&2
+  docker logs --tail 90 "$real_seerr" 2>&1 \
+    | sed -E 's/(password|apiKey|Token)[":= ]+[^, }]+/\1=[redacted]/Ig' \
+    | grep -Ei 'auth|error|jellyfin|status|invalid|failed|not found' | tail -40 || true
+  exit 1
+fi
 echo 'Official Seerr 3.5.2 E2E contract passed'

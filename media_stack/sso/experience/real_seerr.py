@@ -73,12 +73,18 @@ def main(root):
     require(code, (200,), 'Uninitialized Seerr status')
     if not isinstance(public, dict) or 'apiKey' in public:
         raise ExperienceError('Seerr unauthenticated public settings expose private key')
-    code, _, cookies = request('POST', '/auth/jellyfin', data={
+    code, login_answer, cookies = request('POST', '/auth/jellyfin', data={
         'username': 'admin', 'password': admin_password,
         'hostname': '127.0.0.1', 'port': 8096, 'useSsl': False,
         'serverType': 2, 'email': 'synthetic-admin@example.invalid',
     })
-    require(code, (200,), 'Seerr native Jellyfin initial admin login')
+    if code != 200:
+        # Seerr errors are structured; report only a bounded code token, not
+        # arbitrary upstream text containing credentials/URLs.
+        reason = str(login_answer.get('error', 'unknown')) if isinstance(login_answer, dict) else 'unknown'
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', reason):
+            reason = 'unrecognised'
+        raise ExperienceError(f'Seerr first-run Jellyfin login returned HTTP {code} ({reason})')
     if len(cookies) != 1 or len(cookies[0]) > 4096:
         raise ExperienceError('Seerr did not issue a bounded session cookie')
     cookie = cookies[0]
