@@ -24,10 +24,10 @@ alice_auth='MediaBrowser Client="Jellyfin TV", Device="Alice TV", DeviceId="ci-t
 bob_auth='MediaBrowser Client="Jellyfin iOS", Device="Bob phone", DeviceId="ci-phone-bob-12345", Version="1.0"'
 
 create_household() {
-  local label="$1" form csrf content row
-  form="$(client "http://$name:8099/jellyfin/pair")"
+  local label="$1" owner="$2" form csrf content row
+  form="$(HA_TEST_USER="$owner" client "http://$name:8099/jellyfin/pair")"
   csrf="$(printf '%s' "$form" | python3 -c 'import re,sys; xs=re.findall(r"name=\"csrf\" value=\"([a-zA-Z0-9_-]+)\"",sys.stdin.read()); assert len(xs)==2; print(xs[1])')"
-  content="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
+  content="$(HA_TEST_USER="$owner" client -X POST -H 'Origin: https://dawnha.local:8123' \
     -H 'Content-Type: application/x-www-form-urlencoded' \
     --data-urlencode "csrf=$csrf" --data-urlencode "action=create" \
     --data-urlencode "name=$label" "http://$name:8099/jellyfin/pair")"
@@ -48,8 +48,8 @@ cross_user="$(HA_TEST_USER=another-ha-admin client -o /dev/null -w '%{http_code}
   "http://$name:8099/jellyfin/pair")"
 [[ "$cross_user" == 403 ]] || { echo 'Cross-HA-admin CSRF pairing was accepted'; exit 1; }
 
-read -r alice_key alice_id <<< "$(create_household 'Alice')"
-read -r bob_key bob_id <<< "$(create_household 'Bob')"
+read -r alice_key alice_id <<< "$(create_household 'Alice' 'ha-web-alice')"
+read -r bob_key bob_id <<< "$(create_household 'Bob' 'ha-web-bob')"
 [[ "$alice_id" != "$bob_id" && "$alice_id" != "$viewer" && "$bob_id" != "$viewer" ]] || {
   echo 'Provisioned profiles must be three different Jellyfin accounts'; exit 1;
 }

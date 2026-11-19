@@ -79,11 +79,13 @@ class WebSessionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.webfile = Path(temp.name) / 'jellyfin.web-users.json'
         self.profile = Path(temp.name) / 'jellyfin.profiles.json'
+        self.links = Path(temp.name) / 'jellyfin.web-links.json'
         self.password = Path(temp.name) / 'admin-password'
         self.fake = FakeJellyfin()
         self.patches = [
             patch.object(BROKER, 'WEB_USERS_FILE', self.webfile),
             patch.object(BROKER, 'PROFILES_FILE', self.profile),
+            patch.object(BROKER, 'WEB_LINKS_FILE', self.links),
             patch.object(BROKER, 'PASSWORD', self.password),
             patch.object(BROKER, '_admin_token', return_value='root-only-admin-session'),
             patch.object(BROKER, '_jellyfin_request', side_effect=self.fake.request),
@@ -225,6 +227,147 @@ class WebSessionTests(unittest.TestCase):
             self.assertEqual(body, '')
             self.assertNotIn('root-only-access-token', BROKER.HTML)
             self.assertIn("localStorage.removeItem('jellyfin_credentials')", BROKER.HTML)
+
+    def test_linked_web_and_native_share_exact_jellyfin_user_without_credentials(self):
+        old = BROKER.new_web_session('ha-alice', 'ha-alice-browser-0001')
+        alice = BROKER.create_profile('Alice', 'ha-alice')
+        bob = BROKER.create_profile('Bob', 'ha-bob')
+        self.assertNotEqual(old['UserId'], alice['id'])
+        self.assertRaisesRegex(ValueError, 'unowned', BROKER.link_web_profile, 'ha-bob', alice['key'])
+        self.assertRaisesRegex(ValueError, 'Invalid', BROKER.link_web_profile, 'ha-alice', 'shared')
+        self.assertRaisesRegex(ValueError, 'unowned', BROKER.link_web_profile, 'ha-alice', bob['key'])
+        self.assertFalse(self.links.exists())
+        self.assertEqual(BROKER.link_web_profile('ha-alice', alice['key']), alice)
+        self.assertRaisesRegex(ValueError, 'No active', BROKER.backend_web_authorization, 'ha-alice')
+        merged = BROKER.new_web_session('ha-alice', 'ha-alice-browser-0001')
+        self.assertEqual(merged['UserId'], alice['id'])
+        self.assertEqual(merged['AccessToken'], BROKER.WEB_PLACEHOLDER)
+        self.assertEqual(self.fake.logins[-1], alice['id'])
+        self.assertIn(alice['id'], BROKER.backend_web_authorization('ha-alice'))
+        self.assertEqual(BROKER._load_web_links(), [{'ha_id': 'ha-alice', 'profile_key': alice['key']}])
+        self.assertEqual(stat.S_IMODE(self.links.stat().st_mode), 0o600)
+        self.assertEqual(self.links.stat().st_nlink, 1)
+        self.assertNotIn('Password', self.links.read_text())
+        self.assertNotIn('AccessToken', self.links.read_text())
+        self.assertEqual(BROKER._load_web_users()[0]['id'], old['UserId'],
+                         'Legacy Web history must not be silently reassigned')
+        self.assertEqual(BROKER.link_web_profile('ha-alice', alice['key']), alice)
+        self.assertEqual(BROKER.new_web_session('ha-bob', 'ha-bob-browser-00002')['UserId'] != alice['id'], True)
+        self.assertEqual(BROKER.link_web_profile('ha-bob', bob['key']), bob)
+        self.assertEqual(BROKER.new_web_session('ha-bob', 'ha-bob-browser-00002')['UserId'], bob['id'])
+        self.assertNotEqual(alice['id'], bob['id'])
+        self.assertEqual(self.fake.accounts[alice['id']]['Policy']['IsAdministrator'], False)
+        self.assertEqual(self.fake.accounts[bob['id']]['Policy']['IsAdministrator'], False)
+
+    def test_linked_user_policy_drift_and_ownership_changes_fail_closed(self):
+        alice = BROKER.create_profile('Alice', 'ha-alice')
+        BROKER.link_web_profile('ha-alice', alice['key'])
+        BROKER.new_web_session('ha-alice', 'ha-alice-browser-0001')
+        self.fake.accounts[alice['id']]['Policy']['IsAdministrator'] = True
+        with patch.object(BROKER, 'WEB_POLICY_RECHECK', -1):
+            self.assertRaises(ValueError, BROKER.backend_web_authorization, 'ha-alice')
+        self.assertRaises(ValueError, BROKER.new_web_session, 'ha-alice', 'ha-alice-browser-0001')
+        self.fake.accounts[alice['id']]['Policy']['IsAdministrator'] = False
+        self.fake.accounts[alice['id']]['Policy']['IsDisabled'] = True
+        self.assertRaises(ValueError, BROKER.new_web_session, 'ha-alice', 'ha-alice-browser-0001')
+        self.fake.accounts[alice['id']]['Policy']['IsDisabled'] = False
+        data = json.loads(self.profile.read_text())
+        data['profiles'][0]['created_by'] = 'ha-other'
+        self.profile.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'no longer belongs'):
+            BROKER.new_web_session('ha-alice', 'ha-alice-browser-0001')
+        with patch.object(BROKER, 'WEB_POLICY_RECHECK', -1):
+            with self.assertRaisesRegex(ValueError, 'no longer belongs'):
+                BROKER.backend_web_authorization('ha-alice')
+        self.assertNotIn('ha-alice', BROKER.WEB_SESSIONS)
+
+    def test_link_file_corruption_symlink_hardlink_atomicity_and_duplicate_mapping(self):
+        alice = BROKER.create_profile('Alice', 'ha-alice')
+        BROKER.link_web_profile('ha-alice', alice['key'])
+        original = self.links.read_bytes()
+        self.links.write_text('{"version":2,"links":[]}')
+        self.assertRaisesRegex(ValueError, 'Unsupported', BROKER._load_web_links)
+        self.links.write_text('{"version":1,"links":[')
+        self.assertRaisesRegex(ValueError, 'Corrupt', BROKER._load_web_links)
+        self.links.write_bytes(original)
+        self.links.chmod(0o644)
+        self.assertRaisesRegex(ValueError, 'Unsafe', BROKER._load_web_links)
+        self.links.chmod(0o600)
+        os.link(self.links, self.links.with_name('hardlink'))
+        self.assertRaisesRegex(ValueError, 'Unsafe', BROKER._load_web_links)
+        self.links.with_name('hardlink').unlink()
+        self.links.unlink()
+        self.links.symlink_to(self.profile)
+        with self.assertRaises(OSError):
+            BROKER._load_web_links()
+        self.links.unlink()
+        self.links.write_bytes(original)
+        self.links.chmod(0o600)
+        bad = {'version': 1, 'links': [
+            {'ha_id': 'ha-alice', 'profile_key': alice['key']},
+            {'ha_id': 'ha-bob', 'profile_key': alice['key']}]}
+        self.links.write_text(json.dumps(bad))
+        self.assertRaisesRegex(ValueError, 'duplicate', BROKER._load_web_links)
+        self.links.write_bytes(original)
+        bob = BROKER.create_profile('Bob', 'ha-alice')
+        with patch.object(BROKER.os, 'replace', side_effect=OSError('simulated crash')):
+            self.assertRaisesRegex(OSError, 'simulated crash',
+                                   BROKER.link_web_profile, 'ha-alice', bob['key'])
+        self.assertEqual(BROKER._load_web_links(), [{'ha_id': 'ha-alice', 'profile_key': alice['key']}])
+        self.assertFalse(list(self.links.parent.glob('.jellyfin.web-links.*.tmp')))
+
+    def test_real_http_link_form_self_identity_origin_action_replay_and_device_pairing(self):
+        from urllib.parse import urlencode
+        alice = BROKER.create_profile('Alice', 'ha-alice')
+        bob = BROKER.create_profile('Bob', 'ha-bob')
+        with ThreadingHTTPServer(('127.0.0.1', 0), BROKER.Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 1)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            def send(method, uid='ha-alice', data=None, origin='https://home.test:8123'):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                headers = {'X-Ingress-Path': '/api/hassio_ingress/example',
+                           'X-Media-Ha-User-Id': uid,
+                           'X-Forwarded-Host': 'home.test:8123',
+                           'X-Forwarded-Proto': 'https'}
+                payload = None if data is None else urlencode(data)
+                if payload is not None:
+                    headers.update({'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'})
+                conn.request(method, '/pair', payload, headers)
+                response = conn.getresponse()
+                result = response.status, response.read().decode()
+                conn.close()
+                return result
+            status, page = send('GET')
+            self.assertEqual(status, 200)
+            select = re.search(r'<select id="web-profile"[^>]*>(.*?)</select>', page, re.S)
+            self.assertIsNotNone(select)
+            self.assertIn(alice['key'], select.group(1))
+            self.assertNotIn(bob['key'], select.group(1))
+            csrf = re.findall(r'name="csrf" value="([^"]+)"', page)[2]
+            form = {'csrf': csrf, 'action': 'web-link', 'profile': alice['key']}
+            self.assertEqual(send('POST', uid='ha-bob', data=form)[0], 403)
+            self.assertEqual(send('POST', data=form)[0], 403)
+            form = {**form, 'csrf': re.findall(r'name="csrf" value="([^"]+)"', send('GET')[1])[2]}
+            self.assertEqual(send('POST', data=form, origin='https://evil.test')[0], 403)
+            self.assertEqual(send('POST', data={**form, 'profile': bob['key']})[0], 503)
+            self.assertFalse(self.links.exists())
+            form = {**form, 'csrf': re.findall(r'name="csrf" value="([^"]+)"', send('GET')[1])[2]}
+            self.assertEqual(send('POST', data={**form, 'action': 'pair', 'code': '123456'})[0], 403)
+            form = {**form, 'csrf': re.findall(r'name="csrf" value="([^"]+)"', send('GET')[1])[2]}
+            status, page = send('POST', data=form)
+            self.assertEqual(status, 200)
+            self.assertIn('Web profile linked', page)
+            self.assertIn(alice['key'], page)
+            self.assertEqual(send('POST', data=form)[0], 403)
+            self.assertEqual(BROKER.new_web_session('ha-alice', 'ha-alice-browser-0001')['UserId'], alice['id'])
+            code = BROKER._jellyfin_request('POST', '/QuickConnect/Initiate', device='ha-web-testnative-123')['Code']
+            self.assertEqual(BROKER.authorize_viewer(code, alice['key']), True)
+            self.assertEqual(self.fake.logins[-1], alice['id'])
+            self.assertEqual(send('GET', uid='ha-bob')[0], 200)
+            self.assertEqual(BROKER._load_web_links()[0]['ha_id'], 'ha-alice')
 
     def test_ingress_nginx_proxy_always_replaces_user_credentials(self):
         conf = (HERE / 'sso/jellyfin-ingress.conf').read_text()

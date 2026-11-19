@@ -75,6 +75,66 @@ bad_origin="$(HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://attac
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/sso-token")"
 [[ "$bad_origin" == 403 ]] || { echo "Cross-origin Jellyfin Web bootstrap allowed: $bad_origin"; exit 1; }
 
+# Explicitly bind each HA user's Web session to the *same* household profile
+# previously used by their native TV/phone via Quick Connect. Linking requires
+# a fresh trusted HA identity and a one-use, purpose-bound form token.
+link_form() {
+  local owner="$1" target="$2" page csrf
+  page="$(HA_TEST_USER="$owner" client "http://$name:8099/jellyfin/pair")"
+  csrf="$(printf '%s' "$page" | python3 -c 'import re,sys; p=sys.stdin.read(); ids=re.findall(r"name=\"csrf\" value=\"([^\"]+)\"", p); assert len(ids)==3, "missing self-link form"; print(ids[2])')"
+  printf '%s' "$csrf"
+}
+link_post() {
+  local owner="$1" key="$2" csrf="$3"
+  HA_TEST_USER="$owner" client -X POST -H 'Origin: https://dawnha.local:8123'     -H 'Content-Type: application/x-www-form-urlencoded'     --data-urlencode "csrf=$csrf" --data-urlencode 'action=web-link'     --data-urlencode "profile=$key" "http://$name:8099/jellyfin/pair"
+}
+
+alice_csrf="$(link_form 'ha-web-alice' "$alice_key")"
+# An HA ID cannot use another account's CSRF token. Even with a fresh token,
+# the broker refuses a different creator's profile.
+wrong_csrf="$(HA_TEST_USER=ha-web-bob client -X POST -H 'Origin: https://dawnha.local:8123'   -H 'Content-Type: application/x-www-form-urlencoded'   --data-urlencode "csrf=$alice_csrf" --data-urlencode 'action=web-link'   --data-urlencode "profile=$alice_key" -o /dev/null -w '%{http_code}'   "http://$name:8099/jellyfin/pair")"
+[[ "$wrong_csrf" == 403 ]] || { echo "Cross-HA-user link CSRF accepted: $wrong_csrf"; exit 1; }
+bob_csrf="$(link_form 'ha-web-bob' "$bob_key")"
+impersonation="$(HA_TEST_USER=ha-web-bob client -X POST -H 'Origin: https://dawnha.local:8123'   -H 'Content-Type: application/x-www-form-urlencoded'   --data-urlencode "csrf=$bob_csrf" --data-urlencode 'action=web-link'   --data-urlencode "profile=$alice_key" -o /dev/null -w '%{http_code}'   "http://$name:8099/jellyfin/pair")"
+[[ "$impersonation" == 503 ]] || { echo "Other household user claimed Alice: $impersonation"; exit 1; }
+[[ "$(link_post 'ha-web-alice' "$alice_key" "$(link_form 'ha-web-alice' "$alice_key")")" == *'Web profile linked'* ]] || {
+  echo 'Could not explicitly link Alice native playback to HA Web'; exit 1;
+}
+# Linking immediately invalidates the previous Web-only bearer, not only
+# after policy TTL, and still never exposes a Jellyfin credential in HTML.
+stale="$(HA_TEST_USER=ha-web-alice client -o /dev/null -w '%{http_code}'   "http://$name:8099/jellyfin/Users/Me")"
+[[ "$stale" == 401 ]] || { echo "Old Web bearer survived profile link: HTTP $stale"; exit 1; }
+[[ "$(link_post 'ha-web-bob' "$bob_key" "$(link_form 'ha-web-bob' "$bob_key")")" == *'Web profile linked'* ]] || {
+  echo 'Could not explicitly link Bob native playback to HA Web'; exit 1;
+}
+web_alice="$(web_sign_in 'ha-web-alice')"
+web_bob="$(web_sign_in 'ha-web-bob')"
+printf '%s' "$web_alice" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["UserId"].replace("-", "").lower()==sys.argv[1].replace("-", "").lower()
+assert j["AccessToken"]=="ha-managed-jellyfin-session-v1"
+' "$alice_id"
+printf '%s' "$web_bob" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["UserId"].replace("-", "").lower()==sys.argv[1].replace("-", "").lower()
+assert j["AccessToken"]=="ha-managed-jellyfin-session-v1"
+' "$bob_id"
+web_links="$(docker exec "$name" cat /data/internal/jellyfin.web-links.json)"
+printf '%s' "$web_links" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["version"]==1
+assert sorted((link["ha_id"],link["profile_key"]) for link in j["links"])==sorted([("ha-web-alice",sys.argv[1]),("ha-web-bob",sys.argv[2])])
+assert "AccessToken" not in str(j) and "Password" not in str(j)
+' "$alice_key" "$bob_key"
+for spec in "ha-web-alice:$alice_id" "ha-web-bob:$bob_id"; do
+  IFS=: read -r ha_id uid <<< "$spec"
+  identity="$(web_get "$ha_id" 'Users/Me')"
+  printf '%s' "$identity" | python3 -c 'import json,sys; u=json.load(sys.stdin); assert u["Id"].replace("-","").lower()==sys.argv[1].replace("-","").lower(); assert u["Policy"]["IsAdministrator"] is False' "$uid"
+done
+
 # Query-string keys are stripped before arriving at Jellyfin; Web clients may
 # include a non-secret marker in media URL query strings without bypassing HA.
 if [[ -n "$media_id" ]]; then
@@ -87,14 +147,34 @@ if [[ -n "$media_id" ]]; then
   done
   alice_data="$(web_get 'ha-web-alice' "UserItems/$media_id/UserData")"
   bob_data="$(web_get 'ha-web-bob' "UserItems/$media_id/UserData")"
-  printf '%s' "$alice_data" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Played") is False'
-  printf '%s' "$bob_data" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Played") is False'
-  HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://dawnha.local:8123' -o /dev/null \
-    "http://$name:8099/jellyfin/UserPlayedItems/$media_id"
-  alice_data="$(web_get 'ha-web-alice' "UserItems/$media_id/UserData")"
-  bob_data="$(web_get 'ha-web-bob' "UserItems/$media_id/UserData")"
   printf '%s' "$alice_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is True'
   printf '%s' "$bob_data" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Played"] is False'
+  # Native Bob pauses a movie. The Web account should see precisely the same
+  # resume ticks, while Alice's other account stays unaffected.
+  native -X POST -H "Authorization: $bob_auth, Token=\"$bob_token\"" \
+    -H 'Content-Type: application/json' \
+    --data-binary '{"PlaybackPositionTicks":5000000,"Played":false,"IsFavorite":true}' \
+    "http://$name:8096/UserItems/$media_id/UserData" >/dev/null
+  bob_web="$(web_get 'ha-web-bob' "UserItems/$media_id/UserData")"
+  alice_web="$(web_get 'ha-web-alice' "UserItems/$media_id/UserData")"
+  printf '%s' "$bob_web" | python3 -c 'import json,sys; u=json.load(sys.stdin); assert u["PlaybackPositionTicks"]==5000000; assert u["IsFavorite"] is True'
+  printf '%s' "$alice_web" | python3 -c 'import json,sys; u=json.load(sys.stdin); assert u["Played"] is True; assert u["PlaybackPositionTicks"]!=5000000; assert u["IsFavorite"] is False'
+  # Reverse direction: Web Alice's resume/favorite update appears immediately
+  # on her separately paired native TV (same Jellyfin user ID).
+  HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://dawnha.local:8123' \
+    -H 'Content-Type: application/json' \
+    --data-binary '{"PlaybackPositionTicks":3500000,"IsFavorite":true,"Played":false}' \
+    "http://$name:8099/jellyfin/UserItems/$media_id/UserData" >/dev/null
+  alice_native="$(native -H "Authorization: $alice_auth, Token=\"$alice_token\"" \
+    "http://$name:8096/UserItems/$media_id/UserData")"
+  printf '%s' "$alice_native" | python3 -c 'import json,sys; u=json.load(sys.stdin); assert u["PlaybackPositionTicks"]==3500000; assert u["IsFavorite"] is True; assert u["Played"] is False'
+  # Both the native client and the Web proxy use the same account-dependent
+  # Jellyfin movie recommendations endpoint; content can legitimately be [].
+  native_recs="$(native -H "Authorization: $alice_auth, Token=\"$alice_token\"" \
+    "http://$name:8096/Movies/Recommendations?UserId=$alice_id")"
+  web_recs="$(web_get 'ha-web-alice' "Movies/Recommendations?UserId=$alice_id")"
+  printf '%s' "$native_recs" | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin),list)'
+  [[ "$native_recs" == "$web_recs" ]] || { echo 'Web/native recommendations changed despite identical Jellyfin identity'; exit 1; }
 fi
 
 echo 'HA Web ingress isolation passed: no browser bearer; two non-admin users and per-user watched state'

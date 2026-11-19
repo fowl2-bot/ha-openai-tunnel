@@ -36,3 +36,73 @@ Owner branch: `work/media-profiles`; isolated worktree: `/data/workspace/haos-me
 
 - [Run 44412591352](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44412591352) exposed a CI umask fixture defect, fixed without weakening private-file validation.
 - [Run 44412788562](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44412788562) passed both Nix builds, full real native Quick Connect checks, and two distinct native account redemptions. Its WebKit step found the shared profile name was visible only as an HTML dropdown option (not in browser body text); fixed by adding accessible explanatory text outside the selector. The runner had no ffmpeg and therefore skipped watched-state isolation; replaced with a mandatory original uncompressed AVI fixture generator using only the Python standard library. New full run required before integration.
+
+## 2.2 continuation — linked HA Web/native identity (2026-11-19)
+
+This section supersedes the older Web-SSO security caution above: the 2.2
+branch now keeps Jellyfin access tokens **server-side only**, with a non-secret
+Web compatibility marker, per-HA-user non-admin Quick Connect sessions, and
+nginx `auth_request` enforcing the active Supervisor user identity.
+
+### Opt-in binding
+
+- Previously, HA Web auto-provisioned `Media Stack Web - <hash(HA ID)>` while
+  native devices used separately-created `Media Stack - <label>` users. Those
+  were different Jellyfin user IDs, so watch state did **not** follow a user.
+- The existing `/jellyfin/pair` page now offers **Use this profile for my Web
+  session** only for profiles whose immutable `created_by` matches the current
+  *verified* HA identity. It never accepts an HA ID or Jellyfin `userId` from
+  form data, and cannot choose the shared Viewer for a personal Web account.
+  Another HA administrator still can explicitly **pair** a household member's
+  native device (existing behaviour), but cannot self-bind that household
+  member's profile into their own Web session.
+- A single-use, short-lived, HA-user- and *purpose*-bound CSRF token, strict
+  Origin check, owner policy, exact Jellyfin display name, disabled/admin
+  policy, and a one-to-one uniqueness check gate this self-binding. Rebinding
+  to another of **your own** profiles is explicit, not automatic.
+- Private `jellyfin.web-links.json` v1 maps `{ha_id, profile_key}` only. State
+  is owner-only, no symlinks or hardlinks, same POSIX flock/atomic fsync+rename
+  pattern as existing identity state. A corrupted/version-mismatched or orphaned
+  binding fails closed; it does not fall back to a possibly different account.
+  No existing native profile IDs or Jellyfin passwords are migrated.
+- Linking invalidates the previously cached Web token. Reopen Jellyfin Web via
+  HA SSO: the root-only broker resolves the same Jellyfin ID used by the
+  explicitly paired phone/TV, authenticates via private Quick Connect, and
+  issues **no** reusable bearer to HA browser storage. Future Jellyfin
+  watched/resume/favourite data and Jellyfin-user-based recommendation inputs
+  are now shared because they are keyed to the exact same Jellyfin user ID.
+- Previous Web-only history remains on its original Web-only Jellyfin account;
+  merging it automatically would be destructive/ambiguous. Existing Web users
+  without a binding continue unchanged. The opt-in UI explains that historical
+  data is not auto-migrated.
+
+### Limits and integration
+
+- Only HA **administrators** can currently access the Media Stack ingress. A
+  non-admin HA member cannot link their own profile through this page until a
+  separately authorized, restricted non-admin enrollment surface exists.
+  Being a household member does not imply the ability to self-link.
+- Creation by a household administrator *for a child* does not confer the
+  child's HA identity. The account creator may pair that child's devices but
+  must **not** bind it as their own Web account. Transferring ownership needs
+  a separate verified delegation flow; we intentionally do not allow arbitrary
+  `ha_id` assignments or automatically claim based on display names.
+- Jellyfin's recommendation algorithm is upstream. We validate the same user
+  identity and native/Web recommendation API responses, not a particular
+  personalized ranking (a tiny synthetic library may yield zero suggestions).
+- Existing already-issued Jellyfin administrator tokens from experimental
+  preview installs must still be explicitly revoked in Jellyfin's Devices UI.
+- Work only on this isolated branch and disposable CI. No HAOS live changes,
+  release or unapproved integration merge.
+
+### Tests added
+
+Python unit/HTTP tests cover a legacy Web session transitioning to an explicitly
+linked native household user, distinct Alice/Bob accounts, owner restriction,
+CSRF mismatched HA identity/action/replay/origin, policy drift, strict private
+file validation, atomic failure, bad schema/duplicate link and immediate stale
+Web bearer invalidation. Disposable Docker exercises two native phone/TV Quick
+Connect redemptions, two separate HA Web identities, their explicit binding
+and cross-account attempts, watched status, favourites, bidirectional resume
+positions and Jellyfin's user-dependent recommendations API. Pinned iPhone
+WebKit remains the browser compatibility gate.
