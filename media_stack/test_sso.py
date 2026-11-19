@@ -21,7 +21,7 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
                       "WebUI\\HostHeaderValidation=true\n"
                       "WebUI\\Password_PBKDF2=private-hash-untouched\n")
             path.write_text(source)
-            QBIT.configure(path)
+            QBIT.configure(path, marker=Path(temp) / "sso-managed")
             new = path.read_text()
             self.assertIn("WebUI\\Address=127.0.0.1", new)
             self.assertIn("WebUI\\Port=8081", new)
@@ -29,7 +29,7 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
             self.assertIn("WebUI\\Password_PBKDF2=private-hash-untouched", new)
             self.assertIn("WebUI\\CSRFProtection=true", new)
             self.assertIn("WebUI\\HostHeaderValidation=true", new)
-            QBIT.configure(path)
+            QBIT.configure(path, marker=Path(temp) / "sso-managed")
             self.assertEqual(path.read_text(), new)
 
     def test_unexpected_config_and_symlinks_refused(self):
@@ -37,11 +37,60 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
             path = Path(temp) / "config"
             path.write_text("[Preferences]\nWebUI\\Address=0.0.0.0\n")
             with self.assertRaisesRegex(RuntimeError, "Unexpected"):
-                QBIT.configure(path)
+                QBIT.configure(path, marker=Path(temp) / "sso-managed")
             link = Path(temp) / "symlink"
             link.symlink_to(path)
             with self.assertRaisesRegex(RuntimeError, "Unsafe"):
-                QBIT.configure(link)
+                QBIT.configure(link, marker=Path(temp) / "sso-managed")
+
+    def test_qsettings_restart_normalization_reasserts_loopback_without_touching_secret(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'qBittorrent.conf'
+            marker = Path(temp) / 'sso-managed'
+            path.write_text('[Preferences]\nWebUI\\Address=0.0.0.0\nWebUI\\Port=8080\n'
+                            'WebUI\\LocalHostAuth=false\nWebUI\\CSRFProtection=true\n'
+                            'WebUI\\HostHeaderValidation=true\n'
+                            'WebUI\\Password_PBKDF2=keep-this-hash\n')
+            QBIT.configure(path, marker=marker)
+            self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+            # qBittorrent may serialize '*' or omit default-valued entries.
+            original = path.read_text()
+            path.write_text(original.replace('WebUI\\Address=127.0.0.1', 'WebUI\\Address=*')
+                            .replace('WebUI\\Port=8081\n', '')
+                            .replace('WebUI\\CSRFProtection=true\n', ''))
+            QBIT.configure(path, marker=marker)
+            updated = path.read_text()
+            for key, (expected, _) in QBIT.SETTINGS.items():
+                self.assertIn(key + '=' + expected, updated)
+            self.assertIn('keep-this-hash', updated)
+            self.assertNotIn('WebUI\\Address=*', updated)
+            QBIT.configure(path, marker=marker)
+            self.assertEqual(path.read_text(), updated)
+
+    def test_unknown_or_duplicate_binding_fails_closed_with_no_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'qBittorrent.conf'
+            marker = Path(temp) / 'sso-managed'
+            base = ('[Preferences]\nWebUI\\Address=127.0.0.1\n'
+                    'WebUI\\Port=8081\nWebUI\\LocalHostAuth=false\n'
+                    'WebUI\\CSRFProtection=true\nWebUI\\HostHeaderValidation=true\n')
+            path.write_text(base)
+            QBIT.configure(path, marker=marker)
+            for changed in (base.replace('WebUI\\Address=127.0.0.1', 'WebUI\\Address=10.0.0.2'),
+                            base + 'WebUI\\Address=*\n',
+                            base.replace('WebUI\\Port=8081', 'WebUI\\Port=9999')):
+                path.write_text(changed)
+                with self.assertRaises(RuntimeError):
+                    QBIT.configure(path, marker=marker)
+                self.assertEqual(path.read_text(), changed)
+
+    def test_marker_missing_requires_complete_secure_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'qBittorrent.conf'
+            path.write_text('[Preferences]\nWebUI\\Address=*\nWebUI\\Port=8080\n')
+            with self.assertRaisesRegex(RuntimeError, 'missing'):
+                QBIT.configure(path, marker=Path(temp) / 'sso-managed')
+            self.assertFalse((Path(temp) / 'sso-managed').exists())
 
 
 class SeerrNginxRewriteTests(unittest.TestCase):
