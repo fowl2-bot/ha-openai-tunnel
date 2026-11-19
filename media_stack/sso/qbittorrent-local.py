@@ -23,13 +23,25 @@ def configure(config: Path = CONFIG) -> None:
     original = config.read_text(encoding="utf-8")
     modified = original
     for before, after in REPLACEMENTS.items():
-        if before in modified:
+        key = before.split("=", 1)[0]
+        values = [line.split("=", 1)[1] for line in modified.splitlines()
+                  if line.startswith(key + "=")]
+        if len(values) > 1:
+            raise RuntimeError(f"Duplicate native WebUI setting {key}; refusing insecure SSO")
+        if values:
+            if values[0] == after.split("=", 1)[1]:
+                continue
+            if values[0] != before.split("=", 1)[1]:
+                raise RuntimeError(f"Unexpected native WebUI setting {key}; refusing insecure SSO")
             modified = modified.replace(before, after, 1)
-        elif after not in modified:
-            # Report only the *allowlisted setting name*, never the
-            # password hash or other persisted qBittorrent preferences.
-            setting = before.split("=", 1)[0]
-            raise RuntimeError(f"Unexpected native WebUI setting {setting}; refusing insecure SSO")
+        else:
+            # qBittorrent can elide a preference on graceful shutdown.
+            # Restore the explicit loopback/port before starting again,
+            # never fall back to a potentially exposed default listener.
+            section = "[Preferences]\n"
+            if modified.count(section) != 1:
+                raise RuntimeError("Unexpected qBittorrent preferences section")
+            modified = modified.replace(section, section + after + "\n", 1)
     # qBittorrent's LocalHostAuth flag is counterintuitive:
     # false *disables* the login requirement for loopback; true enables it.
     # Only safe because the WebUI binds 127.0.0.1, with nginx :8080 denying.

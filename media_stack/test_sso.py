@@ -32,11 +32,40 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
             QBIT.configure(path)
             self.assertEqual(path.read_text(), new)
 
+    def test_restores_omitted_bind_and_port_after_qbittorrent_shutdown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "qBittorrent.conf"
+            source = ("[Preferences]\n"
+                      "WebUI\\LocalHostAuth=false\nWebUI\\CSRFProtection=true\n"
+                      "WebUI\\HostHeaderValidation=true\n"
+                      "WebUI\\Password_PBKDF2=private-hash-untouched\n")
+            path.write_text(source)
+            QBIT.configure(path)
+            restored = path.read_text()
+            self.assertIn("WebUI\\Address=127.0.0.1", restored)
+            self.assertIn("WebUI\\Port=8081", restored)
+            self.assertIn("WebUI\\Password_PBKDF2=private-hash-untouched", restored)
+            QBIT.configure(path)
+            self.assertEqual(path.read_text(), restored)
+
+    def test_unsafe_or_duplicate_bind_still_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "qBittorrent.conf"
+            base = ("[Preferences]\nWebUI\\LocalHostAuth=false\n"
+                    "WebUI\\CSRFProtection=true\nWebUI\\HostHeaderValidation=true\n")
+            path.write_text(base + "WebUI\\Address=192.168.1.100\nWebUI\\Port=8081\n")
+            with self.assertRaisesRegex(RuntimeError, "Unexpected native WebUI setting"):
+                QBIT.configure(path)
+            path.write_text(base + "WebUI\\Address=0.0.0.0\n"
+                             "WebUI\\Address=127.0.0.1\n")
+            with self.assertRaisesRegex(RuntimeError, "Duplicate native WebUI setting"):
+                QBIT.configure(path)
+
     def test_unexpected_config_and_symlinks_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "config"
             path.write_text("[Preferences]\nWebUI\\Address=0.0.0.0\n")
-            with self.assertRaisesRegex(RuntimeError, r"Unexpected native WebUI setting WebUI\\Port"):
+            with self.assertRaisesRegex(RuntimeError, "Internal-only WebUI"):
                 QBIT.configure(path)
             link = Path(temp) / "symlink"
             link.symlink_to(path)
