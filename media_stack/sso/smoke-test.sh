@@ -16,7 +16,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
-echo '{"auto_configure": false, "plugins": ["playback-reporting"]}' > "$root/data/options.json"
+echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "theintrodb", "open-subtitles"]}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
@@ -33,6 +33,10 @@ for attempt in $(seq 1 40); do
   sleep 1
 done
 docker exec "$name" /bin/media-stack-plugins verify
+# Must exist before the first request; Jellyfin silently resets malformed
+# plugin XML to JS-injecting defaults unless the launcher enforces a seal.
+docker exec "$name" /bin/media-stack-je-preboot \
+  /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
 [[ "$(docker exec "$name" cat /data/jellyfin/plugins/media-stack-playback-reporting/meta.json)" == *'"version": "19.0.0.0"'* ]] || {
   echo 'Pinned plugin metadata missing from persisted volume' >&2; exit 1;
 }
@@ -200,11 +204,21 @@ done
   docker logs --tail 60 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
   exit 1
 }
+# The server-only JE DLL must never inject JS into the HA-shared origin,
+# regardless of plugin XML flags. Check before enabling any web identity.
+docker exec "$name" python3 - <<'PYJEWEB'
+import urllib.request
+with urllib.request.urlopen('http://127.0.0.1:8096/web/index.html', timeout=8) as response:
+    index = response.read(2 * 1024 * 1024).decode('utf-8')
+assert '/JellyfinEnhanced/script' not in index
+assert '/JellyfinEnhanced/bundle.js' not in index
+after = urllib.request.urlopen('http://127.0.0.1:8096/JellyfinEnhanced/script', timeout=8) if False else None
+PYJEWEB
 echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
 
 # The ordinary app's first-run automation must work in the SSO build, too.
 # This tests the entire media stack, not just mocked HA proxy headers.
-docker exec "$name" sh -ec 'printf "{\"auto_configure\": true, \"plugins\": [\"playback-reporting\"]}\n" >/data/options.json'
+docker exec "$name" sh -ec 'printf "{\"auto_configure\": true, \"plugins\": [\"playback-reporting\", \"jellyfin-enhanced\", \"theintrodb\", \"open-subtitles\"]}\n" >/data/options.json'
 if ! docker exec "$name" /bin/media-stack-configure; then
   echo 'Full automatic provisioning failed under SSO prototype' >&2
   docker logs --tail 90 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig'
@@ -229,6 +243,26 @@ with urllib.request.urlopen(req, timeout=8) as result:
     assert result.status == 200
 PYSEERR
 echo 'Seerr global API key retrieved using authenticated administrator API and stored privately'
+# JE's global Seerr key is a second privileged copy, kept in Jellyfin-only
+# XML mode 0600. The first response and REST config are script-free.
+docker exec "$name" /bin/media-stack-je-preboot \
+  /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
+docker exec "$name" python3 - <<'PYJECONFIG'
+import json, urllib.request
+from pathlib import Path
+from xml.etree import ElementTree as ET
+root = ET.parse('/data/jellyfin/plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml').getroot()
+assert root.findtext('JellyseerrEnabled') == 'true'
+assert root.findtext('JellyseerrApiKey') == Path('/data/internal/seerr.key').read_text().strip()
+for flag in ('DisableScriptInjectionMiddleware', 'DisableBrandingMiddleware'):
+    assert root.findtext(flag) == 'true'
+assert root.findtext('JellyseerrAutoImportUsers') == 'false'
+req=urllib.request.Request('http://127.0.0.1:8096/JellyfinEnhanced/public-config')
+with urllib.request.urlopen(req, timeout=8) as response:
+    assert response.status == 200
+PYJECONFIG
+echo 'Pinned server-only Jellyfin Enhanced active with sealed, private Seerr configuration'
+
 
 auth="$(client -X POST -H 'Content-Type: application/json' \
   -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
@@ -369,6 +403,8 @@ code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0
 [[ "$code" == 000 ]] || { echo "Restart exposed raw qBittorrent backend: HTTP $code" >&2; exit 1; }
 code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/qbittorrent/api/v2/app/version")"
 [[ "$code" == 200 ]] || { echo "qBittorrent HA ingress unavailable after restart: HTTP $code" >&2; exit 1; }
+docker exec "$name" /bin/media-stack-je-preboot \
+  /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
 echo 'Pinned plugin, private Seerr key, qBittorrent loopback isolation and provisioning survive full restart'
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then

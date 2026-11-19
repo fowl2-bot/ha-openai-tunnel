@@ -30,6 +30,48 @@
       "sha256": "a0a847f3a62f67b745539aa6e2697adfbb0cfbe6a902a30cbaf7462a39eea297",
       "url": "https://repo.jellyfin.org/files/plugin/tmdb-box-sets/tmdb-box-sets_15.0.0.0.zip",
       "web_injection": false
+    },
+    {
+      "slug": "jellyfin-enhanced",
+      "name": "Jellyfin Enhanced",
+      "guid": "f69e946a-4b3c-4e9a-8f0a-8d7c1b2c4d9b",
+      "version": "12.16.0.0",
+      "target_abi": "12.0.0.0",
+      "sha256": "91ed7d7576e84fdf9a7c4b17ec43910b6a8ddeb51864397d6c913acb2cf08836",
+      "local_archive": "./plugins/vendor/je-server-only-12.16.0.0.zip",
+      "web_injection": false,
+      "variant": "reviewed-server-only",
+      "source_commit": "321701aeb2f27eee5d9514a8ec8ce87b90074247"
+    },
+    {
+      "slug": "theintrodb",
+      "name": "TheIntroDB",
+      "guid": "c9e41b95-63e4-45e2-9db6-b83df21ae5e7",
+      "version": "1.3.1.0",
+      "target_abi": "12.0.0.0",
+      "sha256": "db9d6b4e9ccfe8fb5a3fcc9c0ad29648366d9ab7e4e5c4f94cab7623674f78cb",
+      "url": "https://github.com/TheIntroDB/jellyfin-plugin/releases/download/v1.3.1.0/theintrodb_1.3.1.0.zip",
+      "web_injection": false
+    },
+    {
+      "slug": "fanart",
+      "name": "Fanart",
+      "guid": "170a157f-ac6c-437a-abdd-ca9c25cebd39",
+      "version": "15.0.0.0",
+      "target_abi": "12.0.0.0",
+      "sha256": "7b51a3525bf9b6c67b7d43c753a80e4443b23d6c5e4e84055b02b72a59e1938d",
+      "url": "https://repo.jellyfin.org/files/plugin/fanart/fanart_15.0.0.0.zip",
+      "web_injection": false
+    },
+    {
+      "slug": "thetvdb",
+      "name": "TheTVDB",
+      "guid": "a677c0da-fac5-4cde-941a-7134223f14c8",
+      "version": "24.0.0.0",
+      "target_abi": "12.0.0.0",
+      "sha256": "6302fba3857bdde8d186dd099fac09ca43247041f531a528a2c788add70a5319",
+      "url": "https://repo.jellyfin.org/files/plugin/thetvdb/thetvdb_24.0.0.0.zip",
+      "web_injection": false
     }
   ]
 }

@@ -31,6 +31,13 @@ SLUG = re.compile(r'^[a-z][a-z0-9-]{1,49}$')
 SHA256 = re.compile(r'^[a-f0-9]{64}$')
 GUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 VERSION = re.compile(r'^\d+\.\d+\.\d+\.\d+$')
+# Jellyfin creates temporary PNGs beside some plugin assemblies.
+# Jellyfin extracts the plugin's embedded icon into its directory, possibly
+# by first creating a randomized temporary PNG. Those are data, not binaries.
+ICON_TEMP = re.compile(r'^jellyfin-plugin-[a-z0-9_-]+\.png(?:\.[a-z0-9]{8}\.[a-z0-9]{3})?$')
+PLUGIN_DIR_MODE = 0o1770  # root-owned, media-group writable, sticky
+JELLYFIN_UID = 2105
+MEDIA_GID = 2100
 
 
 class PluginError(RuntimeError):
@@ -110,10 +117,39 @@ def checksum(path):
     return digest.hexdigest()
 
 
+def is_runtime_icon_temp(p: Path, root: Path) -> bool:
+    # Only Jellyfin-owned, non-executable plugin icon PNGs may vary.
+    if p.parent != root or not ICON_TEMP.fullmatch(p.name):
+        return False
+    st = p.stat(follow_symlinks=False)
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == JELLYFIN_UID and
+            not st.st_mode & 0o111 and st.st_size <= 2 * 1024 * 1024)
+
+
 def plugin_files(path):
     no_symlinks(path)
     return {str(p.relative_to(path)): checksum(p) for p in sorted(path.rglob('*'))
-            if p.is_file() and p.name not in (MARKER, 'meta.json')}
+            if p.is_file() and p.name not in (MARKER, 'meta.json') and
+            not is_runtime_icon_temp(p, path)}
+
+
+def secure_runtime_directory(path: Path, *, apply=False) -> None:
+    # Jellyfin's media group can create temporary files, but the sticky bit
+    # prevents it unlinking root-owned locked assemblies/marker. Other media
+    # services cannot traverse Jellyfin's private /data/jellyfin parent.
+    st = path.stat(follow_symlinks=False)
+    if (not stat.S_ISDIR(st.st_mode) or
+            st.st_uid != (0 if os.geteuid() == 0 else os.geteuid()) or
+            (os.geteuid() == 0 and st.st_gid not in (0, MEDIA_GID)) or
+            stat.S_IMODE(st.st_mode) not in (0o755, PLUGIN_DIR_MODE)):
+        raise PluginError('Unsafe managed plugin directory permissions')
+    if apply:
+        if os.geteuid() == 0:
+            os.chown(path, 0, MEDIA_GID, follow_symlinks=False)
+        path.chmod(PLUGIN_DIR_MODE)
+    elif stat.S_IMODE(st.st_mode) != PLUGIN_DIR_MODE or (
+            os.geteuid() == 0 and st.st_gid != MEDIA_GID):
+        raise PluginError('Managed plugin directory missing sticky runtime permissions')
 
 
 def verify_installed(path: Path):
@@ -223,6 +259,7 @@ def prepare(p, dest: Path):
         os.chown(dest / 'meta.json', 2105, 2100)
     (dest / MARKER).write_text(json.dumps(record, sort_keys=True) + '\n', encoding='utf-8')
     (dest / MARKER).chmod(0o644)
+    secure_runtime_directory(dest, apply=True)
     return record
 
 
@@ -361,7 +398,15 @@ def run(command, options, bundle_file, *, data=DATA):
         os.chown(plugins, 2105, 2100)
     recover(plugins)
     detect_collisions(plugins, known, selection)
+    if command == 'apply':
+        # Migrate 0755 locked folders from earlier preview images after
+        # checking their pinned hashes, before starting Jellyfin.
+        for path in managed_folders(plugins):
+            verify_installed(path)
+            secure_runtime_directory(path, apply=True)
     if command == 'verify':
+        for path in managed_folders(plugins):
+            secure_runtime_directory(path)
         seen = {p.name[len(MANAGED):]: verify_installed(p) for p in managed_folders(plugins)}
         if set(seen) != set(selection):
             raise PluginError('Installed plugins differ from requested set')

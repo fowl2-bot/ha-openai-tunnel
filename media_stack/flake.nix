@@ -81,11 +81,26 @@
       pinnedPluginManifest = pkgs.writeText "media-stack-pinned-jellyfin-plugins.json"
         (builtins.toJSON (pluginDefinitions // {
           plugins = map (plugin: plugin // {
-            archive = "${pkgs.fetchurl { inherit (plugin) url; sha256 = plugin.sha256; }}";
+            archive = if plugin.slug == "jellyfin-enhanced" then
+              "${./plugins/vendor/je-server-only-12.16.0.0.zip}"
+            else "${pkgs.fetchurl { inherit (plugin) url; sha256 = plugin.sha256; }}";
           }) pluginDefinitions.plugins;
         }));
       pluginManager = pkgs.writeShellScriptBin "media-stack-plugins" ''
         exec ${pkgs.python3}/bin/python3 ${./plugins/runtime.py} "$@"
+      '';
+
+      # This opt-in server-only JE build is source-attested. Sealing the
+      # Jellyfin-owned XML happens *before runit*, never after its first HTTP
+      # response. The patched assembly has no browser injection registrations.
+      jePreboot = pkgs.writeShellScriptBin "media-stack-je-preboot" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/experience/preboot.py} "$@"
+      '';
+      jeConfigure = pkgs.writeShellScriptBin "media-stack-je-configure" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/experience/je_seerr.py} \
+          --jellyfin-admin-password-file /data/internal/jellyfin.admin-password \
+          --seerr-key-file /data/internal/seerr.key \
+          --apply-preview
       '';
 
       seerrKeySetup = pkgs.writeShellScriptBin "media-stack-seerr-key" ''
@@ -201,6 +216,17 @@
           # plugin artifacts and their additional Nix store closure.
           MEDIA_STACK_PLUGIN_BUNDLES=${pinnedPluginManifest} \
             ${pluginManager}/bin/media-stack-plugins apply
+          if ${pkgs.python3}/bin/python3 ${./plugins/selected.py} jellyfin-enhanced; then
+            # Jellyfin 12 silently restores unsafe defaults on malformed XML.
+            # Never start its process unless the sealed private XML is valid.
+            if [ ! -e /data/jellyfin/plugins/configurations ]; then
+              ${pkgs.coreutils}/bin/install -d -m 0700 -o 2105 -g 2100 \
+                /data/jellyfin/plugins/configurations
+            fi
+            ${jePreboot}/bin/media-stack-je-preboot \
+              /data/jellyfin/plugins/configurations \
+              --apply-preview --verify --owner-uid 2105 --owner-gid 2100
+          fi
         ''}
         if [ "''${MEDIA_STACK_SSO_PROTOTYPE:-false}" = true ]; then
           ${qbitSsoSetup}/bin/media-stack-qbittorrent-sso
@@ -264,7 +290,7 @@
           bootstrap configurator overview (launcher ssoPrototype)
         ] ++ lib.optionals ssoPrototype [
           pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun jellyfinViewerSetup
-          pluginManager seerrKeySetup
+          pluginManager seerrKeySetup jePreboot jeConfigure
         ];
 
         extraCommands = ''

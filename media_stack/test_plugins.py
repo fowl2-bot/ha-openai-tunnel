@@ -95,11 +95,54 @@ class PluginsTests(unittest.TestCase):
         finally:
             os.umask(original)
         parent = self.managed('report')
-        for directory in (parent, parent / 'nested'):
-            self.assertEqual(directory.stat().st_mode & 0o777, 0o755)
+        # Plugin root needs temporary icon writes, not DLL replacement:
+        # root-owned sticky root:media makes both possible without tampering.
+        self.assertEqual(parent.stat().st_mode & 0o17777, 0o1770)
+        if os.geteuid() == 0:
+            self.assertEqual((parent.stat().st_uid, parent.stat().st_gid), (0, 2100))
+        self.assertEqual((parent / 'nested').stat().st_mode & 0o777, 0o755)
         for name in ('Plugin.dll', 'nested/helper.dll', 'meta.json'):
             self.assertEqual((parent / name).stat().st_mode & 0o444, 0o444)
         self.assertEqual(self.execute('verify')['verified'], ['report'])
+
+    def test_ignores_only_jellyfin_owned_icon_scratch_not_assembly_tamper(self):
+        self.add_plugin()
+        self.choose('report')
+        self.execute()
+        parent = self.managed('report')
+        # Jellyfin creates temp files of this pattern when serving icon PNGs.
+        icon = parent / 'jellyfin-plugin-playbackreporting.png.gwtzrdmf.wxp'
+        icon.write_bytes(b'nonexecutable-image-scratch')
+        if os.geteuid() == 0:
+            os.chown(icon, 2105, 2100)
+            self.assertEqual(self.execute('verify')['verified'], ['report'])
+        else:
+            with self.assertRaisesRegex(plugin.PluginError, 'modified'):
+                self.execute('verify')
+        # After writing the icon scratch, Jellyfin publishes the persistent
+        # PNG. The immutable upstream ZIP holds only DLLs and meta.json.
+        published_icon = parent / 'jellyfin-plugin-playbackreporting.png'
+        published_icon.write_bytes(b'png image data')
+        if os.geteuid() == 0:
+            os.chown(published_icon, 2105, 2100)
+            self.assertEqual(self.execute('verify')['verified'], ['report'])
+        rogue = parent / 'rogue.dll'
+        rogue.write_bytes(b'unpinned executable')
+        with self.assertRaisesRegex(plugin.PluginError, 'modified'):
+            self.execute('verify')
+
+    def test_legacy_locked_directory_migrates_to_sticky_without_replacing_dll(self):
+        self.add_plugin()
+        self.choose('report')
+        self.execute()
+        parent = self.managed('report')
+        original = (parent / 'Plugin.dll').read_bytes()
+        parent.chmod(0o755)
+        if os.geteuid() == 0:
+            os.chown(parent, 0, 0)
+        self.assertEqual(self.execute()['result'], 'unchanged')
+        self.assertEqual(parent.stat().st_mode & 0o17777, 0o1770)
+        self.assertEqual((parent / 'Plugin.dll').read_bytes(), original)
 
     def test_disabling_removes_only_managed_plugin_preserving_other_config(self):
         self.add_plugin()
