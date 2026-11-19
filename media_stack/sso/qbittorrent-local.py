@@ -22,35 +22,38 @@ def configure(config: Path = CONFIG) -> None:
         raise RuntimeError("Unsafe or absent qBittorrent config")
     original = config.read_text(encoding="utf-8")
     modified = original
-    for before, after in REPLACEMENTS.items():
-        key = before.split("=", 1)[0]
+    def ensure(name: str, expected: str, *, migrate: tuple[str, ...] = ()) -> None:
+        nonlocal modified
+        key = name + "="
         values = [line.split("=", 1)[1] for line in modified.splitlines()
-                  if line.startswith(key + "=")]
+                  if line.startswith(key)]
         if len(values) > 1:
-            raise RuntimeError(f"Duplicate native WebUI setting {key}; refusing insecure SSO")
+            raise RuntimeError(f"Duplicate native WebUI setting {name}; refusing insecure SSO")
         if values:
-            if values[0] == after.split("=", 1)[1]:
-                continue
-            if values[0] != before.split("=", 1)[1]:
-                raise RuntimeError(f"Unexpected native WebUI setting {key}; refusing insecure SSO")
-            modified = modified.replace(before, after, 1)
-        else:
-            # qBittorrent can elide a preference on graceful shutdown.
-            # Restore the explicit loopback/port before starting again,
-            # never fall back to a potentially exposed default listener.
-            section = "[Preferences]\n"
-            if modified.count(section) != 1:
-                raise RuntimeError("Unexpected qBittorrent preferences section")
-            modified = modified.replace(section, section + after + "\n", 1)
-    # qBittorrent's LocalHostAuth flag is counterintuitive:
-    # false *disables* the login requirement for loopback; true enables it.
-    # Only safe because the WebUI binds 127.0.0.1, with nginx :8080 denying.
-    if "WebUI\\LocalHostAuth=false" not in modified:
-        raise RuntimeError("Internal-only WebUI must permit authenticated HA ingress bypass")
-    if "WebUI\\CSRFProtection=true" not in modified:
-        raise RuntimeError("qBittorrent CSRF protection must remain enabled")
-    if "WebUI\\HostHeaderValidation=true" not in modified:
-        raise RuntimeError("qBittorrent Host validation must remain enabled")
+            if values[0] == expected:
+                return
+            if values[0] not in migrate:
+                raise RuntimeError(f"Unexpected native WebUI setting {name}; refusing insecure SSO")
+            modified = modified.replace(key + values[0], key + expected, 1)
+            return
+        # qBittorrent may omit defaults while persisting QSettings on exit.
+        # Never rely on native defaults for the internal HA-only listener;
+        # explicitly restore the secure settings before relaunching.
+        section = "[Preferences]\n"
+        if modified.count(section) != 1:
+            raise RuntimeError("Unexpected qBittorrent preferences section")
+        modified = modified.replace(section, section + key + expected + "\n", 1)
+
+    for before, after in REPLACEMENTS.items():
+        name, default = before.split("=", 1)
+        ensure(name, after.split("=", 1)[1], migrate=(default,))
+    # qBittorrent's LocalHostAuth flag is counterintuitive: false bypasses
+    # qBittorrent's native login *only on loopback*. The HA ingress proxy
+    # still requires a verified Supervisor administrator and rejects peers.
+    # Refuse explicit user changes to these security settings.
+    ensure("WebUI\\LocalHostAuth", "false")
+    ensure("WebUI\\CSRFProtection", "true")
+    ensure("WebUI\\HostHeaderValidation", "true")
     if modified == original:
         return
     metadata = config.stat()

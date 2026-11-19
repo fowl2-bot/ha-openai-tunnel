@@ -36,14 +36,15 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "qBittorrent.conf"
             source = ("[Preferences]\n"
-                      "WebUI\\LocalHostAuth=false\nWebUI\\CSRFProtection=true\n"
-                      "WebUI\\HostHeaderValidation=true\n"
                       "WebUI\\Password_PBKDF2=private-hash-untouched\n")
             path.write_text(source)
             QBIT.configure(path)
             restored = path.read_text()
             self.assertIn("WebUI\\Address=127.0.0.1", restored)
             self.assertIn("WebUI\\Port=8081", restored)
+            self.assertIn("WebUI\\LocalHostAuth=false", restored)
+            self.assertIn("WebUI\\CSRFProtection=true", restored)
+            self.assertIn("WebUI\\HostHeaderValidation=true", restored)
             self.assertIn("WebUI\\Password_PBKDF2=private-hash-untouched", restored)
             QBIT.configure(path)
             self.assertEqual(path.read_text(), restored)
@@ -64,8 +65,9 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
     def test_unexpected_config_and_symlinks_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "config"
-            path.write_text("[Preferences]\nWebUI\\Address=0.0.0.0\n")
-            with self.assertRaisesRegex(RuntimeError, "Internal-only WebUI"):
+            path.write_text("[Preferences]\nWebUI\\Address=0.0.0.0\n"
+                            "WebUI\\LocalHostAuth=true\n")
+            with self.assertRaisesRegex(RuntimeError, "Unexpected native WebUI setting"):
                 QBIT.configure(path)
             link = Path(temp) / "symlink"
             link.symlink_to(path)

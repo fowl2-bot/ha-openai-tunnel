@@ -405,7 +405,28 @@ if [[ "$restart_ready" != true ]]; then
   exit 1
 fi
 docker exec "$name" /bin/media-stack-plugins verify >/dev/null
-echo 'Pinned plugin, profiles and private credentials survive full container restart'
+# A clean restart must preserve the *actual* HA-proxied qBittorrent WebUI
+# without exposing its native backend or accepting a non-admin HA peer.
+qbit_status="$(client -o /dev/null -w '%{http_code}'   "http://$name:8099/qbittorrent/api/v2/app/version")"
+[[ "$qbit_status" == 200 ]] || {
+  echo "qBittorrent ingress did not recover after restart: $qbit_status" >&2; exit 1;
+}
+qbit_nonadmin="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}'   "http://$name:8099/qbittorrent/api/v2/app/version")"
+[[ "$qbit_nonadmin" == 403 ]] || {
+  echo "qBittorrent non-admin ingress bypass after restart: $qbit_nonadmin" >&2; exit 1;
+}
+qbit_direct="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0   --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3   "http://$name:8081/" || true)"
+[[ "$qbit_direct" == 000 ]] || {
+  echo "qBittorrent internal port exposed after restart: $qbit_direct" >&2; exit 1;
+}
+docker exec -i "$name" python3 - <<'PYRESTART'
+from pathlib import Path
+import stat
+p=Path('/data/internal/seerr.key')
+assert p.is_file() and not p.is_symlink()
+assert stat.S_IMODE(p.stat().st_mode)==0o600
+PYRESTART
+echo 'Pinned plugin, profiles, secure qBittorrent ingress and private keys survive full restart'
 
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
