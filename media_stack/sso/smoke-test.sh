@@ -259,6 +259,15 @@ assert root.findtext('JellyseerrAutoImportUsers') == 'false'
 req=urllib.request.Request('http://127.0.0.1:8096/JellyfinEnhanced/public-config')
 with urllib.request.urlopen(req, timeout=8) as response:
     assert response.status == 200
+    assert Path('/data/internal/seerr.key').read_text().strip().encode() not in response.read(1024*1024)
+for path in ('/JellyfinEnhanced/script', '/JellyfinEnhanced/bundle.js',
+             '/JellyfinEnhanced/js/plugin.js', '/JellyfinEnhanced/Configuration/jeAdmin.js'):
+    try:
+        urllib.request.urlopen('http://127.0.0.1:8096' + path, timeout=5)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404, (path, exc.code)
+    else:
+        raise AssertionError('Server-only JE unexpectedly serves browser JS: '+path)
 PYJECONFIG
 echo 'Pinned server-only Jellyfin Enhanced active with sealed, private Seerr configuration'
 
@@ -278,9 +287,9 @@ plugin_status="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/cu
   --noproxy '*' -fsS --max-time 8 \
   -H "Authorization: MediaBrowser Client=\"Media Stack CI\", Device=\"Integration Test\", DeviceId=\"plugin-test\", Version=\"1.0\", Token=\"$admin_token\"" \
   "http://$name:8096/Plugins")"
-printf '%s' "$plugin_status" | python3 -c 'import json,sys; p=[x for x in json.load(sys.stdin) if x.get("Name")=="Playback Reporting"]; assert len(p)==1,p; assert p[0].get("Status")=="Active",p[0]; assert p[0].get("Version")=="19.0.0.0",p[0]'
+printf '%s' "$plugin_status" | python3 -c 'import json,sys; actual={p["Name"]:p for p in json.load(sys.stdin)}; expected={"Playback Reporting":"19.0.0.0","Jellyfin Enhanced":"12.16.0.0","TheIntroDB":"1.3.1.0","Open Subtitles":"25.0.0.0"}; assert all(n in actual and actual[n]["Status"]=="Active" and actual[n]["Version"]==v for n,v in expected.items()), {n:(actual.get(n,{}).get("Status"),actual.get(n,{}).get("Version")) for n in expected}'
 unset plugin_status admin_token
-echo 'Jellyfin 12 native API confirms pinned Playback Reporting plugin loaded and active'
+echo 'Jellyfin 12 native API confirms four pinned plugin binaries loaded and active'
 
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 [[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {

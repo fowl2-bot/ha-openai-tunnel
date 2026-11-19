@@ -55,6 +55,41 @@ class PluginCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unreviewed'):
             pack(b'fake assembly', b'fake patch', {'upstream_commit': PINNED_SOURCE})
 
+    def test_attested_je_plugin_disable_preserves_config_and_rollback(self):
+        # Real 16 MiB patched DLL, not a synthetic placeholder. Exercise the
+        # same persistent transaction manager used by the HA preview.
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import runtime as plugin_runtime
+        with TemporaryDirectory() as temp:
+            data = Path(temp) / 'data'
+            data.mkdir()
+            options = data / 'options.json'
+            bundles = Path(temp) / 'bundles.json'
+            item = dict(self.known['jellyfin-enhanced'], archive=str(self.bundle))
+            bundles.write_text(json.dumps({'server_abi': '12.4.0.0', 'plugins': [item]}))
+            opts = lambda chosen: options.write_text(json.dumps({'plugins': chosen}))
+            managed = data / 'jellyfin/plugins/media-stack-jellyfin-enhanced'
+            config = data / 'jellyfin/plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml'
+            with patch.object(plugin_runtime, 'DATA', data):
+                opts(['jellyfin-enhanced'])
+                self.assertEqual(plugin_runtime.run('apply', options, bundles, data=data)['result'], 'changed')
+                self.assertEqual(plugin_runtime.run('verify', options, bundles, data=data)['verified'], ['jellyfin-enhanced'])
+                config.parent.mkdir(exist_ok=True)
+                config.write_text('<PluginConfiguration><SeerrKey>preserve</SeerrKey></PluginConfiguration>')
+                opts([])
+                plugin_runtime.run('apply', options, bundles, data=data)
+                self.assertFalse(managed.exists())
+                self.assertTrue((data / 'internal/media-plugin-rollback/jellyfin-enhanced/Jellyfin.Plugin.JellyfinEnhanced.dll').is_file())
+                self.assertIn('preserve', config.read_text())
+                opts(['jellyfin-enhanced'])
+                plugin_runtime.run('apply', options, bundles, data=data)
+                self.assertEqual(plugin_runtime.run('verify', options, bundles, data=data)['verified'], ['jellyfin-enhanced'])
+                self.assertIn('preserve', config.read_text())
+                (managed / 'Jellyfin.Plugin.JellyfinEnhanced.dll').write_bytes(b'tampered')
+                with self.assertRaisesRegex(plugin_runtime.PluginError, 'modified'):
+                    plugin_runtime.run('verify', options, bundles, data=data)
+
     def test_selection_exact_and_off_by_default(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as temp:
