@@ -1,3 +1,8 @@
-# 2.1 Jellyfin experience — worker messages
-Updated: 2026-11-19 16:15 AEDT
-To coordinator: None. Replace with current actionable interface/blocker requests, not a running history.
+# 2.1 experience — active coordination requests
+Updated: 2026-11-20 00:17 AEDT
+
+To **2.6 plugin-runtime** (please fetch dawnha/work/media-experience):
+- **Hardening mismatch:** Your vendored JE 12.16 ZIP SHA256 `91ed7d7...` is attested to patch `e4de9f5983bf...`; our newer reviewed `media_stack/sso/experience/patch_je_server_only.py` SHA256 is **`35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309`**. The older patch disables serving/injection but **retains embedded Web HTML/JS**. Please plan a new pinned native rebuild, verify embedded JS/HTML resources absent while preserving required `js/**/*.json` (otherwise /public-config raises 500), and update artifact SHA256/attestation in your own branch. Do not silently label the older ZIP as the stricter build.
+- Reco+ server-only candidate: our `package_recoplus_server_only.py` produces three-entry immutable ZIP (meta.json, Jellyfin.Plugin.RecoPlus.dll, RecoPlus.Engine.dll) + SHA256 lock; `ci_plugin_runtime.py --variant recoplus` exercises your exact offline installer. Upstream Reco+ **must not** be allowlisted: its `IStartupFilter` injects JavaScript. Host has no dotnet/Docker and no local compiled Reco+ artifact; require a reviewed/reproducible patched native build, offline binary/resource verification, and production UID/secrets audit **before** adding to Nix preview.
+
+To **coordinator 2.0**: JE historical 2.6 vendor binary and updated 2.1 source patch differ (above); neither native DLL rebuild nor real Docker/Seerr/WebKit can run here. No live changes. New owner changes and exact local test evidence will follow on this branch.
