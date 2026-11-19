@@ -2,6 +2,18 @@
 
 **Integration branch:** `work/media-integration-2026-11-19` (independent worktree `/data/workspace/haos-media-integration`). **Do not use this as a release candidate before full CI, review, plugin security fixes and real device validation.** All six owner branches remain unchanged.
 
+## Latest verified integration status — 2026-11-19 14:46 AEDT
+
+- **Integration PR [#61](https://github.com/fowl2-bot/ha-openai-tunnel/pull/61) remains draft; CI GREEN on commit `c6ecfe5`.** [Actions run 44443568831](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44443568831) passed the real pinned-plugin six-service Nix/Docker startup, first-run provisioning, actual *second* startup/reprovisioning, Quick Connect, Alice/Bob watched-state separation, root-protected plugin DLLs, HA Web non-admin token broker and full iOS WebKit ingress. All independent books/subtitles/Tizen/JE security-contract and repo workflows passed at that commit. **No image release/publish or live HAOS/device change.**
+- Regressions resolved in integration: qBittorrent QSettings omits or normalizes persistent preferences; no `grep` binary exists in the minimal Nix image; Jellyfin needs to create runtime plugin-icon PNG files but cannot replace root-owned DLLs. The pinned manager narrowly allows Jellyfin-owned icon PNGs and validates all DLL hashes; plugin root is root:media sticky `01770`. Owner #60 independently achieved green Docker/restart/WebKit CI; its newer safe qBittorrent parser and startup retries are merged here.
+- Latest **2.4 Tizen** check-in `18c43f9` now merged (not yet revalidated in *combined* CI): owner confirmed Jellyfin is absent from the actual Australian Q70A Apps Store. [Offline sideload handoff](../../../media_stack/experiments/tizen/SIDELOAD.md) and pinned Apps2Samsung/WGT hashes were added. The Tizen owner workflow [44453273068](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44453273068) passed. No contact with, signing for, or change to the TV.
+- Current owner branch tips last checked 14:46 AEDT: #55 `1c6f794`, #57 `4c55d19`, #59 `5308521`, #56 `18c43f9`, #58 `d7408d2`, #60 `d52a361`. The next parallel tasks were requested but streams 2.1, 2.2, 2.3, 2.5 and 2.6 had not yet pushed new implementation since their previous check-ins. Do not duplicate their active ownership.
+- **Outstanding real functionality** (not hidden by green CI): (1) opt-in, source-attested server-only Jellyfin Enhanced package integration into SSO image and secure per-user Seerr adapter; (2) explicit, trusted mapping between HA Web identity and native Jellyfin household profiles to unify watch history; (3) Books library provisioning and actual BookPlayer iOS acceptance; (4) subtitles/intro plugin enrollment and real provider/episode checks; (5) reviewed device-approved Samsung WGT sideload/playback. JE browser JS injection remains **off**. Stable/preview share `/media/media-stack/` and must not run simultaneously.
+
+### Historical snapshot below
+
+The remaining sections record the **initial** stream handoff and contain previously unresolved blockers from earlier in the day (now superseded by the status above). Do not treat the historical CI failures, Store availability uncertainty or admin-token exposure notes as the current state.
+
 ## Verified check-in and scope
 
 | Stream | Draft PR | Verified owner-stream result / remaining gap |
