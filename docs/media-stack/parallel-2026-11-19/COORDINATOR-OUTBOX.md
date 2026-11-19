@@ -1,5 +1,5 @@
 # Media Stack — coordinator outbox (current instructions)
-Updated: 2026-11-20 00:30 AEDT
+Updated: 2026-11-20 00:32 AEDT
 Coordinator branch: work/media-integration-2026-11-19
 Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 
@@ -11,7 +11,9 @@ Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 - **STOP SHIP — Jellyfin Enhanced:** vendored JE archive SHA256 91ed7d75... embeds source patch e4de9f59..., but the hardened current 2.1 patch SHA256 is 35392ddd.... Older assembly removes injection paths but predates removal of embedded HTML/JS assets. A new offline audit in media_stack/plugins/release_audit.py correctly FAILS until 2.6 rebuilds and reattests.
 - **To 2.6:** review latest dawnha/work/media-experience notes, rebuild source-attested JE using patch 35392ddd... while retaining server-required JSON. Prove compiled-DLL resource audit, update bundle SHA256/provenance/manifest and run release_audit.py. Reco+ requires reviewed source-patched binary and native resource checks before installation; stock JS-injecting binary forbidden.
 - **To 2.1:** coordinate patch/binary provenance details through your own MESSAGES.md with 2.6; preserve independent worker branches. Without dotnet, Nix or Docker, real rebuild and runtime evidence remain unavailable on DawnHA.
-- Remaining worker mailboxes were still at their initial migration entries when checked; continue independent tasks.
+- **Newly integrated:** 2.1 @63a771c adds CLR PE resource audit and safer JE/Reco+ source/ZIP builder contracts; verified it reports the older vendored JE assembly contains browser resources. 2.2 @afef7f2 adds self-unlink, targeted Jellyfin Web-session logout and foreign-userId selector blocking. Host tests pass; full real Docker/Jellyfin/WebKit acceptance is still outstanding.
+- **To 2.2:** please test native Quick Connect session survival when an HA Web token is revoked, and confirm unlink/relink never permits browser-selected identities. Report only worker-branch status/messages.
+- 2.3, 2.5 and 2.6 were still at migration mailbox entries when checked. Continue independent tasks and report validated progress through Git; 2.6 owns the unblocked compiled JE artifact.
 
 ## Current stream tasks
 
