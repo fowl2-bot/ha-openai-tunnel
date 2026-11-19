@@ -140,6 +140,30 @@ docker stats --no-stream --format 'CPU={{.CPUPerc}} MEM={{.MemUsage}}' "$name"
 # and a strict synthetic Seerr API. No real media/Seerr credentials used.
 MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/ci_real_api.py "$root"
 docker pull python:3.12-alpine
+# Simulate the Nix services exactly: Jellyfin UID 2105 can read the sealed
+# XML, while another media-group service UID 2106 cannot. This is critical:
+# the XML eventually stores a SECOND copy of Seerr's admin API key.
+uid_dir="$root/uid-seal"
+mkdir -p "$uid_dir"
+sudo env MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+  "$uid_dir" --apply-disposable --verify --owner-uid 2105 --owner-gid 2100
+if ! docker run --rm --user 2105:2100 \
+    --security-opt no-new-privileges \
+    --mount "type=bind,src=$uid_dir,dst=/seal,readonly" \
+    python:3.12-alpine python3 -c \
+    'open("/seal/Jellyfin.Plugin.JellyfinEnhanced.xml", "rb").read()' >/dev/null; then
+  echo 'Sealed config unreadable to Jellyfin UID 2105' >&2
+  exit 1
+fi
+if docker run --rm --user 2106:2100 \
+    --security-opt no-new-privileges \
+    --mount "type=bind,src=$uid_dir,dst=/seal,readonly" \
+    python:3.12-alpine python3 -c \
+    'open("/seal/Jellyfin.Plugin.JellyfinEnhanced.xml", "rb").read()' >/dev/null 2>&1; then
+  echo 'Sealed config unexpectedly readable by Seerr UID 2106/media group' >&2
+  exit 1
+fi
+echo 'Jellyfin dedicated UID can read JE XML; other media service UIDs cannot'
 docker run -d --name "$sidecar" --network "container:$name" \
   --security-opt no-new-privileges \
   --mount "type=bind,src=$root/fixture.json,dst=/tmp/media-experience-ci/fixture.json,readonly" \

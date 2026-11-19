@@ -34,21 +34,39 @@ FIRST_BOOT = {'JellyseerrEnabled': 'false'}
 
 
 def ensure_private_directory(path: Path):
-    if path.is_symlink() or not path.is_dir():
+    if any(part.is_symlink() for part in (path, *path.parents)) or not path.is_dir():
         raise ExperienceError('Plugin configuration directory missing or unsafe')
 
 
-def preboot(config_dir: Path, *, apply=False):
+def requested_owner(uid, gid):
+    if uid is None and gid is None:
+        return None
+    if (type(uid) is not int or type(gid) is not int or
+            not 0 <= uid <= 2**31 - 1 or not 0 <= gid <= 2**31 - 1):
+        raise ExperienceError('Jellyfin owner requires both valid UID and GID')
+    return (uid, gid)
+
+
+def preboot(config_dir: Path, *, apply=False, owner_uid=None, owner_gid=None):
     """Fail closed on corrupt files, duplicates, symlinks, or unexpected XML."""
     ensure_private_directory(config_dir)
+    owner_spec = requested_owner(owner_uid, owner_gid)
     if apply and os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
         raise ExperienceError('Refusing preboot mutation outside disposable CI')
+    if (apply and owner_spec is not None and os.geteuid() != 0 and
+            owner_spec != (os.geteuid(), os.getegid())):
+        raise ExperienceError('Only root may provision a different Jellyfin service UID')
+    dir_info = config_dir.stat()
+    repair_dir = (owner_spec is not None and
+                  ((dir_info.st_uid, dir_info.st_gid) != owner_spec or
+                   stat.S_IMODE(dir_info.st_mode) != 0o700))
     target = config_dir / FILENAME
     if target.is_symlink():
         raise ExperienceError('Symlinked Jellyfin Enhanced configuration refused')
     if target.exists():
         info = target.stat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_size > 2 * 1024 * 1024):
             raise ExperienceError('Unexpected Jellyfin Enhanced configuration file')
         try:
             root = ET.parse(target).getroot()
@@ -66,7 +84,18 @@ def preboot(config_dir: Path, *, apply=False):
         owner = None
         insecure_mode = False
 
-    changed = ['file_permissions'] if insecure_mode else []
+    if owner_spec is not None:
+        if owner != owner_spec and target.exists():
+            changed = ['file_owner']
+        else:
+            changed = []
+        owner = owner_spec
+    else:
+        changed = []
+    if repair_dir:
+        changed.append('directory_permissions')
+    if insecure_mode:
+        changed.append('file_permissions')
     mode = 0o600  # protect future Seerr key stored in plugin configuration XML
     for key, expected in SEAL.items():
         item = root.find(key)
@@ -86,6 +115,12 @@ def preboot(config_dir: Path, *, apply=False):
     # The safety file must exist before the first HTTP request; a read-only
     # dry-run must never mutate the filesystem.
     if apply and (changed or not target.exists()):
+        # Required for a real Jellyfin UID to both read its plugin XML and keep
+        # its powerful copied Seerr global API key away from other media UIDs.
+        if repair_dir:
+            if os.geteuid() == 0:
+                os.chown(config_dir, *owner_spec)
+            os.chmod(config_dir, 0o700)
         fd, temporary = tempfile.mkstemp(prefix='.je-seal-', dir=config_dir)
         try:
             os.fchmod(fd, mode)
@@ -108,8 +143,14 @@ def preboot(config_dir: Path, *, apply=False):
             'applied': apply and bool(changed)}
 
 
-def verify(config_dir: Path):
+def verify(config_dir: Path, *, owner_uid=None, owner_gid=None):
     ensure_private_directory(config_dir)
+    owner_spec = requested_owner(owner_uid, owner_gid)
+    if owner_spec is not None:
+        directory = config_dir.stat()
+        if ((directory.st_uid, directory.st_gid) != owner_spec or
+                stat.S_IMODE(directory.st_mode) != 0o700):
+            raise ExperienceError('JE configuration directory unsafe for Jellyfin service owner')
     target = config_dir / FILENAME
     if target.is_symlink() or not target.is_file():
         raise ExperienceError('JE injection-disabled config missing before boot')
@@ -119,8 +160,13 @@ def verify(config_dir: Path):
         raise ExperienceError('JE injection-disabled config corrupted') from None
     if root.tag != 'PluginConfiguration':
         raise ExperienceError('Unexpected JE configuration root')
-    if stat.S_IMODE(target.stat().st_mode) & 0o077:
+    info = target.stat()
+    if stat.S_IMODE(info.st_mode) & 0o077:
         raise ExperienceError('JE configuration readable by other services')
+    if info.st_nlink != 1:
+        raise ExperienceError('JE configuration has unexpected hardlinks')
+    if owner_spec is not None and (info.st_uid, info.st_gid) != owner_spec:
+        raise ExperienceError('JE configuration not owned by Jellyfin service user')
     for key, expected in SEAL.items():
         values = root.findall(key)
         if len(values) != 1 or values[0].text != expected:
@@ -137,11 +183,14 @@ def main():
     parser.add_argument('config_dir', type=Path)
     parser.add_argument('--apply-disposable', action='store_true')
     parser.add_argument('--verify', action='store_true')
+    parser.add_argument('--owner-uid', type=int)
+    parser.add_argument('--owner-gid', type=int)
     args = parser.parse_args()
     try:
-        result = preboot(args.config_dir, apply=args.apply_disposable)
+        result = preboot(args.config_dir, apply=args.apply_disposable,
+                         owner_uid=args.owner_uid, owner_gid=args.owner_gid)
         if args.verify:
-            verify(args.config_dir)
+            verify(args.config_dir, owner_uid=args.owner_uid, owner_gid=args.owner_gid)
         print('JE preboot sealed:' + ','.join(result['changed_fields']) if result['changed_fields']
               else 'JE preboot already sealed')
     except (ExperienceError, OSError, ValueError) as exc:
