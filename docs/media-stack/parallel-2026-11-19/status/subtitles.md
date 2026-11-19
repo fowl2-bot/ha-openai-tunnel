@@ -85,3 +85,14 @@ Full research/commands: `media_stack/experiments/subtitles/README.md`.
 - Live OpenSubtitles downloads/429 with *real* account credentials, populated
   Jellyfin intro segments for a real identified episode, and iOS/Tizen skip
   buttons remain unverified and must not be claimed complete.
+
+### Cross-stream reconciliation
+
+- Confirmed `work/media-plugin-runtime` commit `60d3a27` has already added
+  TheIntroDB 1.3.1, Fanart 15 and TVDB 24 to the **canonical** pinned plugin
+  manifest, with TheIntroDB SHA256 equal to 2.3's verified catalog.
+  Therefore **do not duplicate the manifest edit** from this branch.
+- At latest observed 2.6 tip `f87ccf0`, only the actual onboarding wrapper,
+  masked Supervisor schema fields and after-admin-configure invocation remain
+  to adopt from 2.3. Integration requirements and green CI were posted on
+  owner PR #60 and coordinator PR #61. No unapproved merge made.
