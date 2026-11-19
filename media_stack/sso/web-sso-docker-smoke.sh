@@ -135,6 +135,15 @@ for spec in "ha-web-alice:$alice_id" "ha-web-bob:$bob_id"; do
   printf '%s' "$identity" | python3 -c 'import json,sys; u=json.load(sys.stdin); assert u["Id"].replace("-","").lower()==sys.argv[1].replace("-","").lower(); assert u["Policy"]["IsAdministrator"] is False' "$uid"
 done
 
+# Requesting another user's Jellyfin path or recommendation selector must
+# never bypass the HA identity bound by the root-owned Web broker.
+for path in "Users/$bob_id" "Movies/Recommendations?UserId=$bob_id" \
+            "Movies/Recommendations?user%49d=$bob_id" \
+            "Movies/Recommendations?UserId=$alice_id&UserId=$bob_id"; do
+  refused="$(HA_TEST_USER=ha-web-alice client -o /dev/null -w '%{http_code}' \
+    "http://$name:8099/jellyfin/$path")"
+  [[ "$refused" == 401 ]] || { echo "Cross-profile userId selector accepted: $path ($refused)"; exit 1; }
+done
 # Query-string keys are stripped before arriving at Jellyfin; Web clients may
 # include a non-secret marker in media URL query strings without bypassing HA.
 if [[ -n "$media_id" ]]; then
@@ -178,3 +187,43 @@ if [[ -n "$media_id" ]]; then
 fi
 
 echo 'HA Web ingress isolation passed: no browser bearer; two non-admin users and per-user watched state'
+
+# Web unlink should end only Alice's transient HA Web session. The native
+# Alice TV token and all of its watch/resume state must survive unchanged.
+unlink_page="$(HA_TEST_USER=ha-web-alice client "http://$name:8099/jellyfin/pair")"
+unlink_csrf="$(printf '%s' "$unlink_page" | python3 -c 'import re,sys; forms=re.findall(r"name=\"csrf\" value=\"([^\"]+)\"",sys.stdin.read()); assert len(forms)==4; print(forms[3])')"
+wrong_unlink="$(HA_TEST_USER=ha-web-bob client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$unlink_csrf" --data-urlencode 'action=web-unlink' \
+  -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$wrong_unlink" == 403 ]] || { echo "Cross-user Web unlink accepted: $wrong_unlink"; exit 1; }
+unlink_page="$(HA_TEST_USER=ha-web-alice client "http://$name:8099/jellyfin/pair")"
+unlink_csrf="$(printf '%s' "$unlink_page" | python3 -c 'import re,sys; forms=re.findall(r"name=\"csrf\" value=\"([^\"]+)\"",sys.stdin.read()); assert len(forms)==4; print(forms[3])')"
+origin_unlink="$(HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://attacker.invalid' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$unlink_csrf" --data-urlencode 'action=web-unlink' \
+  -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$origin_unlink" == 403 ]] || { echo "Cross-origin Web unlink accepted: $origin_unlink"; exit 1; }
+unlinked="$(HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$unlink_csrf" --data-urlencode 'action=web-unlink' \
+  "http://$name:8099/jellyfin/pair")"
+[[ "$unlinked" == *'Web profile disconnected'* ]] || { echo 'Web profile unlink failed'; exit 1; }
+replay_unlink="$(HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "csrf=$unlink_csrf" --data-urlencode 'action=web-unlink' \
+  -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
+[[ "$replay_unlink" == 403 ]] || { echo 'Unlink CSRF replay accepted'; exit 1; }
+stale="$(HA_TEST_USER=ha-web-alice client -o /dev/null -w '%{http_code}' \
+  "http://$name:8099/jellyfin/Users/Me")"
+[[ "$stale" == 401 ]] || { echo "Unlinked Web session still active: $stale"; exit 1; }
+restored="$(web_sign_in 'ha-web-alice')"
+printf '%s' "$restored" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["UserId"].replace("-", "").lower()==sys.argv[1].replace("-", "").lower(); assert j["UserId"]!=sys.argv[2]' "$web_alice_id" "$alice_id"
+restored_links="$(docker exec "$name" cat /data/internal/jellyfin.web-links.json)"
+printf '%s' "$restored_links" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["links"] == [{"ha_id":"ha-web-bob", "profile_key":sys.argv[1]}]' "$bob_key"
+alice_native="$(native -H "Authorization: $alice_auth, Token=\"$alice_token\"" \
+  "http://$name:8096/UserItems/$media_id/UserData")"
+printf '%s' "$alice_native" | python3 -c 'import json,sys; u=json.load(sys.stdin); assert u["PlaybackPositionTicks"]==3500000; assert u["IsFavorite"] is True'
+bob_still="$(web_get 'ha-web-bob' 'Users/Me')"
+printf '%s' "$bob_still" | python3 -c 'import json,sys; assert json.load(sys.stdin)["Id"].replace("-", "").lower()==sys.argv[1].replace("-", "").lower()' "$bob_id"
+echo 'Jellyfin Web unlink preserved native progress, rejected cross-user attempts, revoked HA Web session'
