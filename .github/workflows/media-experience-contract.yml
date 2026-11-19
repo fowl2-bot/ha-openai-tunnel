@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - name: Compile every isolated adapter and integration fixture
+        run: python3 -m compileall -q media_stack/sso/experience
       - name: Validate isolated Seerr configuration and probe controls
         run: python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -v
 
