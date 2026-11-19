@@ -125,6 +125,13 @@ def main(root):
         code, public = call('/JellyfinEnhanced/public-config', token=token)
         if code != 200 or fixture['key'] in json.dumps(public):
             raise ExperienceError('JE public configuration disclosed Seerr key or was unavailable')
+    # Server-only JE must not expose optional browser payload URLs, even if
+    # explicitly fetched on an authenticated HA-origin session.
+    for js in ('script', 'js/plugin.js', 'bundle.js', 'bundle.js.map',
+               'Configuration/jeAdmin.js'):
+        status, _ = call('/JellyfinEnhanced/' + js, token=admin_token)
+        if status != 404:
+            raise ExperienceError('Server-only JE still exposes browser JS: ' + js)
     print('JE administrator secret not exposed by public config or viewer plugin config', flush=True)
     return True
 

@@ -54,7 +54,6 @@ docker pull "$image"
 docker run --detach --name "$name" \
   -p 127.0.0.1:18096:8096 \
   -p 127.0.0.1:15055:5055 \
-\
   --mount "type=bind,src=$root/config,dst=/config" \
   --mount "type=bind,src=$root/cache,dst=/cache" \
   --security-opt no-new-privileges \

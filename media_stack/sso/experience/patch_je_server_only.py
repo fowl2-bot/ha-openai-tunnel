@@ -33,6 +33,18 @@ CHANGES = {
         ('Client script will be injected at request time by the injection middleware.',
          'Server-only build: no client script injection middleware is registered.'),
     ],
+    'Jellyfin.Plugin.JellyfinEnhanced/Controllers/JellyfinEnhancedController.cs': [
+        ('public ActionResult GetMainScript() => GetScriptResource("js/plugin.js");',
+         'public ActionResult GetMainScript() => NotFound(); // Server-only: no browser JS.'),
+        ('public ActionResult GetScript(string path) => GetScriptResource($"js/{path}");',
+         'public ActionResult GetScript(string path) => NotFound(); // Server-only: no browser JS.'),
+        ('public ActionResult GetAdminScript() => ServeConcatenated("jeAdmin.js", ".js", "application/javascript");',
+         'public ActionResult GetAdminScript() => NotFound(); // Server-only: no browser JS.'),
+        ('public ActionResult GetScriptBundle() => GetScriptBundleResource(map: false);',
+         'public ActionResult GetScriptBundle() => NotFound(); // Server-only: no browser JS.'),
+        ('public ActionResult GetScriptBundleMap() => GetScriptBundleResource(map: true);',
+         'public ActionResult GetScriptBundleMap() => NotFound(); // Server-only: no source maps.'),
+    ],
     'Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.cs': [
         ('''        public void InjectScript()
         {

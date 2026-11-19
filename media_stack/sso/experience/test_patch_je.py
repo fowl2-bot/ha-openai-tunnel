@@ -18,7 +18,7 @@ class PatchTests(unittest.TestCase):
             path.write_text('\n'.join(pair[0] for pair in replacements))
 
     def test_all_injection_paths_patched_exactly_once(self):
-        self.assertEqual(patch_root(self.root, verify_commit=False), 4)
+        self.assertEqual(patch_root(self.root, verify_commit=False), 5)
         for rel, replacements in CHANGES.items():
             text = (self.root / rel).read_text()
             for before, after in replacements:
