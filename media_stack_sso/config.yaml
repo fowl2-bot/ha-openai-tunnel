@@ -40,7 +40,9 @@ ports_description:
 options:
   auto_configure: true
   plugins: []
+  audiobooks: false
 schema:
   auto_configure: bool
   plugins: list(str)
+  audiobooks: bool
   admin_password: password(16,)?

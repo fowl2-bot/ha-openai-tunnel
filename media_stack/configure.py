@@ -41,6 +41,20 @@ def readiness_services():
     return SERVICES
 
 
+def audiobooks_enabled() -> bool:
+    """Never enable new media paths without an explicit, boolean Supervisor opt-in."""
+    if not sso_prototype():
+        return False
+    if not OPTIONS.exists():
+        return False
+    if OPTIONS.is_symlink() or not OPTIONS.is_file():
+        raise ValueError("Unsafe Supervisor options path")
+    option = json.loads(OPTIONS.read_text(encoding="utf-8")).get("audiobooks", False)
+    if type(option) is not bool:
+        raise ValueError("audiobooks option must be boolean")
+    return option
+
+
 def enabled() -> bool:
     env = os.environ.get("MEDIA_STACK_AUTO_CONFIGURE")
     if env is not None:
@@ -229,6 +243,11 @@ def main() -> int:
                     timeout=20, check=False)
                 if result.returncode:
                     raise RuntimeError("Jellyfin Enhanced secret/configuration seal failed")
+            # BookPlayer uses a native Jellyfin Books library, not a separate
+            # service. Create it only on explicit Supervisor opt-in.
+            if audiobooks_enabled():
+                ensure_bootstrap_helper("/bin/media-stack-jellyfin-books",
+                                        "Jellyfin Books library provisioning")
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0
