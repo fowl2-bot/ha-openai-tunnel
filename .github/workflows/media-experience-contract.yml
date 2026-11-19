@@ -75,6 +75,11 @@ jobs:
           dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj
           --configuration Release --property:JellyfinTarget=jf12
           -p:RestoreLockedMode=true --output "$RUNNER_TEMP/je-server-only"
+      - name: Audit actual compiled assembly resources for embedded browser assets
+        run: >-
+          dotnet run --project media_stack/sso/experience/resource_audit/ResourceAudit.csproj
+          --configuration Release --
+          "$RUNNER_TEMP/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll"
       - name: Rebuild independently and compare pinned plugin bytes
         run: |
           dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj \
