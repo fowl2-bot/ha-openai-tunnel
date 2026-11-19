@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Real JE binary load/restart smoke on an immutable Jellyfin 12.4 container.
+# CI-only throwaway state; no HAOS port, persistence mount or production access.
+set -euo pipefail
+image='jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771'
+asset='Jellyfin.Plugin.JellyfinEnhanced_12.0.0.zip'
+sha='2598d53fef00aa5c234c602cf0ee99ad216b83058d0d8e1d6531405479b9db2c'
+root="$(mktemp -d)"
+name="media-experience-ci-$$"
+sidecar="media-experience-seerr-$$"
+cleanup() {
+  docker rm -f "$sidecar" >/dev/null 2>&1 || true
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  sudo rm -rf -- "$root" 2>/dev/null || true
+}
+trap cleanup EXIT
+mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/cache"
+curl --fail --location --silent --show-error --retry 3 \
+  "https://github.com/n00bcodr/Jellyfin-Enhanced/releases/download/12.16.0.0/$asset" \
+  -o "$root/$asset"
+printf '%s  %s\n' "$sha" "$root/$asset" | sha256sum --check
+python3 - "$root/$asset" "$root/config/plugins/JellyfinEnhanced_12.16.0.0" <<'PY'
+from pathlib import Path
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1]) as z:
+    names = z.namelist()
+    assert names == ['Jellyfin.Plugin.JellyfinEnhanced.dll'], names
+    out = Path(sys.argv[2]) / names[0]
+    out.write_bytes(z.read(names[0]))
+PY
+
+docker pull "$image"
+docker run --detach --name "$name" \
+  -p 127.0.0.1:18096:8096 \
+  --mount "type=bind,src=$root/config,dst=/config" \
+  --mount "type=bind,src=$root/cache,dst=/cache" \
+  --security-opt no-new-privileges \
+  "$image" >/dev/null
+
+verify() {
+  local code=''
+  for attempt in $(seq 1 75); do
+    if ! docker inspect -f '{{.State.Running}}' "$name" | grep -qx true; then
+      echo 'Jellyfin exited unexpectedly' >&2
+      docker logs "$name" 2>&1 | tail -85
+      return 1
+    fi
+    code="$(curl --noproxy '*' -s -o "$root/public-config.json" \
+      -w '%{http_code}' --max-time 3 \
+      http://127.0.0.1:18096/JellyfinEnhanced/public-config || true)"
+    if [[ "$code" == 200 ]]; then
+      python3 - "$root/public-config.json" <<'PY'
+import json,sys
+with open(sys.argv[1],encoding='utf-8') as f:
+  data=json.load(f)
+assert isinstance(data,dict), 'Plugin public-config was not JSON'
+# Do not print any supplied config (includes URLs; private keys must never be present).
+PY
+      return 0
+    fi
+    sleep 2
+  done
+  echo "JE 12 did not expose public-config on Jellyfin 12.4 (HTTP $code)" >&2
+  docker logs "$name" 2>&1 | tail -90
+  return 1
+}
+verify
+echo 'JE 12.16 actual binary loaded into official Jellyfin 12.4; endpoint returned JSON'
+# Native Jellyfin still loads after a clean restart. Keep the directory intact.
+docker restart "$name" >/dev/null
+verify
+echo 'JE actual binary survived Jellyfin restart in throwaway persistent config'
+# Host is CI-only; report resource point-in-time, not a claimed production benchmark.
+docker stats --no-stream --format 'CPU={{.CPUPerc}} MEM={{.MemUsage}}' "$name"
+
+# Full contract across actual JE .NET plugin, Jellyfin 12.4 authentication
+# and a strict synthetic Seerr API. No real media/Seerr credentials used.
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/ci_real_api.py "$root"
+docker pull python:3.12-alpine
+docker run -d --name "$sidecar" --network "container:$name" \
+  --security-opt no-new-privileges \
+  --mount "type=bind,src=$root/fixture.json,dst=/tmp/media-experience-ci/fixture.json,readonly" \
+  --mount "type=bind,src=$PWD/media_stack/sso/experience/mock_seerr.py,dst=/tmp/mock_seerr.py,readonly" \
+  python:3.12-alpine python3 -u /tmp/mock_seerr.py >/dev/null
+# Sidecar gets the existing media container's network namespace, so the
+# Jellyfin plugin sees Seerr at loopback:5056 without any extra open ports.
+for i in $(seq 1 30); do
+  [[ "$(docker inspect -f '{{.State.Running}}' "$sidecar")" == true ]] || {
+    docker logs "$sidecar" | tail -40; exit 1;
+  }
+  if docker exec "$sidecar" python3 -c \
+    'import socket; s=socket.create_connection(("127.0.0.1",5056),2); s.close()' 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
+  --jellyfin-url http://127.0.0.1:18096 \
+  --allowed-token-file "$root/ci-allowed-token" \
+  --denied-token-file "$root/ci-denied-token"
+echo 'JE 12 + native Jellyfin 12.4 authentication + Seerr synthetic permissions/request/state: passed'
+
+# Avoid JE's 10-minute positive-response cache. The probe uses a unique
+# search and verifies a 5xx while unrelated native library reads still work.
+docker rm -f "$sidecar" >/dev/null
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
+  --mode outage --jellyfin-url http://127.0.0.1:18096 \
+  --allowed-token-file "$root/ci-allowed-token" \
+  --denied-token-file "$root/ci-denied-token"
+echo 'JE Seerr outage: structured failure and continued native Jellyfin library access passed'
