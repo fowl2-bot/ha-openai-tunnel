@@ -51,6 +51,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(page.count('data-embedded="true"'), 5)
         self.assertEqual(page.count('class="launch"'), 6)
 
+    def test_bookplayer_onboarding_does_not_expose_credentials(self):
+        with patch("dashboard.available", return_value=True), \
+             patch.dict("dashboard.os.environ", {"MEDIA_STACK_SONARR_INGRESS": "true"}):
+            page = dashboard.Handler.render_services if False else dashboard.render_services("dawnha.local:8123")
+        # No external media API key or administrator bearer token is referenced
+        # by the BookPlayer instructions; use the same native Quick Connect route.
+        self.assertNotIn("api_key", page)
+        self.assertNotIn("Authorization:", page)
+
     def test_sso_sidebar_reset_is_scoped_to_parent_route_and_cleans_up(self):
         script = dashboard.SSO_SHELL_SCRIPT
         self.assertIn("host.addEventListener('location-changed', onNavigation)", script)

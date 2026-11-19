@@ -155,6 +155,9 @@
       jellyfinViewerSetup = pkgs.writeShellScriptBin "media-stack-jellyfin-viewer" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/jellyfin-viewer.py}
       '';
+      jellyfinBooksSetup = pkgs.writeShellScriptBin "media-stack-jellyfin-books" ''
+        exec ${pkgs.python3}/bin/python3 ${./books/provision.py}
+      '';
       jellyfinBrokerRun = pkgs.writeShellScriptBin "media-stack-run-jellyfin-login" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/jellyfin-login.py}
       '';
@@ -239,7 +242,7 @@
           (if ssoPrototype then dashboardSsoRun else dashboardRun)
           bootstrap configurator overview launcher
         ] ++ lib.optionals ssoPrototype [
-          pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun jellyfinViewerSetup
+          pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun jellyfinViewerSetup jellyfinBooksSetup
         ];
 
         extraCommands = ''

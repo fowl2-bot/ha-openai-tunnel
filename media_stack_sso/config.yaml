@@ -39,6 +39,8 @@ ports_description:
   8080/tcp: qBittorrent direct UI and API blocked (use HA ingress)
 options:
   auto_configure: true
+  audiobooks: false
 schema:
   auto_configure: bool
+  audiobooks: bool
   admin_password: password(16,)?

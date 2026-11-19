@@ -32,7 +32,7 @@ docker run -d --name "$container" --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$root/jellyfin,dst=/config" \
   --mount "type=bind,src=$root/cache,dst=/cache" \
   "$image" >/dev/null
-BOOKS_DISPOSABLE_CI=true python3 media_stack/experiments/books/integration.py || {
+BOOKS_DISPOSABLE_CI=true BOOKS_TEST_ROOT="$root" python3 media_stack/experiments/books/integration.py || {
   docker logs --tail 70 "$container" 2>&1 | sed -E 's/([Tt]oken|[Pp]assword|[Ss]ecret)[=: ][^[:space:]]+/\1=[redacted]/g' >&2
   exit 1
 }

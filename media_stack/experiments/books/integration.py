@@ -8,6 +8,8 @@ then performs the same native Quick Connect + downloads as BookPlayer 2026.
 import http.client
 import json
 import os
+from pathlib import Path
+import subprocess
 import secrets
 import sys
 import time
@@ -61,30 +63,53 @@ def bootstrap():
     if not first_user.get("Name"):
         raise ProbeError("First-run Jellyfin user did not initialize")
     password = secrets.token_urlsafe(36)
-    api("POST", "/Startup/User", {"Name": "Test Administrator", "Password": password}, expected=(200, 204))
+    api("POST", "/Startup/User", {"Name": "admin", "Password": password}, expected=(200, 204))
     api("POST", "/Startup/RemoteAccess", {"EnableRemoteAccess": False, "EnableAutomaticPortMapping": False}, expected=(200, 204))
     api("POST", "/Startup/Complete", expected=(200, 204))
-    result, _ = api("POST", "/Users/AuthenticateByName", {"Username": "Test Administrator", "Pw": password})
+    result, _ = api("POST", "/Users/AuthenticateByName", {"Username": "admin", "Pw": password})
     token = result["AccessToken"]
     if not token:
         raise ProbeError("No admin login after startup")
-    return token
+    return token, password
 
 
-def add_library(admin):
-    params = urlencode({"name": "Audiobooks", "collectionType": "books", "paths": "/media/media-stack/audiobooks", "refreshLibrary": "true"})
-    api("POST", "/Library/VirtualFolders?" + params, {"LibraryOptions": {}}, token=admin, expected=(200, 204))
+def provision_books(password):
+    """Run the SAME built-in startup provisioner as the future preview image."""
+    directory = Path(os.environ["BOOKS_TEST_ROOT"])
+    data = directory / "books-state"
+    private = data / "internal"
+    private.mkdir(parents=True, exist_ok=True)
+    credential = private / "jellyfin.admin-password"
+    credential.write_text(password, encoding="utf-8")
+    credential.chmod(0o600)
+    (data / "options.json").write_text('{"audiobooks": true, "auto_configure": true}')
+    env = {**os.environ, "BOOKS_DISPOSABLE_CI": "true", "MEDIA_STACK_SSO_PROTOTYPE": "true",
+           "MEDIA_STACK_DATA_DIR": str(data), "MEDIA_STACK_MEDIA_ROOT": str(directory / "generated"),
+           "MEDIA_STACK_BOOKS_TEST_MAPPED_ROOT": "/media/media-stack", "MEDIA_STACK_BOOKS_TEST_PORT": str(PORT)}
+    script = Path(__file__).resolve().parents[2] / "books" / "provision.py"
+    for attempt in range(2):
+        result = subprocess.run([sys.executable, str(script)], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+        if result.returncode:
+            raise ProbeError("Packaged Books provisioner failed: " + result.stderr.strip()[:500])
+        expected = "new Books library initialized" if attempt == 0 else "existing Books library preserved"
+        if expected not in result.stdout:
+            raise ProbeError("Packaged Books provisioning was not idempotent")
+    return data
+
+
+def add_listeners(admin):
     folders, _ = api("GET", "/Library/VirtualFolders", token=admin)
     matches = [folder for folder in folders if folder.get("Name") == "Audiobooks"]
     if len(matches) != 1 or "/media/media-stack/audiobooks" not in matches[0].get("Locations", []):
         raise ProbeError("New Books library is not mapped to the intended read-only media path")
-    # Jellyfin 12's create-with-refresh endpoint may run before its library
-    # monitor discovers the folder. Explicit scan also exercises the real API.
-    api("POST", "/Library/Refresh", token=admin, expected=(200, 204))
-    viewer, _ = api("POST", "/Users/New", {"Name": "BookPlayer Test Listener", "Password": secrets.token_urlsafe(36)}, token=admin)
-    if viewer.get("Policy", {}).get("IsAdministrator") is not False:
-        raise ProbeError("Native playback account is admin or missing policy")
-    return viewer["Id"]
+    ids = []
+    for label in ("Alice", "Bob"):
+        viewer, _ = api("POST", "/Users/New", {"Name": "BookPlayer " + label, "Password": secrets.token_urlsafe(36)}, token=admin)
+        if viewer.get("Policy", {}).get("IsAdministrator") is not False:
+            raise ProbeError("Native playback account is admin or missing policy")
+        ids.append(viewer["Id"])
+    return ids
 
 
 def pair_with_quick_connect(admin, viewer_id):
@@ -119,21 +144,18 @@ def check_books(user_id, token):
     client.verify_identity()
     library = client.library()
     books = []
-    for _ in range(70):
+    for _ in range(40):
         books = client.books(library["Id"])
         if len([item for item in books if client.usable_item(item)]) >= 2:
             break
         time.sleep(2)
     playable = [item for item in books if client.usable_item(item)]
     if len(playable) < 2:
-        # Failure-only, read-only diagnostics; never include titles, paths, tokens.
         unfiltered, _ = api("GET", "/Items?" + urlencode({
             "ParentId": library["Id"], "IsRecursive": "true"}), token=token)
-        available_types = sorted({str(item.get("Type")) for item in unfiltered.get("Items", [])})
-        raise ProbeError(f"Expected M4B + MP3 audiobooks; playable={len(playable)} book_items={len(books)} "
-                         f"total_items={unfiltered.get('TotalRecordCount')} item_types={available_types}")
+        types = sorted({str(item.get("Type")) for item in unfiltered.get("Items", [])})
+        raise ProbeError(f"Jellyfin Books: playable={len(playable)} scanned={len(books)} item_types={types}")
     formats = set()
-    with_chapters = False
     for item in playable:
         source = (item.get("MediaSources") or [{}])[0]
         container = str(source.get("Container") or item.get("Path", "").rsplit(".", 1)[-1]).lower()
@@ -141,36 +163,54 @@ def check_books(user_id, token):
         if container == "m4b":
             names = [c.get("Name") for c in item.get("Chapters") or []]
             if names != ["Opening", "Middle", "Finale"]:
-                raise ProbeError(f"Jellyfin 12 did not preserve three synthetic M4B chapters (count={len(names)})")
-            with_chapters = True
-    if not {"mp3", "m4b"}.issubset(formats) or not with_chapters:
-        raise ProbeError("Jellyfin did not expose both MP3 and chaptered M4B")
-    checked = client.verify_download(next(item["Id"] for item in playable if str((item.get("MediaSources") or [{}])[0].get("Container")).lower() == "m4b"))
-    item = playable[0]
-    initial = client.read_progress(item["Id"])
-    if initial.get("PlaybackPositionTicks", 0) not in (0, None):
-        raise ProbeError("Disposable account unexpectedly had listening progress")
+                raise ProbeError(f"M4B chapter titles missing: count={len(names)}")
+    if not {"mp3", "m4b"}.issubset(formats):
+        raise ProbeError("Jellyfin did not expose MP3 and chaptered M4B")
+    m4b = next(item["Id"] for item in playable if str((item.get("MediaSources") or [{}])[0].get("Container")).lower() == "m4b")
+    checked = client.verify_download(m4b)
+    return client, m4b, sorted(formats), checked
+
+
+def check_personal_progress(alice, bob, item_id, admin):
+    """BookPlayer-style writes survive reconnect but never cross native users."""
+    initial = [client.read_progress(item_id).get("PlaybackPositionTicks", 0) for client in (alice, bob)]
+    if any(value not in (0, None) for value in initial):
+        raise ProbeError("New household accounts unexpectedly share listening position")
     os.environ["BOOKS_DISPOSABLE_WRITE_TEST"] = "true"
     try:
-        client.push_progress(item["Id"], 25000000, 27.7)
+        alice.push_progress(item_id, 20000000, 22.2)
+        bob.push_progress(item_id, 50000000, 55.5)
     finally:
         os.environ.pop("BOOKS_DISPOSABLE_WRITE_TEST", None)
-    progress = client.read_progress(item["Id"])
-    if abs(progress.get("PlaybackPositionTicks", 0) - 25000000) > 100:
-        raise ProbeError("Jellyfin did not persist BookPlayer-style UserData progress")
-    print(json.dumps({"result": "passed", "account": "non-admin native Quick Connect", "library": "books",
-                      "formats": sorted(formats), "m4b_chapters": 3, "nonadmin_download": checked,
-                      "progress_roundtrip_ticks": progress["PlaybackPositionTicks"]}, indent=2))
+    # Read again through fresh native sessions, not a cached in-process value.
+    alice_again = Jellyfin(BASE, pair_with_quick_connect(admin, alice.user_id), alice.user_id)
+    bob_again = Jellyfin(BASE, pair_with_quick_connect(admin, bob.user_id), bob.user_id)
+    for client, expected in ((alice_again, 20000000), (bob_again, 50000000)):
+        client.verify_identity()
+        observed = client.read_progress(item_id).get("PlaybackPositionTicks", 0)
+        if abs(observed - expected) > 100:
+            raise ProbeError("Jellyfin lost or mixed individual account listening positions")
+    print(json.dumps({"result": "passed", "account": "two non-admin native Quick Connect profiles",
+                      "library": "opt-in provisioner, idempotent Books", "formats": ["m4b", "mp3"],
+                      "m4b_chapters": 3, "download_auth_http": 206, "download_unauth_http": 401,
+                      "alice_progress_ticks": 20000000, "bob_progress_ticks": 50000000,
+                      "progress_survives_native_reconnection": True}, indent=2))
 
 
 def main():
     try:
         if os.environ.get("BOOKS_DISPOSABLE_CI") != "true":
             raise ProbeError("Requires BOOKS_DISPOSABLE_CI=true and isolated Docker on port 18096")
-        admin = bootstrap()
-        viewer = add_library(admin)
-        token = pair_with_quick_connect(admin, viewer)
-        check_books(viewer, token)
+        admin, password = bootstrap()
+        provision_books(password)
+        alice_id, bob_id = add_listeners(admin)
+        alice = Jellyfin(BASE, pair_with_quick_connect(admin, alice_id), alice_id)
+        bob = Jellyfin(BASE, pair_with_quick_connect(admin, bob_id), bob_id)
+        alice_client, book_id, a_formats, a_download = check_books(alice_id, alice.token)
+        bob_client, bob_book, b_formats, b_download = check_books(bob_id, bob.token)
+        if book_id != bob_book or a_formats != b_formats or a_download != b_download:
+            raise ProbeError("Household accounts disagree about audiobook catalog/download")
+        check_personal_progress(alice_client, bob_client, book_id, admin)
     except (KeyError, ValueError, OSError, ProbeError) as error:
         print(f"BookPlayer live contract failed: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
