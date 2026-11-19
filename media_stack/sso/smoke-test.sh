@@ -329,6 +329,10 @@ if ! docker exec "$name" /bin/media-stack-plugins verify; then
 fi
 
 # Full container restart must retain selected plugins and private credentials.
+# Record the *pre-restart* status inode timestamp. A retained 'complete' file
+# is not proof that post-restart provisioning actually ran again.
+before_status_mtime="$(docker exec "$name" python3 -c 'from pathlib import Path; print(Path("/data/status/provisioning.json").stat().st_mtime_ns)')"
+before_seerr_digest="$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')"
 # A startup fail-closed rejection must fail the test promptly with a useful,
 # credential-free diagnosis, not silently wait for Docker exec 60 times.
 docker restart "$name" >/dev/null
@@ -337,12 +341,12 @@ for attempt in $(seq 1 60); do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
     echo 'Media container exited during restart (no secrets shown)' >&2
     docker inspect -f 'ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}' "$name" >&2
-    docker logs "$name" 2>&1 | grep -E '^(Plugin apply rejected:|Plugin verify rejected:|Traceback|RuntimeError|ValueError|PermissionError|Exception|[[:space:]]+.*Error:)' | tail -25 >&2 || true
+    docker logs "$name" 2>&1 | grep -E '^(Plugin apply rejected:|Plugin verify rejected:|Media provisioning failed:|Jellyfin viewer setup:|Seerr API key provision failed:|Jellyfin playback user provisioning unavailable during startup;|Traceback|RuntimeError|ValueError|PermissionError|Exception|[[:space:]]+.*Error:)' | tail -25 >&2 || true
     exit 1
   fi
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
     docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
-    docker exec "$name" grep -q '"complete"' /data/status/provisioning.json 2>/dev/null; then
+    docker exec "$name" python3 -c 'import json, sys; from pathlib import Path; p=Path("/data/status/provisioning.json"); assert p.stat().st_mtime_ns > int(sys.argv[1]) and json.loads(p.read_text())["status"] == "complete"' "$before_status_mtime" >/dev/null 2>&1; then
     ready=true
     break
   fi
@@ -351,11 +355,21 @@ done
 if [[ "$ready" != true ]]; then
   echo 'Media container did not recover within bounded restart readiness period' >&2
   docker inspect -f 'Running={{.State.Running}} ExitCode={{.State.ExitCode}}' "$name" >&2
-  docker logs "$name" 2>&1 | grep -E '^(Plugin apply rejected:|Plugin verify rejected:|RuntimeError|ValueError|PermissionError|Exception)' | tail -25 >&2 || true
+  docker logs "$name" 2>&1 | grep -E '^(Plugin apply rejected:|Plugin verify rejected:|Media provisioning failed:|Jellyfin viewer setup:|Seerr API key provision failed:|Jellyfin playback user provisioning unavailable during startup;|RuntimeError|ValueError|PermissionError|Exception)' | tail -25 >&2 || true
   exit 1
 fi
 docker exec "$name" /bin/media-stack-plugins verify >/dev/null
-echo 'Pinned plugin and private credentials survive full container restart'
+[[ "$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')" == "$before_seerr_digest" ]] || {
+  echo 'Seerr global key changed unexpectedly across restart' >&2; exit 1;
+}
+# The restart must not expose the bypass-enabled qBittorrent loopback service
+# to Docker peers, even after qBittorrent rewrote its native settings.
+code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 "http://$name:8081/" || true)"
+[[ "$code" == 000 ]] || { echo "Restart exposed raw qBittorrent backend: HTTP $code" >&2; exit 1; }
+code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/qbittorrent/api/v2/app/version")"
+[[ "$code" == 200 ]] || { echo "qBittorrent HA ingress unavailable after restart: HTTP $code" >&2; exit 1; }
+echo 'Pinned plugin, private Seerr key, qBittorrent loopback isolation and provisioning survive full restart'
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"
