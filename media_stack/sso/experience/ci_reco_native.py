@@ -83,12 +83,13 @@ def main():
         viewers.append((user['Id'], me['AccessToken']))
     plugins = require('/Plugins', admin_token)
     active = [p for p in plugins if p.get('Name') == 'Reco+' and
-              p.get('Id', '').lower() == GUID and p.get('Status') == 'Active']
+              str(p.get('Id', '')).replace('-', '').lower() == GUID.replace('-', '') and p.get('Status') == 'Active']
     if len(active) != 1:
         # Print only public plugin identity/status, never configuration or tokens.
         observed = [(str(p.get('Name', 'unknown'))[:64],
                      str(p.get('Status', 'unknown'))[:32],
-                     str(p.get('Version', 'unknown'))[:24])
+                     str(p.get('Version', 'unknown'))[:24],
+                     str(p.get('Id', 'unknown'))[:50])
                     for p in plugins if p.get('Name') == 'Reco+']
         raise ExperienceError('Pinned Reco+ not Active; observed ' + repr(observed))
     # Distinct native tokens, no shared administrator bearer nor Web script.
