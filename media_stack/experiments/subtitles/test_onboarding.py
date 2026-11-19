@@ -171,6 +171,13 @@ class TestOnboarding(unittest.TestCase):
             self.assertNotIn('fixture', str(raised.exception))
             self.assertEqual([], remote['mutations'])
 
+    def test_jellyfin_guid_without_hyphens(self):
+        with mock_server() as (client, remote):
+            for plugin in remote['plugins']:
+                plugin['Id'] = plugin['Id'].replace('-', '').upper()
+            result = configure(client, parse_options(options()), apply=True)
+            self.assertEqual(2, result['libraries_changed'])
+
     def test_missing_library_and_missing_plugin_fail_preflight(self):
         with mock_server() as (client, remote):
             with self.assertRaisesRegex(OnboardingError, 'unknown Jellyfin library'):

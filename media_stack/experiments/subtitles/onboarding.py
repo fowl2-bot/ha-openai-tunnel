@@ -192,7 +192,7 @@ def plugin_map(client):
     for record in records:
         guid, status = value(record, 'Id'), value(record, 'Status')
         if isinstance(guid, str):
-            result[guid.lower()] = (str(status).lower(), value(record, 'Name'))
+            result[guid.replace('-', '').lower()] = (str(status).lower(), value(record, 'Name'))
     return result
 
 
@@ -207,7 +207,7 @@ def plan(options, client):
     plugins = plugin_map(client)
     for slug in chosen:
         expected_name, guid = SUPPORTED_PLUGINS[slug]
-        state, name = plugins.get(guid, ('missing', ''))
+        state, name = plugins.get(guid.replace('-', '').lower(), ('missing', ''))
         if state != 'active' or name != expected_name:
             raise OnboardingError(f'{slug} plugin not loaded and active')
     for name in options['subtitle_libraries'] + options['intro_libraries']:
