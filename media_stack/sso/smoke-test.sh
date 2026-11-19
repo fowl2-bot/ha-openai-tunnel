@@ -281,6 +281,30 @@ conn.close()
 PYPLUGIN
 echo 'Jellyfin 12 native API confirms pinned Playback Reporting plugin loaded and active'
 
+# The server generates icon scratch files inside its plugin folder; root-owned
+# DLLs must remain protected even though Jellyfin may create temporary PNGs.
+docker exec -i --user 2105:2100 "$name" python3 - <<'PYICON'
+from pathlib import Path
+import os, stat, tempfile
+folder = Path('/data/jellyfin/plugins/media-stack-playback-reporting')
+info = folder.stat()
+assert info.st_uid == 0 and info.st_gid == 2100
+assert stat.S_IMODE(info.st_mode) == 0o1770
+with tempfile.NamedTemporaryFile(prefix='jellyfin-icon-check.', suffix='.png',
+                                 dir=folder, delete=True) as temp:
+    temp.write(b'disposable check')
+dlls = list(folder.glob('*.dll'))
+assert dlls, 'No pinned plugin assembly'
+assert all(dll.stat().st_uid == 0 for dll in dlls)
+try:
+    dlls[0].unlink()
+except PermissionError:
+    pass
+else:
+    raise AssertionError('Jellyfin could replace pinned plugin DLL')
+PYICON
+echo 'Jellyfin may create runtime icon scratch but cannot replace root-owned plugin DLLs'
+
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 [[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
   echo 'Seerr SSO did not provide a native session cookie after provisioning' >&2
