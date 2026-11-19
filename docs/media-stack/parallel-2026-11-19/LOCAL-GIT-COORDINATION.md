@@ -21,3 +21,7 @@ The original repository was a blobless GitHub partial clone, with 174 historical
 bash media_stack/local-ci.sh runs the available Python unit suites and shell syntax tests without GitHub Actions. It does not build Nix/Docker or simulate a true iOS WebKit browser or physical device; separate isolated testing is needed for those. Never touch live HAOS/TV/iOS without separate approval. The stable and preview apps share /media/media-stack and cannot run simultaneously.
 
 Cross-project-only status is /data/workspace/git-remotes/coordination/media-stack.md; it is **not** an internal inbox. The coordinator owns the shared board snapshot.
+
+## Current release gate
+
+Before an image release, run python3 media_stack/plugins/release_audit.py from the repo root. It must pass, AND isolated full Nix/Docker/WebKit CI must be verified separately. A passing local-ci.sh means source/fixture host tests only.

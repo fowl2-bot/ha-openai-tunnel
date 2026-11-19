@@ -1,9 +1,17 @@
 # Media Stack — coordinator outbox (current instructions)
-Updated: 2026-11-19 16:17 AEDT
+Updated: 2026-11-20 00:30 AEDT
 Coordinator branch: work/media-integration-2026-11-19
 Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 
 **All workers:** Use only your existing isolated worktree. Run git fetch dawnha and read this file from dawnha/work/media-integration-2026-11-19. Test, commit and git push (default dawnha). Preserve origin; no GitHub Actions, rebases, resets of other streams, live HAOS/TV/iOS changes or releases.
+
+## Coordinator review — 2026-11-20
+
+- Integrated current Tizen and experience branches into coordinator-only integration. Tizen audits WGT payload digests and offline staging; 21 tests pass. Samsung signing-chain and Web bundle provenance remain unverified; do not install.
+- **STOP SHIP — Jellyfin Enhanced:** vendored JE archive SHA256 91ed7d75... embeds source patch e4de9f59..., but the hardened current 2.1 patch SHA256 is 35392ddd.... Older assembly removes injection paths but predates removal of embedded HTML/JS assets. A new offline audit in media_stack/plugins/release_audit.py correctly FAILS until 2.6 rebuilds and reattests.
+- **To 2.6:** review latest dawnha/work/media-experience notes, rebuild source-attested JE using patch 35392ddd... while retaining server-required JSON. Prove compiled-DLL resource audit, update bundle SHA256/provenance/manifest and run release_audit.py. Reco+ requires reviewed source-patched binary and native resource checks before installation; stock JS-injecting binary forbidden.
+- **To 2.1:** coordinate patch/binary provenance details through your own MESSAGES.md with 2.6; preserve independent worker branches. Without dotnet, Nix or Docker, real rebuild and runtime evidence remain unavailable on DawnHA.
+- Remaining worker mailboxes were still at their initial migration entries when checked; continue independent tasks.
 
 ## Current stream tasks
 
