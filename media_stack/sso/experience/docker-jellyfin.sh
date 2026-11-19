@@ -14,7 +14,7 @@ cleanup() {
   sudo rm -rf -- "$root" 2>/dev/null || true
 }
 trap cleanup EXIT
-mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/cache"
+mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/config/plugins/configurations" "$root/cache"
 curl --fail --location --silent --show-error --retry 3 \
   "https://github.com/n00bcodr/Jellyfin-Enhanced/releases/download/12.16.0.0/$asset" \
   -o "$root/$asset"
@@ -30,6 +30,12 @@ with ZipFile(sys.argv[1]) as z:
     out.write_bytes(z.read(names[0]))
 PY
 
+# Seed a fail-closed JE XML configuration BEFORE the very first Jellyfin
+# process starts, and assert its presence. A post-start API update leaves an
+# unsafe first-request script injection window on HA's shared origin.
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+  "$root/config/plugins/configurations" --apply-disposable --verify
+
 docker pull "$image"
 docker run --detach --name "$name" \
   -p 127.0.0.1:18096:8096 \
@@ -37,6 +43,29 @@ docker run --detach --name "$name" \
   --mount "type=bind,src=$root/cache,dst=/cache" \
   --security-opt no-new-privileges \
   "$image" >/dev/null
+
+# The first request we send to Jellyfin Web must not contain the JE script.
+# Run this BEFORE provisioning any admin token or setting JE via REST.
+verify_first_web() {
+  local code=''
+  for attempt in $(seq 1 75); do
+    code="$(curl --noproxy '*' -s -o "$root/initial-web.html" -w '%{http_code}' \
+      --max-time 3 http://127.0.0.1:18096/web/index.html || true)"
+    if [[ "$code" == 200 ]]; then break; fi
+    sleep 2
+  done
+  [[ "$code" == 200 ]] || { echo "Initial Jellyfin web response HTTP $code" >&2; return 1; }
+  if grep -qi '/JellyfinEnhanced/script' "$root/initial-web.html"; then
+    echo 'JE injected scripts on first response; preboot seal FAILED' >&2
+    return 1
+  fi
+  # This catches a changed plugin XML path, malformed file fallback, or a
+  # future plugin that enables the injection middleware despite configuration.
+  MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+    "$root/config/plugins/configurations" --verify
+  echo 'First Jellyfin Web response had NO Jellyfin Enhanced injected script'
+}
+verify_first_web
 
 verify() {
   local code=''
