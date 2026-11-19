@@ -4,8 +4,9 @@
 Runs as root after bootstrap and before qBittorrent starts, only in the SSO
 preview. Qt/QSettings may omit defaults or normalize the WebUI bind address
 when qBittorrent saves its config on shutdown, so reassert the *same* secure
-binding every boot. Unknown/duplicate values fail closed. Credentials and
-unrelated preferences are never rewritten or logged.
+binding every boot, including migrations from earlier previews without any
+marker. Unknown/duplicate values fail closed. Credentials and unrelated
+preferences are never rewritten or logged.
 """
 from pathlib import Path
 import os
@@ -13,7 +14,6 @@ import stat
 
 ROOT = Path(os.environ.get("MEDIA_STACK_DATA_DIR", "/data"))
 CONFIG = ROOT / "qbittorrent/qBittorrent/config/qBittorrent.conf"
-MARKER = ROOT / "internal/qbittorrent.sso-managed"
 PREFS = "[Preferences]"
 # Explicitly support qBittorrent's documented '*' wildcard and default
 # elision, but NEVER leave a wildcard binding in the persisted config.
@@ -26,32 +26,9 @@ SETTINGS = {
 }
 
 
-def _check_marker(marker: Path) -> bool:
-    if marker.is_symlink():
-        raise RuntimeError("Unsafe qBittorrent SSO marker")
-    if not marker.exists():
-        return False
-    if not marker.is_file() or (stat.S_IMODE(marker.stat().st_mode) & 0o077):
-        raise RuntimeError("Unsafe qBittorrent SSO marker permissions")
-    if marker.read_bytes() != b"v1\n":
-        raise RuntimeError("Unexpected qBittorrent SSO marker")
-    return True
-
-
-def _write_marker(marker: Path) -> None:
-    if marker.parent.is_symlink() or not marker.parent.is_dir() or (stat.S_IMODE(marker.parent.stat().st_mode) & 0o077):
-        raise RuntimeError("Unsafe internal credential directory")
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    with os.fdopen(os.open(marker, flags, 0o600), "wb") as output:
-        output.write(b"v1\n")
-
-
-def configure(config: Path = CONFIG, *, marker: Path = MARKER) -> None:
+def configure(config: Path = CONFIG) -> None:
     if config.is_symlink() or not config.is_file():
         raise RuntimeError("Unsafe or absent qBittorrent config")
-    managed = _check_marker(marker)
     original = config.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)
     sections = [index for index, line in enumerate(lines) if line.strip() == PREFS]
@@ -76,10 +53,10 @@ def configure(config: Path = CONFIG, *, marker: Path = MARKER) -> None:
         keys[key] = index
         lines[index] = key + '=' + desired + ('\r\n' if lines[index].endswith('\r\n') else '\n')
     missing = [key for key in SETTINGS if key not in keys]
-    if missing and not managed:
-        raise RuntimeError("Unexpected native WebUI configuration; refusing insecure SSO (missing " + ', '.join(missing) + ')')
-    # An already-managed qBittorrent may have omitted a value equal to its
-    # default during shutdown. Reassert it before starting the service.
+    # In earlier preview versions, qBittorrent already omitted default keys
+    # on shutdown but no management marker existed. Reassert *all* explicit
+    # safe settings before launch, regardless of their previous presence.
+    # Invalid/duplicate values are still rejected above (fail closed).
     for key in reversed(missing):
         lines.insert(end, key + '=' + SETTINGS[key][0] + '\n')
     modified = ''.join(lines)
@@ -101,8 +78,6 @@ def configure(config: Path = CONFIG, *, marker: Path = MARKER) -> None:
         finally:
             if replacement.exists():
                 replacement.unlink()
-    if not managed:
-        _write_marker(marker)
 
 
 if __name__ == "__main__":
