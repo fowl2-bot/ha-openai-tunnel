@@ -2,6 +2,22 @@
 
 Branch: `work/media-tizen`. Do not deploy to any TV or live HAOS.
 
+## Store observation and staging update (2026-11-19 afternoon AEDT)
+
+- **Owner checked the actual Australian Samsung Q70A: Jellyfin does NOT appear in Samsung Apps.**
+  This resolves the previously unknown Store availability; do not ask them to
+  repeat the search. Sideloading is now the preferred path, pending explicit
+  permission to touch Developer Mode/TV.
+- Inspected Apps2Samsung v3.3.1 source and CLI. Its catalog contains standard
+  Jellyfin 12.z WGT, plus older/experimental variants. Pinned matching
+  Linux CLI SHA-256 `385cffe090e76ae956160fc20bef339608e7564dd404e793b4f95616ae448375`
+  and community-built `2026-11-19-0320/Jellyfin-12.z.wgt` SHA-256
+  `9ea4960ca90b525e346c502b8cf4ee434d13cef29188249baefef08a36572386`.
+  WGT passes read-only inspection, not TV playback or signature validation.
+- New `media_stack/experiments/tizen/{SIDELOAD.md,prepare-offline.sh}` allows
+  repeatable artifact staging **without connecting to the TV**; approved
+  installation is a separate activity.
+
 ## Findings
 
 - Real HA evidence (2026-11-19): `samsungtv:c343`, loaded `ViewWho
@@ -9,7 +25,7 @@ Branch: `work/media-tizen`. Do not deploy to any TV or live HAOS.
   to Tizen 6.0. HA does not expose firmware, installed app/version or AU store
   listing. No network probe, sideload, Developer Mode or TV change performed.
 - Jellyfin officially launched Tizen 6+ Store client in May 2026; model group
-  qualifies, but region listing is *not* guaranteed. Store first; Apps2Samsung
+  qualifies, but AU store listing is **confirmed absent** on this TV; Apps2Samsung
   with audited WGT as optional fallback.
 - Examined upstream `jellyfin-tizen` at immutable SHA
   `31408c121e34e73c9f50c4e201c05e95140675df` and Jellyfin Web
@@ -55,7 +71,7 @@ Branch: `work/media-tizen`. Do not deploy to any TV or live HAOS.
 
 ## Remaining/blocked
 
-- TV-installed app/store and firmware unverified; regional store could omit app.
+- Store absence confirmed on actual TV. Installed app/firmware remain unverified.
 - Real remote navigation, codec, subtitle accuracy, intro seek, history,
   multi-user and certificate/HTTPS tests require explicit TV testing consent.
 - This stream has not changed preview Jellyfin runtime, authentication broker,
