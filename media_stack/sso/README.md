@@ -103,6 +103,18 @@ port and Quick Connect; HA Web uses a root-owned, *different* session broker.
   installed HA dashboard remains administrator-only. Server-side Jellyfin
   sessions are cached for at most one hour and account policy is rechecked
   every 30 seconds; browser clients can re-open the SSO bootstrap when expired.
+- **Opt-in Web/native identity continuity:** the HA-admin `/jellyfin/pair`
+  form includes a self-only link for a household profile whose root-owned
+  `created_by` is the currently verified HA ID. The private versioned
+  `jellyfin.web-links.json` maps that HA ID to its own opaque managed profile
+  key, not an arbitrary Jellyfin ID. A user cannot claim a different HA
+  user's household profile; the shared Viewer is never offered as a personal
+  Web identity. Linking invalidates the previous browser backend session and
+  re-opening `/jellyfin/sso` signs in as the **same** non-admin Jellyfin user
+  selected for native Quick Connect devices. Watch history, playback resume,
+  favourites and recommendation inputs now follow that user ID. Existing
+  Web-only Jellyfin history is **not** merged automatically, and non-admin HA
+  users still lack access to the administrator-only ingress.
 - **Shared-origin caveat:** another malicious HA-origin script can still make
   same-origin requests *as the currently signed-in HA user*. This design avoids
   exposing a reusable privileged/Jellyfin bearer but is **not** script isolation.
