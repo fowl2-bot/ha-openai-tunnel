@@ -42,6 +42,24 @@ PY
   echo 'Refusing to run unpatched Jellyfin Enhanced as server-only' >&2
   exit 1
 }
+# CI artifacts must carry a matching DLL digest, plus source/patch provenance.
+artifact_dir="$(dirname -- "$JE_SERVER_ONLY_DLL")"
+[[ -f "$artifact_dir/server-only.sha256" && -f "$artifact_dir/server-only.provenance.json" ]] || {
+  echo 'Server-only binary missing reviewable hash/provenance' >&2
+  exit 1
+}
+(cd "$artifact_dir" && sha256sum -c server-only.sha256)
+python3 - "$artifact_dir/server-only.provenance.json" "$JE_SERVER_ONLY_DLL" <<'PYPROOF'
+import hashlib, json, sys
+from pathlib import Path
+provenance=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+actual=hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
+assert provenance.get('variant') == 'media-stack-server-only-ci-not-production'
+assert provenance.get('upstream_commit') == '321701aeb2f27eee5d9514a8ec8ce87b90074247'
+assert provenance.get('assembly_sha256') == actual
+patch=Path('media_stack/sso/experience/patch_je_server_only.py')
+assert provenance.get('source_patch_sha256') == hashlib.sha256(patch.read_bytes()).hexdigest()
+PYPROOF
 cp "$JE_SERVER_ONLY_DLL" "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll"
 
 # Seed a fail-closed JE XML configuration BEFORE the very first Jellyfin
@@ -122,6 +140,30 @@ docker stats --no-stream --format 'CPU={{.CPUPerc}} MEM={{.MemUsage}}' "$name"
 # and a strict synthetic Seerr API. No real media/Seerr credentials used.
 MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/ci_real_api.py "$root"
 docker pull python:3.12-alpine
+# Simulate the Nix services exactly: Jellyfin UID 2105 can read the sealed
+# XML, while another media-group service UID 2106 cannot. This is critical:
+# the XML eventually stores a SECOND copy of Seerr's admin API key.
+uid_dir="$root/uid-seal"
+mkdir -p "$uid_dir"
+sudo env MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+  "$uid_dir" --apply-disposable --verify --owner-uid 2105 --owner-gid 2100
+if ! docker run --rm --user 2105:2100 \
+    --security-opt no-new-privileges \
+    --mount "type=bind,src=$uid_dir,dst=/seal,readonly" \
+    python:3.12-alpine python3 -c \
+    'open("/seal/Jellyfin.Plugin.JellyfinEnhanced.xml", "rb").read()' >/dev/null; then
+  echo 'Sealed config unreadable to Jellyfin UID 2105' >&2
+  exit 1
+fi
+if docker run --rm --user 2106:2100 \
+    --security-opt no-new-privileges \
+    --mount "type=bind,src=$uid_dir,dst=/seal,readonly" \
+    python:3.12-alpine python3 -c \
+    'open("/seal/Jellyfin.Plugin.JellyfinEnhanced.xml", "rb").read()' >/dev/null 2>&1; then
+  echo 'Sealed config unexpectedly readable by Seerr UID 2106/media group' >&2
+  exit 1
+fi
+echo 'Jellyfin dedicated UID can read JE XML; other media service UIDs cannot'
 docker run -d --name "$sidecar" --network "container:$name" \
   --security-opt no-new-privileges \
   --mount "type=bind,src=$root/fixture.json,dst=/tmp/media-experience-ci/fixture.json,readonly" \

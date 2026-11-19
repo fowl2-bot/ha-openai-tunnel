@@ -82,10 +82,10 @@ def main(root):
     identities = []
     for i in ('allowed', 'denied'):
         password = secrets.token_urlsafe(40)
-        user = ok('/Users/New', {'Name': 'synthetic_' + i, 'Password': password}, admin_token)
+        user = ok('/Users/New', {'Name': 'Media Stack - ' + i.title(), 'Password': password}, admin_token)
         if user.get('Policy', {}).get('IsAdministrator') is not False or not user.get('Id'):
             raise ExperienceError('Created Jellyfin user is not confirmed non-admin')
-        user_token = login('synthetic_' + i, password)
+        user_token = login('Media Stack - ' + i.title(), password)
         identities.append((user['Id'], user_token))
 
     allowed, denied = identities
@@ -97,6 +97,12 @@ def main(root):
     fixture = {'key': 'synthetic-ci-key-not-for-production-12345678',
                'allowed': allowed[0], 'denied': denied[0]}
     private(root / 'fixture.json', json.dumps(fixture))
+    private(root / 'ci-managed-profiles.json', json.dumps({'version': 1, 'profiles': [
+        {'key': 'p-' + ('1' if index == 0 else '2') * 24,
+         'name': name.title(), 'id': uid, 'created_by': 'synthetic-ci'}
+        for index, (name, uid) in enumerate(zip(('allowed', 'denied'),
+                                                 (allowed[0], denied[0])))
+    ]}))
     print('Created two distinct non-admin Jellyfin users and a private synthetic Seerr fixture', flush=True)
 
     # Existing JE admin configuration might not be available until startup
@@ -119,6 +125,21 @@ def main(root):
         code, _ = call('/Plugins/' + ids[0] + '/Configuration', token=identity[1])
         if code not in (401, 403, 404):
             raise ExperienceError('Ordinary user can read JE administrator secrets')
+    # JE private-config is intentionally 200 + {} for non-admin Web clients,
+    # NOT HTTP 403. Validate the actual confidentiality contract rather than
+    # insisting on an HTTP status that JE does not promise.
+    for identity in (allowed, denied):
+        code, private_config = call('/JellyfinEnhanced/private-config', token=identity[1])
+        if code != 200 or private_config != {}:
+            raise ExperienceError('JE non-admin private-config contained privileged details')
+        code, bootstrap = call('/JellyfinEnhanced/bootstrap', token=identity[1])
+        if code != 200 or not isinstance(bootstrap, dict):
+            raise ExperienceError('JE non-admin bootstrap unavailable')
+        if fixture['key'] in json.dumps(bootstrap) or bootstrap.get('privateConfig') not in (None, {}):
+            raise ExperienceError('JE non-admin bootstrap exposed privileged configuration')
+        code, roster = call('/JellyfinEnhanced/jellyseerr/user', token=identity[1])
+        if code not in (401, 403, 404):
+            raise ExperienceError('JE non-admin could enumerate Seerr household users')
     # Public-config is intentionally available before sign-in. Check every
     # permitted auth state for accidental global-key disclosure.
     for token in (None, allowed[1], admin_token):
