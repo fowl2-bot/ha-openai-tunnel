@@ -43,4 +43,13 @@ options:
 schema:
   auto_configure: bool
   plugins: list(str)
+  # Optional lists are empty by default; never enable whole-library scanning.
+  subtitle_libraries: list(str)?
+  subtitle_languages: list(str)?
+  subtitle_skip_if_audio_matches: bool?
+  subtitle_skip_embedded: bool?
+  intro_libraries: list(str)?
+  metadata_collections_libraries: list(str)?
+  opensubtitles_username: str?
+  opensubtitles_password: password?
   admin_password: password(16,)?

@@ -16,7 +16,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
-echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "theintrodb", "open-subtitles"]}' > "$root/data/options.json"
+echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "open-subtitles"]}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
@@ -217,7 +217,7 @@ echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization
 
 # The ordinary app's first-run automation must work in the SSO build, too.
 # This tests the entire media stack, not just mocked HA proxy headers.
-docker exec "$name" sh -ec 'printf "{\"auto_configure\": true, \"plugins\": [\"playback-reporting\", \"jellyfin-enhanced\", \"theintrodb\", \"open-subtitles\"]}\n" >/data/options.json'
+docker exec "$name" sh -ec 'printf "{\"auto_configure\": true, \"plugins\": [\"playback-reporting\", \"jellyfin-enhanced\", \"open-subtitles\"]}\n" >/data/options.json'
 if ! docker exec "$name" /bin/media-stack-configure; then
   echo 'Full automatic provisioning failed under SSO prototype' >&2
   docker logs --tail 90 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig'
@@ -287,9 +287,9 @@ plugin_status="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/cu
   --noproxy '*' -fsS --max-time 8 \
   -H "Authorization: MediaBrowser Client=\"Media Stack CI\", Device=\"Integration Test\", DeviceId=\"plugin-test\", Version=\"1.0\", Token=\"$admin_token\"" \
   "http://$name:8096/Plugins")"
-printf '%s' "$plugin_status" | python3 -c 'import json,sys; actual={p["Name"]:p for p in json.load(sys.stdin)}; expected={"Playback Reporting":"19.0.0.0","Jellyfin Enhanced":"12.16.0.0","TheIntroDB":"1.3.1.0","Open Subtitles":"25.0.0.0"}; assert all(n in actual and actual[n]["Status"]=="Active" and actual[n]["Version"]==v for n,v in expected.items()), {n:(actual.get(n,{}).get("Status"),actual.get(n,{}).get("Version")) for n in expected}'
+printf '%s' "$plugin_status" | python3 -c 'import json,sys; actual={p["Name"]:p for p in json.load(sys.stdin)}; expected={"Playback Reporting":"19.0.0.0","Jellyfin Enhanced":"12.16.0.0","Open Subtitles":"25.0.0.0"}; assert all(n in actual and actual[n]["Status"]=="Active" and actual[n]["Version"]==v for n,v in expected.items()), {n:(actual.get(n,{}).get("Status"),actual.get(n,{}).get("Version")) for n in expected}'
 unset plugin_status admin_token
-echo 'Jellyfin 12 native API confirms four pinned plugin binaries loaded and active'
+echo 'Jellyfin 12 native API confirms three pinned plugin binaries loaded and active'
 
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 [[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
@@ -370,6 +370,21 @@ if ! docker exec "$name" /bin/media-stack-plugins verify; then
   exit 1
 fi
 
+# Stage an additional explicitly scoped plugin only for the restart leg.
+# It must not boot if enabled without a library allowlist. On the next boot,
+# the installer installs TheIntroDB before Jellyfin starts and the onboarding
+# helper binds only the named TV Shows library by its actual Jellyfin ID.
+docker exec "$name" python3 - <<'PYOPT'
+import json
+from pathlib import Path
+p=Path('/data/options.json')
+opts=json.loads(p.read_text())
+assert opts.get('auto_configure') is True
+opts['plugins'].append('theintrodb')
+opts['intro_libraries']=['TV Shows']
+p.write_text(json.dumps(opts))
+p.chmod(0o600)
+PYOPT
 # Full container restart must retain selected plugins and private credentials.
 # Record the *pre-restart* status inode timestamp. A retained 'complete' file
 # is not proof that post-restart provisioning actually ran again.
@@ -413,6 +428,28 @@ code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/qbittorrent/api
 [[ "$code" == 200 ]] || { echo "qBittorrent HA ingress unavailable after restart: HTTP $code" >&2; exit 1; }
 docker exec "$name" /bin/media-stack-je-preboot \
   /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
+# The newly selected intro segment provider must be loaded AND scoped.
+docker exec "$name" python3 - <<'PYINTRO'
+import json,urllib.request
+from pathlib import Path
+key = Path('/data/internal/jellyfin.admin-password').read_text().strip()
+req=urllib.request.Request('http://127.0.0.1:8096/Users/AuthenticateByName',
+    data=json.dumps({'Username':'admin','Pw':key}).encode(),
+    headers={'Content-Type':'application/json'},method='POST')
+with urllib.request.urlopen(req,timeout=8) as r:
+    token=json.load(r)['AccessToken']
+headers={'Authorization':'MediaBrowser Client="Media Stack CI", Device="Intro Check", DeviceId="intro-check", Version="1.0", Token="'+token+'"'}
+req=urllib.request.Request('http://127.0.0.1:8096/Plugins',headers=headers)
+with urllib.request.urlopen(req,timeout=8) as r:
+    found=[p for p in json.load(r) if p.get('Name')=='TheIntroDB']
+assert len(found)==1 and found[0].get('Status')=='Active'
+req=urllib.request.Request('http://127.0.0.1:8096/Plugins/c9e41b95-63e4-45e2-9db6-b83df21ae5e7/Configuration',headers=headers)
+with urllib.request.urlopen(req,timeout=8) as r:
+    data=json.load(r)
+assert data.get('EnableOnDemandFetch') is False
+assert data.get('EnableAnonymousUsageReporting') is False
+assert len(data.get('SelectedLibraryIds',''))>20
+PYINTRO
 echo 'Pinned plugin, private Seerr key, qBittorrent loopback isolation and provisioning survive full restart'
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then

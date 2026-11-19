@@ -90,6 +90,44 @@ class PluginCatalogTests(unittest.TestCase):
                 with self.assertRaisesRegex(plugin_runtime.PluginError, 'modified'):
                     plugin_runtime.run('verify', options, bundles, data=data)
 
+    def test_no_unpinned_recommendation_engine_or_web_script_in_active_catalog(self):
+        # The 2.1 build recipe is present, but no source-attested DLL pair is
+        # available in DawnHA's local store to establish an immutable SHA256.
+        # Never silently fall back to official web-injecting Reco+ binaries.
+        self.assertNotIn('recoplus-server-only', self.known)
+        self.assertNotIn('recoplus', self.known)
+        review = HERE / 'sso/experience/package_recoplus_server_only.py'
+        self.assertTrue(review.is_file())
+        from subprocess import run
+        result = run([sys.executable, str(review), '--help'], capture_output=True)
+        self.assertEqual(result.returncode, 0)
+        # Runtime archive cannot be inferred from a 2.1 CI recipe alone.
+        self.assertFalse((HERE / 'plugins/vendor/recoplus-server-only-1.0.42.0.zip').exists())
+
+    def test_new_je_resource_removal_patch_remains_review_only(self):
+        # 2.1 tightened the source patch after the last attested JE ZIP was
+        # built. We retain the existing verified artifact until an independent
+        # .NET build proves the new assembly digest and resource audit.
+        candidate = HERE / 'sso/experience/candidates/patch_je_server_only_v2.py'
+        self.assertEqual(hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                         '35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309')
+        original = HERE / 'sso/experience/patch_je_server_only.py'
+        self.assertNotEqual(candidate.read_bytes(), original.read_bytes())
+        self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), PINNED_PATCH)
+        self.assertIn('EmbeddedResource', candidate.read_text())
+        self.assertEqual(hashlib.sha256(self.bundle.read_bytes()).hexdigest(),
+                         self.known['jellyfin-enhanced']['sha256'])
+
+    def test_critical_startup_order_and_preview_only_onboarding(self):
+        nix = (HERE / 'flake.nix').read_text()
+        precheck = nix.index('media-stack-subtitle-onboarding --validate-options')
+        apply = nix.index('media-stack-plugins apply', precheck)
+        service = nix.index('runsvdir /etc/service', apply)
+        self.assertLess(precheck, apply)
+        self.assertLess(apply, service)
+        self.assertIn('lib.optionals ssoPrototype', nix)
+        self.assertIn('media-stack-subtitle-onboarding', nix)
+
     def test_selection_exact_and_off_by_default(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as temp:

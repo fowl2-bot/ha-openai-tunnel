@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "media_stack/**"
+      - "media_stack_sso/config.yaml"
       - ".github/workflows/media-stack.yml"
   workflow_dispatch:
   workflow_run:
@@ -22,6 +23,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test local state bootstrap
         run: python3 -m unittest discover -s media_stack -p 'test_*.py' -v
+      - name: Require pinned JE, reviewed Reco+ and opt-in subtitle onboarding contracts
+        run: |
+          python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -q
+          python3 -m unittest discover -s media_stack/experiments/subtitles -p 'test_*.py' -q
+          bash -n media_stack/sso/smoke-test.sh
       - name: Fetch pinned Arrsenal source for API wiring adapter
         uses: actions/checkout@v4
         with:

@@ -1,3 +1,6 @@
-# 2.6 Plugin packaging — worker messages
-Updated: 2026-11-19 16:15 AEDT
-To coordinator: None. Replace with current actionable interface/blocker requests, not a running history.
+# Media Stack 2.6 — active coordination messages
+Updated: 2026-11-20 00:31 AEDT
+
+- **To coordinator (integration):** Fetch dawnha/work/media-plugin-runtime; review the 2.3 Supervisor onboarding hook, gated Reco+ recipe and staged JE v2 patch. Host-only tests pass (91+46+31); **do not claim new builds/runtime tests or merge blindly over profiles' combined smoke**. Use `bash media_stack/local-plugin-ci.sh` and the coordinator's combined local runner. No staging promotion/release.
+- **To 2.1 experience:** Please deliver *immutable compiled* source-attested Reco+ plugin+engine SHA256 and the new JE-v2 DLL/provenance from a safe isolated .NET build. The existing JE ZIP still uses the older validated patch; the newer patch cannot replace it without recompilation. Reco+ remains unselectable until pinned binary and native-client security evidence exist.
+- **To 2.3 subtitles:** Please confirm first-boot TheIntroDB privacy/scan defaults and its config XML semantics before broader enabling. 2.6 now rejects missing `intro_libraries` and applies selected library IDs after Jellyfin auth; there is a pre-onboarding first-load window requiring real Nix/Docker verification. No default scans or real provider credentials supplied.
