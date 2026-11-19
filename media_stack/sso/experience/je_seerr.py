@@ -159,7 +159,7 @@ def select_plugin(plugins):
     return found[0]['Id']
 
 
-def configure(base_url, token, seerr_url, seerr_key, *, apply=False, safe_web=False):
+def configure(base_url, token, seerr_url, seerr_key, *, apply=False, preview=False, safe_web=False):
     base_url = loopback(base_url)
     if safe_web:
         # This prototype cannot prove origin/user isolation and must not
@@ -173,8 +173,10 @@ def configure(base_url, token, seerr_url, seerr_key, *, apply=False, safe_web=Fa
                                     seerr_key=seerr_key)
     changed = [name for name, value in desired.items() if current.get(name) != value]
     if apply:
-        if os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
-            raise ExperienceError('Refusing writes outside a declared disposable test container')
+        if not (os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') == '1' or
+                (preview and os.environ.get('MEDIA_STACK_SSO_PROTOTYPE') == 'true'
+                 and os.geteuid() == 0)):
+            raise ExperienceError('Refusing writes outside the authorized preview/CI')
         if changed:
             json_request(path, token, method='POST', data=desired)
             actual = json_request(path, token)
@@ -194,14 +196,18 @@ def main():
     auth.add_argument('--jellyfin-admin-password-file')
     parser.add_argument('--seerr-key-file', required=True)
     parser.add_argument('--apply-disposable', action='store_true')
+    parser.add_argument('--apply-preview', action='store_true')
     args = parser.parse_args()
     try:
         token = (private_secret(args.jellyfin_token_file)
                  if args.jellyfin_token_file else
                  login_admin(args.jellyfin_url, private_secret(args.jellyfin_admin_password_file)))
+        if args.apply_preview and args.apply_disposable:
+            raise ExperienceError('Select only one JE apply mode')
         result = configure(args.jellyfin_url, token,
                            args.seerr_url, private_secret(args.seerr_key_file),
-                           apply=args.apply_disposable)
+                           apply=args.apply_disposable or args.apply_preview,
+                           preview=args.apply_preview)
         print(json.dumps(result, sort_keys=True))
     except (ExperienceError, OSError, ValueError) as exc:
         print(f'Experience configuration refused: {exc}', file=sys.stderr)

@@ -47,12 +47,14 @@ def requested_owner(uid, gid):
     return (uid, gid)
 
 
-def preboot(config_dir: Path, *, apply=False, owner_uid=None, owner_gid=None):
+def preboot(config_dir: Path, *, apply=False, preview=False, owner_uid=None, owner_gid=None):
     """Fail closed on corrupt files, duplicates, symlinks, or unexpected XML."""
     ensure_private_directory(config_dir)
     owner_spec = requested_owner(owner_uid, owner_gid)
-    if apply and os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
-        raise ExperienceError('Refusing preboot mutation outside disposable CI')
+    if apply and not (os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') == '1' or
+                      (preview and os.environ.get('MEDIA_STACK_SSO_PROTOTYPE') == 'true'
+                       and os.geteuid() == 0)):
+        raise ExperienceError('Refusing preboot mutation outside approved preview/CI')
     if (apply and owner_spec is not None and os.geteuid() != 0 and
             owner_spec != (os.geteuid(), os.getegid())):
         raise ExperienceError('Only root may provision a different Jellyfin service UID')
@@ -182,12 +184,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('config_dir', type=Path)
     parser.add_argument('--apply-disposable', action='store_true')
+    parser.add_argument('--apply-preview', action='store_true')
     parser.add_argument('--verify', action='store_true')
     parser.add_argument('--owner-uid', type=int)
     parser.add_argument('--owner-gid', type=int)
     args = parser.parse_args()
     try:
-        result = preboot(args.config_dir, apply=args.apply_disposable,
+        if args.apply_preview and args.apply_disposable:
+            raise ExperienceError('Select only one JE preboot apply mode')
+        result = preboot(args.config_dir, apply=args.apply_disposable or args.apply_preview,
+                         preview=args.apply_preview,
                          owner_uid=args.owner_uid, owner_gid=args.owner_gid)
         if args.verify:
             verify(args.config_dir, owner_uid=args.owner_uid, owner_gid=args.owner_gid)

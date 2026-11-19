@@ -213,6 +213,22 @@ def main() -> int:
             # Obtain Seerr's global key only through its authenticated settings
             # API, never by scraping or serving its internal settings files.
             ensure_bootstrap_helper("/bin/media-stack-seerr-key", "Seerr API key provisioning")
+            # No JE browser scripts: this is an authenticated, server-only
+            # Seerr adapter. Read both credentials from root-private files;
+            # never persist or print the transient Jellyfin admin token.
+            plugins = json.loads((DATA / 'options.json').read_text()).get('plugins', [])
+            if 'jellyfin-enhanced' in plugins:
+                ensure_bootstrap_helper("/bin/media-stack-je-configure",
+                                        "Jellyfin Enhanced server-only Seerr configuration")
+                # Verify that saving the administrative Seerr key preserved
+                # Jellyfin-only XML ownership and preboot safety flags.
+                result = subprocess.run([
+                    "/bin/media-stack-je-preboot", "/data/jellyfin/plugins/configurations",
+                    "--apply-preview", "--verify",
+                    "--owner-uid", "2105", "--owner-gid", "2100"],
+                    timeout=20, check=False)
+                if result.returncode:
+                    raise RuntimeError("Jellyfin Enhanced secret/configuration seal failed")
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0
