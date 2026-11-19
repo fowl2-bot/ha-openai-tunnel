@@ -32,7 +32,9 @@ SHA256 = re.compile(r'^[a-f0-9]{64}$')
 GUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 VERSION = re.compile(r'^\d+\.\d+\.\d+\.\d+$')
 # Jellyfin creates temporary PNGs beside some plugin assemblies.
-ICON_TEMP = re.compile(r'^[A-Za-z0-9_-]+\.png\.[a-z0-9]{8}\.[a-z0-9]{3}$')
+# Jellyfin extracts the plugin's embedded icon into its directory, possibly
+# by first creating a randomized temporary PNG. Those are data, not binaries.
+ICON_TEMP = re.compile(r'^jellyfin-plugin-[a-z0-9_-]+\.png(?:\.[a-z0-9]{8}\.[a-z0-9]{3})?$')
 PLUGIN_DIR_MODE = 0o1770  # root-owned, media-group writable, sticky
 JELLYFIN_UID = 2105
 MEDIA_GID = 2100
@@ -116,7 +118,7 @@ def checksum(path):
 
 
 def is_runtime_icon_temp(p: Path, root: Path) -> bool:
-    # Only transient non-executable image files owned by Jellyfin may vary.
+    # Only Jellyfin-owned, non-executable plugin icon PNGs may vary.
     if p.parent != root or not ICON_TEMP.fullmatch(p.name):
         return False
     st = p.stat(follow_symlinks=False)

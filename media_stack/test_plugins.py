@@ -119,6 +119,13 @@ class PluginsTests(unittest.TestCase):
         else:
             with self.assertRaisesRegex(plugin.PluginError, 'modified'):
                 self.execute('verify')
+        # After writing the icon scratch, Jellyfin publishes the persistent
+        # PNG. The immutable upstream ZIP holds only DLLs and meta.json.
+        published_icon = parent / 'jellyfin-plugin-playbackreporting.png'
+        published_icon.write_bytes(b'png image data')
+        if os.geteuid() == 0:
+            os.chown(published_icon, 2105, 2100)
+            self.assertEqual(self.execute('verify')['verified'], ['report'])
         rogue = parent / 'rogue.dll'
         rogue.write_bytes(b'unpinned executable')
         with self.assertRaisesRegex(plugin.PluginError, 'modified'):
