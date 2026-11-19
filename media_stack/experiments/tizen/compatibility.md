@@ -14,7 +14,7 @@ from these branches. Different installers and older app releases may differ.
 
 | Feature | Evidence | Official store Tizen expectation / limits |
 | --- | --- | --- |
-| Model eligibility | source | Samsung [QAQ70 model group](https://developer.samsung.com/smarttv/develop/specifications/tv-model-groups.html) is 2021 Tizen 6.0; [Jellyfin Store launch](https://jellyfin.org/posts/state-of-the-fin-2026-05-24/) targets Tizen 6+; AU store listing unknown |
+| Model eligibility | source | Samsung [QAQ70 model group](https://developer.samsung.com/smarttv/develop/specifications/tv-model-groups.html) is 2021 Tizen 6.0; [Jellyfin Store launch](https://jellyfin.org/posts/state-of-the-fin-2026-05-24/) targets Tizen 6+; AU store listing **confirmed absent by owner on 2026-11-19** |
 | TV install/build revision | unknown | Must check TV Apps UI; upstream `config.xml` `version=0.1.0` is not a reliable actual Store app version |
 | Remote navigation | bench | Tizen adapter registers play/pause/stop/seek/track keys and selects `tv` layout; physical remote and focus behaviour still untested |
 | Quick Connect | source, unknown | Jellyfin Web 12 `src/hooks/useQuickConnect.ts` and `src/apps/legacy/routes/quickConnect/index.tsx` contain QC handling; whether Store WGT includes matching built web files and triggers QC UX is untested; native app must use 8096 reachable API |
@@ -31,7 +31,7 @@ from these branches. Different installers and older app releases may differ.
 | MKV/SSA device flags | bench | Adapter passes `enableMkvProgressive:false` and `enableSsaRender:true`; these are client hints, not proof that all MKV and ASS formats direct-play |
 | HTTPS and local API | source, unknown | SSO preview exposes 8096 **disabled by default**; no native device can use HA admin ingress directly; need separately approved LAN endpoint or trusted reverse proxy with native Jellyfin auth |
 | History/resume | source, unknown | Standard Jellyfin per-user session/reporting API is available; test on TV, not just server Docker native token smoke |
-| Exact TV firmware, Store country, installed Jellyfin version | unknown | HA exposes model but no software version; do not probe/change TV without explicit device test authorization |
+| Exact TV firmware, installed Jellyfin version | unknown | Store search confirmed negative, HA exposes model but no software version; do not probe/change TV without explicit device test authorization |
 
 ## Why native Tizen web differs from HA browser
 
@@ -49,7 +49,7 @@ a declaration that the Store binary works on Tizen 2.3.
 
 ## Risks and decision
 
-Store client first, no permanent fork. Apps2Samsung is attractive if **AU
+Store client unavailable on actual Australian TV (owner observation, 2026-11-19), no permanent fork. Apps2Samsung is attractive if **AU
 listing really absent**; third-party installers necessarily handle package
 signing and local TV developer access. Source audit, pinned binary hash,
 controlled certificate storage, on-device approval and rollback are required.

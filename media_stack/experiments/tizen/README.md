@@ -1,22 +1,26 @@
 # Samsung Tizen Jellyfin client: read-only readiness + test tooling
 
+**Store status:** Confirmed absent by owner on the actual Australian TV
+on 2026-11-19. Continue with [sideload readiness](SIDELOAD.md), not automatic
+deployment.
+
 **Target:** Home Assistant `samsungtv` integration calls the TV `ViewWho`, model
 `QA75Q70AAWXXY` (Samsung Q70A 75\", Australia, 2021). Samsung's TV model
 [groups](https://developer.samsung.com/smarttv/develop/specifications/tv-model-groups.html)
 place the QAQ70 family on **Tizen 6.0**. Actual firmware/Tizen build, Samsung
-Store country/app availability, TV-installed Jellyfin app/version, and physical
-client behaviour **are not verified**: HA currently exposes no firmware version
+TV-installed Jellyfin app/version, and physical client behaviour
+**are not verified**: HA currently exposes no firmware version
 and the TV was off when checked. No TV connections or changes were made.
 
 ## Recommendation
 
-1. **First choice: official Jellyfin in the Samsung Apps store.** Jellyfin
+1. **Already tried: official Jellyfin in the Samsung Apps store.** Jellyfin
    [announced Tizen 6+ store availability on 2026-05-24](https://jellyfin.org/posts/state-of-the-fin-2026-05-24/).
    Regional/model listing gaps have been reported in
    [jellyfin-tizen #420](https://github.com/jellyfin/jellyfin-tizen/issues/420).
-   Do not assume it is listed on this *Australian* Q70A until physically checked.
-2. **Only if not listed or a demonstrated client defect:** use an audited WGT built from official
-   Jellyfin source with [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)
+   The owner checked this actual *Australian* Q70A and found it absent.
+2. **Preferred fallback after confirmed Store absence:** use an audited WGT
+   built from official Jellyfin source with [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)
    (GPL-3.0, client signing + installation from separate computer). This requires
    Developer Mode, TV address, and an appropriate signing certificate; a Samsung
    login may be necessary. Use a pinned trustworthy artifact and inspect before
