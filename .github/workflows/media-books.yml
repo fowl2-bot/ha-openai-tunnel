@@ -1,0 +1,25 @@
+name: Media books - disposable BookPlayer/Jellyfin contract
+on:
+  push:
+    branches: [work/media-books]
+    paths:
+      - 'media_stack/experiments/books/**'
+      - '.github/workflows/media-books.yml'
+  pull_request:
+    paths:
+      - 'media_stack/experiments/books/**'
+      - '.github/workflows/media-books.yml'
+      - 'docs/media-stack/parallel-2026-11-19/status/books.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bookplayer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run isolated BookPlayer contract tests
+        run: python3 -m unittest discover -s media_stack/experiments/books -p 'test_*.py' -v
+      - name: Verify disposable Jellyfin 12.4, native Quick Connect, chapters and download permissions
+        run: bash media_stack/experiments/books/run-disposable.sh
