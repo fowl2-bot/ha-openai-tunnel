@@ -47,3 +47,21 @@ Plugin-runtime PR #60 has been notified of the matching OpenSubtitles/Box Sets
 SHA256 pins and the optional IntroDB release.
 
 Full research/commands: `media_stack/experiments/subtitles/README.md`.
+
+## 2.3 continuation — opt-in onboarding
+
+- Implemented `media_stack/experiments/subtitles/onboarding.py` (real
+  Jellyfin 12 APIs), safe `/data/options.json` + admin-password use,
+  OpenSubtitles account validation, exact library allowlists, scoped subtitle
+  policies, restricted TheIntroDB config and opt-in TMDb movie collections.
+- New `test_onboarding.py` exercises plan/apply/idempotence, provider 429,
+  zero mutations on preflight failure, secret handling, denied admin access,
+  existing-setting preservation and malformed options.
+- The disposable Docker fixture now tests actual library and plugin config
+  updates, unchanged media, repeat apply, plugin and settings persistence
+  after restart. No real provider credentials used.
+- Live TheIntroDB API v4 queries resolved TVDB 81189 / TMDb 1396 to nonempty
+  intro and credits timestamps; this does not prove a Jellyfin client button.
+- 2.6 owns canonical manifest, Supervisor option schema, Nix command packaging
+  and `configure.py` hook. Coordination request posted to PR #60. No updates
+  to its exclusive files were made by this stream.

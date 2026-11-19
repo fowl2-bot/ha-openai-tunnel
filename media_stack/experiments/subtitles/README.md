@@ -121,3 +121,105 @@ the required contract with a local fixture, not upstream behavior.
 - Intro Skipper (GPL-3) source: https://github.com/intro-skipper/intro-skipper
 - TheIntroDB (GPL-3): https://github.com/TheIntroDB/jellyfin-plugin
 - OpenSubtitles, TheTVDB GPL-3; official Fanart, TMDb Box Sets MIT from GitHub API license declarations. `catalog.json` records their source URLs.
+
+## Working opt-in onboarding (2.3 continuation)
+
+`onboarding.py` is **actual Jellyfin 12 backend API integration**: it reads
+root-owned `0600` `/data/options.json` and the private existing
+`/data/internal/jellyfin.admin-password`, obtains an administrator session over
+loopback (`MediaBrowser` Authorization header), validates opted plugins and
+library names, then conditionally applies only explicitly requested changes.
+`--plan` is read-only (default); `--apply` mutates only after full preflight.
+It never sends secrets to Jellyfin Web, an HA ingress endpoint or its own
+status output. Normal third-party plugin installation is left to 2.6's
+SHA256-locked rollback-capable packaging path; no extra sidecar downloads.
+
+Suggested **preview Supervisor options** for 2.6 to add to its existing list:
+
+```yaml
+options:
+  subtitle_libraries: []
+  subtitle_languages: [eng]
+  subtitle_skip_if_audio_matches: true
+  subtitle_skip_embedded: true
+  intro_libraries: []
+  metadata_collections_libraries: []
+schema:
+  subtitle_libraries: list(str)
+  subtitle_languages: list(str)
+  subtitle_skip_if_audio_matches: bool
+  subtitle_skip_embedded: bool
+  intro_libraries: list(str)
+  metadata_collections_libraries: list(str)
+  opensubtitles_username: str?
+  opensubtitles_password: password?
+```
+
+The two optional OpenSubtitles credentials must be masked/owner-only in
+Supervisor's `/data/options.json`; the installer must keep the app's `0600`
+permission after Supervisor rewrites the file. Credentials do not need to be
+present when the administrator already configured the plugin manually. The
+onboarding helper refuses changing existing credentials to a different value;
+rotation is done explicitly in Jellyfin's protected Dashboard. **The official
+plugin's server-side `ValidateLoginInfo` is called before first persistence**.
+It may contact OpenSubtitles externally and consume a login request, so only
+pass real credentials with user consent. Provider 401/429/5xx leaves library
+options untouched and does not disclose the provider's response body.
+
+To opt into subtitle downloads, include `open-subtitles` in the `plugins` list,
+choose an exact existing Jellyfin library name under `subtitle_libraries`, and
+set `subtitle_languages: [eng]` (or other supported ISO-639 language code).
+Selected libraries preserve their existing metadata provider ordering,
+embedded and NFO metadata, artwork and paths; options change only the chosen
+subtitle language and missing-media predicates, with perfect-match filtering.
+**Full vs forced subtitles are not a dedicated automatic Jellyfin language
+preference**; the plugin exposes `Forced` and `HearingImpaired` flags for
+individual candidates, but there is no guarantee an automatic English download
+will be forced-only. Bazarr remains optional for advanced profiles.
+
+To opt into lightweight online segments, include `theintrodb` in the plugin
+list and specify **at least one existing** `intro_libraries` entry. Without a
+whitelist it deliberately rejects setup (upstream defaults can otherwise fetch
+across the library). The helper updates `SelectedLibraryIds`, turns off
+on-play fetch and anonymous reporting, preserves existing segment toggles and
+`RefreshAfterDays`, and does **not** trigger unbounded Media Segment Scan. To
+populate existing episodes, run Jellyfin Dashboard → Scheduled Tasks → Media
+Segment Scan only after verifying the selected libraries and ID metadata.
+A supported TVDB/TMDb/IMDb identifier is necessary for an API match. Actual
+client Skip buttons depend on the client and the scan; scan success is not a
+promise about Samsung/Tizen playback.
+
+To enable optional collection suggestions for *newly indexed* movies, include
+`tmdb-box-sets` and explicitly name existing movies libraries in
+`metadata_collections_libraries`; this sets Jellyfin's existing
+`AutomaticallyAddToCollection` option, without metadata bulk refresh, provider
+priority overrides, user image replacements or touching other libraries.
+
+**Integration for 2.6:** package `onboarding.py` in the preview image as a
+root-only, **after-Jellyfin-admin-initialization** helper invoked with
+`--apply`. Require `auto_configure=true`; if no opt-in selections, it exits
+without making an HTTP request. Pin TheIntroDB `1.3.1.0`, server ABI 12.0,
+SHA256 `db9d6b4e9ccfe8fb5a3fcc9c0ad29648366d9ab7e4e5c4f94cab7623674f78cb`
+under canonical `media_stack/plugins/manifest.json` (2.6 owns the manifest);
+use the slug `theintrodb` exactly. Ensure the plugin gets loaded *before* the
+helper runs. Do not install anything by default. Require a full CI rerun of the
+six-service SSO preview before releasing. A started plugin without its scoped
+options must fail closed rather than silently scan everything.
+
+The disposable Docker test calls the **real** Jellyfin 12 `GET/POST
+/Plugins/{guid}/Configuration` and `GET/POST /Library/VirtualFolders` APIs,
+validating idempotence and post-restart persistence without an OpenSubtitles
+account. `test_onboarding.py` uses a local-only fake provider to cover
+successful and failed validations without leaking/consuming a real account.
+Real provider credentials weren't supplied, so no authenticated OpenSubtitles
+download can be claimed.
+
+### External intro source validation (2026-11-19)
+
+A read-only HTTPS lookup of TheIntroDB's *real* API v4 returned HTTP 200 with
+non-empty intro and credits timestamps for the public TVDB reference
+`81189`, season 1 episode 1; an equivalent TMDb query (`1396`, S1E1) resolved
+to the same episode. This checks the service's identifier fallback and live
+segment data, **not** Jellyfin's media-segment scan nor a native skip button.
+No copyrighted video was downloaded. Live API responses are subject to change
+and should not be hard-coded as expected timestamps in repeatable CI.

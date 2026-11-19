@@ -115,6 +115,15 @@ if ! jq -e '(.AccessToken // .accessToken) | length > 20' <<< "$login" >/dev/nul
   echo 'Jellyfin admin login failed in ephemeral fixture' >&2; exit 1
 fi
 jq -r '.AccessToken // .accessToken' <<< "$login" > "$root/token"
+# Private Supervisor fixture: no provider credentials, only the explicit
+# collection/segment allowlist. This never contacts an external account.
+mkdir -p "$root/onboard/internal"
+printf '%s\n' "$password" > "$root/onboard/internal/jellyfin.admin-password"
+chmod 600 "$root/onboard/internal/jellyfin.admin-password"
+cat > "$root/onboard/options.json" <<'ONBOARD'
+{"auto_configure":true,"plugins":["open-subtitles","theintrodb","tmdb-box-sets"],"intro_libraries":["Fixture Movies"],"metadata_collections_libraries":["Fixture Movies"]}
+ONBOARD
+chmod 600 "$root/onboard/options.json"
 unset login password
 auth_header="$client_header, Token=\"$(cat "$root/token")\""
 
@@ -155,6 +164,37 @@ done
 python3 "$here/probe.py" --url "$base" --token-file "$root/token" \
   --item-id "$id" --expect-plugin 'Open Subtitles' \
   --expect-plugin 'TheIntroDB' --expect-plugin 'TMDb Box Sets'
+
+# Exercise the real Jellyfin 12 plugin configuration, persisted library
+# options and repeat-safe onboarding. No OpenSubtitles credentials in this test.
+python3 "$here/onboarding.py" --data-dir "$root/onboard" --port "$port" > "$root/onboard-plan.json"
+python3 - "$root/onboard-plan.json" <<'PYONBOARD'
+import json,sys
+j=json.load(open(sys.argv[1]))
+assert j['state']=='plan' and j['intro_policy_changed'] and j['libraries_changed']==1, j
+PYONBOARD
+python3 "$here/onboarding.py" --data-dir "$root/onboard" --port "$port" --apply > "$root/onboard-apply.json"
+python3 - "$root/onboard-apply.json" <<'PYONBOARD'
+import json,sys
+j=json.load(open(sys.argv[1]))
+assert j['state']=='applied' and j['intro_policy_changed'] and j['libraries_changed']==1, j
+PYONBOARD
+python3 "$here/onboarding.py" --data-dir "$root/onboard" --port "$port" --apply > "$root/onboard-repeat.json"
+python3 - "$root/onboard-repeat.json" <<'PYONBOARD'
+import json,sys
+j=json.load(open(sys.argv[1]))
+assert not j['intro_policy_changed'] and j['libraries_changed']==0, j
+PYONBOARD
+curl --silent --show-error --fail --max-time 15 -H "Authorization: $auth_header" \
+  "$base/Plugins/c9e41b95-63e4-45e2-9db6-b83df21ae5e7/Configuration" > "$root/intro-config.json"
+python3 - "$root/intro-config.json" "$id" <<'PYONBOARD'
+import json,sys
+cfg=json.load(open(sys.argv[1]))
+field=lambda k:cfg.get(k,cfg.get(k[0].lower()+k[1:]))
+assert field('SelectedLibraryIds').replace('-','').lower()==sys.argv[2].replace('-','').lower(),cfg
+assert field('EnableOnDemandFetch') is False and field('EnableAnonymousUsageReporting') is False,cfg
+PYONBOARD
+printf '%s\n' 'Verified actual Jellyfin 12 plugin+library options onboarding and idempotence'
 
 # MediaSources is a Jellyfin 12 API field; distinguish full and forced subtitles.
 # This accepts ISO-639 language normalization (en/eng) but not missing flags.
@@ -200,6 +240,11 @@ if [[ "$restarted" != true ]]; then
   exit 1
 fi
 cat "$root/restart-probe.json"
+python3 "$here/onboarding.py" --data-dir "$root/onboard" --port "$port" --apply > "$root/onboard-after-restart.json"
+python3 - "$root/onboard-after-restart.json" <<'PYONBOARD'
+import json,sys
+j=json.load(open(sys.argv[1])); assert j['libraries_changed']==0 and not j['intro_policy_changed'],j
+PYONBOARD
 [[ "$before" == "$(sha256sum "$media.mp4" "$media.en.srt" "$media.en.forced.srt")" ]] || {
   echo 'Source media or subtitles modified unexpectedly!' >&2; exit 1;
 }
