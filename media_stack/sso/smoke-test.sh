@@ -188,25 +188,26 @@ html="$(client "http://$name:8099/jellyfin/sso")"
 [[ "$html" != *'admin-password'* ]] || { echo 'Jellyfin password leaked in HTML' >&2; exit 1; }
 code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/sso")"
 [[ "$code" == 403 ]] || { echo "Jellyfin non-admin SSO bypass: $code" >&2; exit 1; }
-code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
+code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://dawnha.local:8123' \
+    -H 'Content-Type: application/json' -d '{"deviceId":"ha-ci-test-device-123"}' \
+    "http://$name:8099/jellyfin/sso-token")"
 [[ "$code" == 503 ]] || { echo "Unprovisioned Jellyfin must not issue token: $code" >&2; exit 1; }
-# The first load may compile plugin assemblies and initialize databases.
-# A transient 502 is not an ingress failure; require actual readiness while
-# bounding startup, and diagnose a stopped container immediately.
+# An unprovisioned user must not bypass the HA Web identity broker.
+# Jellyfin plugin assembly initialization can briefly return 502; require
+# native Jellyfin startup before accepting the broker's 401.
 code=''
 for attempt in $(seq 1 75); do
   code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html" || true)"
-  [[ "$code" == 200 ]] && break
+  [[ "$code" == 401 ]] && break
   if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
     echo 'Jellyfin stack exited before Web became ready' >&2
+    docker logs --tail 60 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
     exit 1
   fi
   sleep 2
 done
-[[ "$code" == 200 ]] || {
-  echo "Jellyfin Web not ready within 150s: HTTP $code" >&2
-  docker logs --tail 60 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+[[ "$code" == 401 ]] || {
+  echo "Unprovisioned Web UI must reject broker-less access: HTTP $code" >&2
   exit 1
 }
 echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
@@ -227,7 +228,7 @@ echo 'Full six-app first-run provisioning succeeded under HA SSO image'
 # settings store. Only root in the container may read the result.
 docker exec -i "$name" python3 - <<'PYSEERR'
 from pathlib import Path
-import os, stat, urllib.request
+import stat, urllib.request
 p = Path('/data/internal/seerr.key')
 assert p.is_file() and not p.is_symlink()
 assert stat.S_IMODE(p.stat().st_mode) == 0o600
@@ -239,23 +240,45 @@ with urllib.request.urlopen(req, timeout=8) as result:
 PYSEERR
 echo 'Seerr global API key retrieved using authenticated administrator API and stored privately'
 
-auth="$(client -X POST -H 'Content-Type: application/json' \
-  -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
-if ! printf '%s' "$auth" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert all(j.get(k) for k in ("AccessToken", "ServerId", "UserId"))'; then
-  echo 'Jellyfin HA SSO native-token exchange failed' >&2
-  exit 1
-fi
-echo 'HA admin can obtain normal Jellyfin client session without password exposure'
+# The HA Web SSO broker must return only an opaque, non-secret marker. It must
+# NOT issue a usable native administrator token into the shared HA origin.
+auth="$(client -X POST -H 'Origin: https://dawnha.local:8123'   -H 'Content-Type: application/json' -d '{"deviceId":"ha-ci-test-device-123"}'   "http://$name:8099/jellyfin/sso-token")"
+printf '%s' "$auth" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["AccessToken"]=="ha-managed-jellyfin-session-v1", "native bearer exposed to HA"
+assert all(j.get(k) for k in ("ServerId", "UserId"))
+'
+echo 'HA Web bootstrap returned only a non-secret ingress marker; never a Jellyfin token'
 
 # Jellyfin must report a loaded (not just unpacked) plugin over its native
 # administrator API. Neither the plugin nor its auth material is served in HA.
-admin_token="$(printf '%s' "$auth" | python3 -c 'import json,sys; print(json.load(sys.stdin)["AccessToken"])')"
-plugin_status="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
-  --noproxy '*' -fsS --max-time 8 \
-  -H "Authorization: MediaBrowser Client=\"Media Stack CI\", Device=\"Integration Test\", DeviceId=\"plugin-test\", Version=\"1.0\", Token=\"$admin_token\"" \
-  "http://$name:8096/Plugins")"
-printf '%s' "$plugin_status" | python3 -c 'import json,sys; p=[x for x in json.load(sys.stdin) if x.get("Name")=="Playback Reporting"]; assert len(p)==1,p; assert p[0].get("Status")=="Active",p[0]; assert p[0].get("Version")=="19.0.0.0",p[0]'
-unset plugin_status admin_token
+# Native plugin administration is exercised INSIDE the disposable container.
+# Never obtain its token via HA ingress or print it outside the container.
+docker exec -i "$name" python3 - <<'PYPLUGIN'
+import http.client, json
+from pathlib import Path
+password = Path('/data/internal/jellyfin.admin-password').read_text().strip()
+base = ('MediaBrowser Client="Media Stack CI", Device="Plugin check", '
+        'DeviceId="ci-plugin-check", Version="1.0"')
+conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
+payload = json.dumps({'Username':'admin','Pw':password}).encode()
+conn.request('POST','/Users/AuthenticateByName',payload,
+             {'Authorization':base, 'Content-Type':'application/json'})
+response = conn.getresponse()
+assert response.status == 200, 'Jellyfin local plugin-admin login failed'
+token = json.load(response)['AccessToken']
+conn.close()
+conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
+conn.request('GET','/Plugins',headers={'Authorization':base+', Token="'+token+'"'})
+response = conn.getresponse()
+assert response.status == 200, 'Jellyfin plugin API did not accept local admin'
+plugins = json.load(response)
+matched = [p for p in plugins if p.get('Name') == 'Playback Reporting']
+assert len(matched)==1 and matched[0].get('Status')=='Active', 'Plugin not Active'
+assert matched[0].get('Version')=='19.0.0.0', 'Unexpected plugin version'
+conn.close()
+PYPLUGIN
 echo 'Jellyfin 12 native API confirms pinned Playback Reporting plugin loaded and active'
 
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
@@ -337,6 +360,7 @@ echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/
 # Two separately provisioned non-admin profiles, both paired natively and
 # checked for independent account ID and per-user played status.
 source media_stack/sso/profiles-docker-smoke.sh
+source media_stack/sso/web-sso-docker-smoke.sh
 
 # A container restart must retain selected plugins AND created household
 # profiles on the bind-mounted Jellyfin volume. Capture diagnostics on exit.

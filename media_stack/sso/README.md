@@ -73,25 +73,47 @@ client credential format and not expose the stored administrator password.
 This prototype has **not** implemented that handoff or per-user identity
 mapping. Do not infer six-app SSO from passing the three Servarr tests.
 
-## Jellyfin Web (experimental, not yet an identity-provider integration)
+## Jellyfin Web (experimental, HA identity-bound without browser bearer)
 
-Jellyfin's native TV/mobile clients still require their normal Jellyfin
-credentials and can connect to the original :8096 port. For the embedded HA
-browser, an ingress-only Unix-socket broker exchanges the *existing* stored
-Jellyfin administrator password for a native Jellyfin Web token via the
-Jellyfin `Users/AuthenticateByName` API. The broker returns only the normal
-user access token to HA's already-authenticated administrator browser. Its
-short bootstrap page stores that native credential in Jellyfin Web's standard
-`jellyfin_credentials` localStorage format, then opens the Jellyfin UI under
-`/jellyfin/web/`. No password is sent to the browser; the Jellyfin backend
-continues its normal authentication for every media request.
+Jellyfin's native TV/mobile apps continue to use their separately authenticated
+port and Quick Connect; HA Web uses a root-owned, *different* session broker.
 
-Caveat: HAOS ingress puts all panels on the same *Home Assistant origin*, so
-Jellyfin's browser bearer token is stored in that origin's localStorage. A
-malicious HA custom panel/integration sharing the origin could access it.
-This is one reason the current code remains **unpublished and experimental**;
-for an eventual hardened release we should prefer a dedicated per-service
-origin with a short-lived audience-bound handoff, especially for Jellyfin.
+- Supervisor's verified `X-Remote-User-Id` is bound to a private, versioned
+  non-administrator Jellyfin identity (`jellyfin.web-users.json`) created only
+  on first Web launch. There is **one Web playback account per HA identity**,
+  independent of native household profiles. Managed names are derived from
+  hashes of HA IDs, not browser-supplied account names. Existing users are
+  never silently adopted or privileged. Admin/disabled/renamed accounts fail closed.
+- The broker obtains native user sessions using Jellyfin Quick Connect:
+  server-side admin authorization specifies the **non-admin Web user ID**;
+  server-side redemption verifies it, then caches the real bearer in root-only
+  process memory. No password or Jellyfin bearer is ever persisted in the
+  browser or account mapping. A legacy-admin `jellyfin_credentials` entry
+  is purged when the new HA login bootstrap runs.
+- Jellyfin Web's localStorage holds only the constant **non-secret** placeholder
+  `ha-managed-jellyfin-session-v1`, allowing it to use upstream's normal
+  credential format. Every Jellyfin browser API request passes through nginx's
+  **internal** `auth_request` check; the broker verifies the current HA
+  identity and returns its non-admin Jellyfin bearer to nginx alone. The proxy
+  overwrites incoming auth headers, strips query auth parameters and blocks
+  native login endpoints. Mutating requests require matching HA Origin.
+  The real token **never leaves server-side nginx/broker/Jellyfin**.
+- HA ingress's trusted peer, authenticated HA identity, and administrator group
+  checks remain intact. No non-admin HA access is granted by this change; the
+  installed HA dashboard remains administrator-only. Server-side Jellyfin
+  sessions are cached for at most one hour and account policy is rechecked
+  every 30 seconds; browser clients can re-open the SSO bootstrap when expired.
+- **Shared-origin caveat:** another malicious HA-origin script can still make
+  same-origin requests *as the currently signed-in HA user*. This design avoids
+  exposing a reusable privileged/Jellyfin bearer but is **not** script isolation.
+  A separate Jellyfin service origin remains preferable if untrusted scripts
+  need to coexist with Web SSO. Native Jellyfin 8096 remains independently
+  authenticated; the same-origin Web proxy cannot mint a native token for it.
+- Previously issued administrator tokens from older preview releases are **not
+  automatically revoked server-side**. On upgrading an existing preview,
+  restart the browser SSO and revoke historical `HA Browser` sessions
+  from Jellyfin's Devices UI to invalidate previously exposed admin tokens.
+
 
 ## Test matrix / release gate
 

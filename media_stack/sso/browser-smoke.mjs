@@ -105,6 +105,12 @@ try {
   assert(await dashboard.locator('#media-app-view').isHidden(),
     'HA sidebar reselect did not close device pairing');
   console.log('Onboarding: server address, non-admin pairing and sidebar return verified');
+  // Simulate the vulnerable preview's old administrator credential. The new
+  // HA-ingress bootstrap must purge it before creating any per-user session.
+  await page.evaluate(() => localStorage.setItem('jellyfin_credentials', JSON.stringify({
+    Servers: [{ Id: 'legacy-server', ManualAddress: 'legacy-admin-origin',
+                AccessToken: 'LEGACY_ADMIN_TOKEN_MUST_BE_PURGED', UserId: 'admin' }]
+  })));
   for (const [slug, title] of apps) {
     failures.length = 0;
     escaped.length = 0;
@@ -186,9 +192,27 @@ try {
     }
   }
   try {
-    const jf = await page.evaluate(() => JSON.parse(localStorage.getItem('jellyfin_credentials') || '{}'));
-    assert(jf.Servers?.some(x => x.AccessToken && x.UserId),
-      'Jellyfin Web did not receive normal native credentials from HA sign-in');
+    const stored = await page.evaluate(() => localStorage.getItem('jellyfin_credentials') || '');
+    const jf = JSON.parse(stored);
+    assert.equal(jf.Servers?.length, 1,
+      'Stale Jellyfin Web credentials should be purged, not preserved');
+    assert.equal(jf.Servers[0].AccessToken, 'ha-managed-jellyfin-session-v1',
+      'A real Jellyfin bearer token reached Home Assistant browser storage');
+    assert(!stored.includes('LEGACY_ADMIN_TOKEN_MUST_BE_PURGED'),
+      'Previous administrator bearer token survived SSO migration');
+    const user = await page.evaluate(async target => {
+      const response = await fetch(`${target}/jellyfin/Users/Me`, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error(`Authenticated Web user failed: ${response.status}`);
+      return response.json();
+    }, ingress.slice(0, -1));
+    assert.equal(user.Id.replaceAll('-', '').toLowerCase(),
+      jf.Servers[0].UserId.replaceAll('-', '').toLowerCase(),
+      'Jellyfin Web API did not match HA-bound browser user');
+    assert.equal(user.Policy.IsAdministrator, false,
+      'Jellyfin Web issued a privileged session to HA origin');
+    assert.equal(user.Policy.IsDisabled, false,
+      'Jellyfin Web signed into a disabled playback user');
+    console.log('Jellyfin Web: non-admin, HA-user-bound, no native bearer in localStorage');
   } catch (error) {
     appFailures.push(`Jellyfin browser session: ${error.message}`);
   }
