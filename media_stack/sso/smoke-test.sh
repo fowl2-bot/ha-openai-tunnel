@@ -379,6 +379,13 @@ for line in p.read_text(encoding='utf-8').splitlines():
 print('qBittorrent pre-restart safe WebUI options: '+repr(rows))
 PYQBIT
 
+# Check integrity after the real Jellyfin process has activated the plugin,
+# not just initial archive unpacking; preserve the plugin-runtime gate.
+if ! docker exec "$name" /bin/media-stack-plugins verify; then
+  echo 'Plugin integrity failed while Jellyfin was running' >&2
+  exit 1
+fi
+
 # A container restart must retain selected plugins AND created household
 # profiles on the bind-mounted Jellyfin volume. Capture diagnostics on exit.
 docker restart "$name" >/dev/null
@@ -392,7 +399,7 @@ for attempt in $(seq 1 60); do
   fi
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
     docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
-    docker exec "$name" grep -q '"complete"' /data/status/provisioning.json 2>/dev/null; then
+    docker exec "$name" python3 -c 'import json; from pathlib import Path; assert json.loads(Path("/data/status/provisioning.json").read_text())["status"] == "complete"' >/dev/null 2>&1; then
     restart_ready=true
     break
   fi
