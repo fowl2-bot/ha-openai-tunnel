@@ -17,8 +17,15 @@ Branch: `work/media-plugin-runtime` (exclusive worktree `/data/workspace/haos-me
 - Profiles: provisioning code stays under your ownership. Seerr global key is admin privilege, not a user token.
 - Stable HAOS remains unmodified. Real Docker/Nix available in GitHub Actions, not DawnHA shell; integration must be verified there before preview release.
 
+## Latest verified CI state (2026-11-19 12:39 AEDT)
+
+- PR [#60](https://github.com/fowl2-bot/ha-openai-tunnel/pull/60) is still draft; branch tip `f430299` before this status update. All **74 local Python tests** passed.
+- [HAOS validation run 44417315556](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44417315556): **success**; no stable deploy performed.
+- [Media test run 44417315580](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44417315580): **failure** in Docker restart persistence test. Both Nix image builds succeeded, offline plugin verification passed, six-service provisioning succeeded, Seerr `/settings/main` credential was retrieved and authenticated, and Jellyfin 12.4 `/Plugins` API reported pinned Playback Reporting **Active**. The smoke test then invoked `docker restart`, waited for readiness and eventually reported `Error response from daemon: container … is not running`. Need capture startup/exit logs and distinguish metadata integrity from container launch/permissions errors; restart and WebKit **not yet verified**.
+- Earlier failures resolved by `f430299`: Jellyfin needs traverse permission on root-staged plugin folders; Seerr generates Base64 (`=` padding) keys; Jellyfin defaults plugin `autoUpdate` to true unless explicitly pinned false.
+
 ## Blockers/validation
 
-- Actual official binary loading under pinned Jellyfin 12.4 and Seerr `settings/main` auth require the new GH Actions Docker suite; unit tests alone do **not** verify these runtime APIs.
+- Reproduce and fix the **container exit after restart**. Smoke currently loses startup evidence during cleanup; improve diagnostics and assert service restart before enabling release.
 - HA shared-origin admin-token isolation blocks enabling third-party web-injecting plugins (JE, theme/JS features).
 - Do not publish or install any live HAOS preview before full CI, security and integration review.
