@@ -116,4 +116,9 @@ with app IDs/signatures. Do **not** delete the official app or use a production
 admin identity to experiment.
 
 See [compatibility.md](compatibility.md) for feature-by-feature evidence, source
-versions and gaps.
+versions and gaps. Read [SIDELOAD.md](SIDELOAD.md) for the pinned offline staging
+script and digest audit. The 2026-11-20 audit verifies **2,501 XML SHA-512
+file references** and compares the bundled adapter to pinned source after one
+build stamp; the *signatures themselves* and Jellyfin Web JS provenance remain
+unverified. Local tests cover tampered assets, malformed signatures, missing
+files, symlinks, wrong hashes, and prohibited network use in `--offline` mode.
