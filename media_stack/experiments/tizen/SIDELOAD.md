@@ -33,17 +33,51 @@ The hash check detects changes to the selected artifact, not upstream
 compromise. The current Jellyfin server and actual TV firmware still need
 compatibility verification.
 
+### Security-verification results and limits
+
+- Offline archive SHA-256s match the pinned release artifacts. The Apps2Samsung
+  CLI prints `3.3.1+896c53eb2b80156e573431f54e686f5d27655c4d` when run with
+  `--version` (no TV or discovery). No Samsung account was used.
+- For the selected WGT, `audit_wgt.py` checked **1,250 author-manifest** and
+  **1,251 distributor-manifest** SHA-512 payload references against the actual
+  archive bytes, including the author XML in the latter. The two `#prop`
+  canonical-XML references and both XML signatures are **not cryptographically
+  verified**: passing checks do *not* prove the identities or trust of signers.
+- `config.xml` is byte-identical to pinned
+  `jellyfin-tizen@31408c121e34e73c9f50c4e201c05e95140675df`;
+  `tizen.js` is identical after removing the builder's single
+  `compiled 2026/11/19 @ 03h20 with Jellyfin-12.z` text suffix.
+  **Jellyfin Web JS is not reproducibly compared to upstream source.**
+  The WGT's unverified Web bundle remains the main supply-chain limit.
+- Archive manifest allows `access origin="*"`. This is expected for arbitrary
+  Jellyfin servers, but broadens the consequences of an untrusted web bundle.
+  Check user-profile token scope, disable logging of pairing tokens, and
+  reject any TV request to expose a privileged HA-origin cookie/API key.
+- The WGT includes a `www/config.json` with `multiserver:false`, whereas
+  the Tizen adapter advertises `multiserver` support; the actual server-switch
+  experience is **not established** by adapter tests alone.
+
+The offline security audit does not establish signed build provenance,
+absence of malicious code, supported playback codecs or trusted HTTPS/TLS on
+this TV. Do not describe it as a security-certified app or production-ready.
+
 ### Offline-only staging now (safe to repeat)
 
 ```sh
-bash media_stack/experiments/tizen/prepare-offline.sh /data/workspace/haos-media-tizen-research/staged-sideload
+UPSTREAM_TIZEN_DIR=/data/workspace/haos-media-tizen-research/jellyfin-tizen \
+  bash media_stack/experiments/tizen/prepare-offline.sh \
+  /data/workspace/haos-media-tizen-research/staged-sideload --offline
 ```
 
-The script needs `gh`, `python3`, `sha256sum` and Internet access to download
-only those two pinned GitHub release artifacts, verify their SHA-256 values,
-and run the read-only package inspector. It has **no TV address, no SDB calls,
-no certificate signing, no package installation**, and won't overwrite a
-conflicting file. The installer archive is not even extracted or executed.
+The `--offline` mode **requires existing cached files**, calls no network
+APIs and fails closed if either artifact is absent or tampered with. Omit it
+only for the initial GitHub release download, which needs `gh` and Internet.
+The script needs `python3` and `sha256sum`; it verifies both file SHA-256s,
+inspects WGT structure and XML payload-digest consistency, and optionally
+compares pinned upstream source when `UPSTREAM_TIZEN_DIR` is supplied. It rejects
+symlinked staging destinations or cached files and uses private file permissions.
+It has **no TV address, SDB, signing, Developer Mode, install, or HAOS calls**;
+the installer archive is never extracted or executed by this script.
 
 ### Future device test — requires explicit user approval
 
