@@ -362,6 +362,23 @@ echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/
 source media_stack/sso/profiles-docker-smoke.sh
 source media_stack/sso/web-sso-docker-smoke.sh
 
+# qBittorrent writes its own preferences on graceful shutdown. The SSO
+# rebind policy must accept the *actual* persisted format without trusting
+# unknown addresses/ports or relaxing authentication checks. Only output
+# these allowlisted non-secret settings to diagnose a reboot regression.
+docker exec -i "$name" python3 - <<'PYQBIT'
+from pathlib import Path
+p=Path('/data/qbittorrent/qBittorrent/config/qBittorrent.conf')
+rows={}
+for line in p.read_text(encoding='utf-8').splitlines():
+    if '=' in line:
+        key, value=line.split('=',1)
+        if key in ('WebUI\\Address','WebUI\\Port','WebUI\\CSRFProtection',
+                   'WebUI\\HostHeaderValidation','WebUI\\LocalHostAuth'):
+            rows[key]=value
+print('qBittorrent pre-restart safe WebUI options: '+repr(rows))
+PYQBIT
+
 # A container restart must retain selected plugins AND created household
 # profiles on the bind-mounted Jellyfin volume. Capture diagnostics on exit.
 docker restart "$name" >/dev/null

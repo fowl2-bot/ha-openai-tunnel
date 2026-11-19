@@ -36,7 +36,7 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "config"
             path.write_text("[Preferences]\nWebUI\\Address=0.0.0.0\n")
-            with self.assertRaisesRegex(RuntimeError, "Unexpected"):
+            with self.assertRaisesRegex(RuntimeError, r"Unexpected native WebUI setting WebUI\\Port"):
                 QBIT.configure(path)
             link = Path(temp) / "symlink"
             link.symlink_to(path)
