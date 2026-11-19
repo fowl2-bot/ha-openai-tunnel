@@ -8,7 +8,7 @@ root="$(mktemp -d)"
 name="media-experience-reco-$$"
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
-  rm -rf -- "$root"
+  sudo rm -rf -- "$root" 2>/dev/null || true
 }
 trap cleanup EXIT
 [[ "${RECO_PLUGIN_DLL:-}" == /* && -f "$RECO_PLUGIN_DLL" && ! -L "$RECO_PLUGIN_DLL" ]] || {
@@ -59,7 +59,14 @@ done
 if grep -qi 'RecoPlus/client.js' "$root/index.html"; then
   echo 'Source-patched Reco+ injected browser JavaScript into initial Web response' >&2; exit 1
 fi
-MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/ci_reco_native.py
+if ! MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/ci_reco_native.py; then
+  echo 'Pinned Reco+ plugin startup diagnostics:' >&2
+  docker logs --tail 90 "$name" 2>&1 \
+    | sed -E 's/(password|apiKey|Token)[":= ]+[^, }]+/\1=[redacted]/Ig' \
+    | grep -Ei 'plugin|recoplus|reco\+|exception|error|compatib|assembly|startup' \
+    | tail -40 >&2 || true
+  exit 1
+fi
 # Startup compatibility checks may run after the first HTTP request. Assert
 # the plugin never begins injecting client.js after startup, either.
 curl -fsS --noproxy '*' --max-time 5 'http://127.0.0.1:18098/web/index.html' \

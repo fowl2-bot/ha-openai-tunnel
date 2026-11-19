@@ -85,7 +85,12 @@ def main():
     active = [p for p in plugins if p.get('Name') == 'Reco+' and
               p.get('Id', '').lower() == GUID and p.get('Status') == 'Active']
     if len(active) != 1:
-        raise ExperienceError('Pinned Reco+ binary did not load as active Jellyfin 12.4 plugin')
+        # Print only public plugin identity/status, never configuration or tokens.
+        observed = [(str(p.get('Name', 'unknown'))[:64],
+                     str(p.get('Status', 'unknown'))[:32],
+                     str(p.get('Version', 'unknown'))[:24])
+                    for p in plugins if p.get('Name') == 'Reco+']
+        raise ExperienceError('Pinned Reco+ not Active; observed ' + repr(observed))
     # Distinct native tokens, no shared administrator bearer nor Web script.
     for user_id, token in viewers:
         me = require('/Users/Me', token)
