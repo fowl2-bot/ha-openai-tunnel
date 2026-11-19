@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import sys
+import time
 from urllib.request import Request
 from urllib.error import HTTPError, URLError
 
@@ -49,9 +50,20 @@ def main():
     if os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
         raise ExperienceError('Reco+ API tests require a disposable Jellyfin only')
     password = secrets.token_urlsafe(42)
-    require('/Startup/Configuration', data={'ServerName': 'Reco+ CI Fixture',
-                                           'UICulture': 'en-US', 'MetadataCountryCode': 'AU',
-                                           'PreferredMetadataLanguage': 'en'}, expected=(204,))
+    # Jellyfin Web may return HTTP 200 before native startup APIs finish
+    # mounting its database/configuration. Only retry explicitly transient
+    # HTTP 503; do not hide a permanent 4xx/5xx behind readiness waits.
+    startup = {'ServerName': 'Reco+ CI Fixture', 'UICulture': 'en-US',
+               'MetadataCountryCode': 'AU', 'PreferredMetadataLanguage': 'en'}
+    for attempt in range(75):
+        code, _ = api('/Startup/Configuration', data=startup)
+        if code == 204:
+            break
+        if code != 503:
+            raise ExperienceError(f'Unexpected Jellyfin startup HTTP {code}')
+        time.sleep(2)
+    else:
+        raise ExperienceError('Jellyfin native startup API remained unavailable after readiness checks')
     require('/Startup/User')
     require('/Startup/User', data={'Name': 'admin', 'Password': password}, expected=(204,))
     require('/Startup/RemoteAccess', data={'EnableRemoteAccess': False,
