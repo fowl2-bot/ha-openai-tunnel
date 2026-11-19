@@ -147,10 +147,36 @@ class ProfileSyncTests(unittest.TestCase):
                                          'permissions': 0},
                                         {'id': 99, 'jellyfinUserId': UID_A,
                                          'permissions': 0}])
+                data['pageInfo']['results'] = len(data['results'])
             return data
         duplicate.call = duplicated
         with self.assertRaisesRegex(ExperienceError, 'Duplicate Seerr'):
             link_profiles(fixture(), jellyfin=jellyfin, seerr=duplicate)
+
+    def test_seerr_pagination_or_truncation_fails_closed_before_import(self):
+        for page_info, sliced in [
+            ({'results': 2, 'pages': 2}, []),
+            ({'results': 2, 'pages': 1}, []),
+            ({'results': True, 'pages': 1}, []),
+            ({'results': 0, 'pages': True}, []),
+            ({'results': 0}, []),
+            ({'results': 1, 'pages': 0}, [{'id': 7, 'jellyfinUserId': UID_A, 'permissions': 0}]),
+            ({'results': 0, 'pages': 0, 'page': 2}, []),
+        ]:
+            with self.subTest(page_info=page_info):
+                seerr = FakeSeerr()
+                real_call = seerr.call
+                def partial(method, path, data=None):
+                    response = real_call(method, path, data)
+                    if path == '/user?take=1000':
+                        response['pageInfo'] = page_info
+                        response['results'] = sliced
+                    return response
+                seerr.call = partial
+                with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+                    with self.assertRaisesRegex(ExperienceError, 'incomplete'):
+                        link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+                self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
     def test_private_profile_file_requires_regular_owned_single_link_and_private_parent(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -176,6 +202,22 @@ class ProfileSyncTests(unittest.TestCase):
             with self.assertRaises(ExperienceError):
                 private_json(path)
             parent.chmod(0o700)
+
+    def test_private_profile_file_denies_symlinked_ancestor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            actual = root / 'actual'
+            private = actual / 'internal'
+            private.mkdir(parents=True)
+            private.chmod(0o700)
+            file = private / 'profiles.json'
+            file.write_text(json.dumps(fixture()))
+            file.chmod(0o600)
+            self.assertEqual(private_json(file), fixture())
+            alias = root / 'alias'
+            alias.symlink_to(actual, target_is_directory=True)
+            with self.assertRaisesRegex(ExperienceError, 'Unsafe managed profile directory'):
+                private_json(alias / 'internal/profiles.json')
 
     def test_remote_seerr_urls_and_unknown_keys_refused(self):
         for url in ('https://127.0.0.1:5055', 'http://127.0.0.1:5055/more',

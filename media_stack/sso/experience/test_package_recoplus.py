@@ -9,6 +9,7 @@ import unittest
 from zipfile import ZipFile
 
 from je_seerr import ExperienceError
+from test_clr_assets import fake_managed_assembly
 from package_recoplus_server_only import (
     SOURCE_COMMIT, VERSION, GUID, PLUGIN, ENGINE, ABI, VARIANT, package,
 )
@@ -21,8 +22,8 @@ class RecoPackageTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.plugin = self.root / PLUGIN
         self.engine = self.root / ENGINE
-        self.plugin.write_bytes(b'MZ' + b'synthetic native plugin binary')
-        self.engine.write_bytes(b'MZ' + b'synthetic recommendation engine')
+        self.plugin.write_bytes(fake_managed_assembly(['RecoPlus.Plugin']))
+        self.engine.write_bytes(fake_managed_assembly(['RecoPlus.Engine']))
         self.patch = self.root / 'source-patch.py'
         self.patch.write_text('synthetic pinned source patch', encoding='utf-8')
         self.provenance = self.root / 'provenance.json'
@@ -68,6 +69,15 @@ class RecoPackageTests(unittest.TestCase):
         self.provenance.write_text(json.dumps(self.record))
         self.engine.write_bytes(b'bad-bytes')
         with self.assertRaisesRegex(ExperienceError, 'mismatch'):
+            self.build()
+
+    def test_valid_digest_provenance_cannot_authorize_embedded_browser_html(self):
+        from test_clr_assets import fake_managed_assembly
+        self.plugin.write_bytes(fake_managed_assembly([
+            'RecoPlus.Plugin', 'Jellyfin.Plugin.RecoPlus.Web.configPage.html']))
+        self.record['plugin_sha256'] = hashlib.sha256(self.plugin.read_bytes()).hexdigest()
+        self.provenance.write_text(json.dumps(self.record))
+        with self.assertRaisesRegex(ExperienceError, 'browser JS/HTML'):
             self.build()
 
     def test_symlink_and_hardlink_rejected(self):

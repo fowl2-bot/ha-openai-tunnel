@@ -10,7 +10,8 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from je_seerr import ExperienceError
-from package_server_only import COMMIT, VERSION, DLL, ABI, VARIANT, GUID, package, read_regular
+from test_clr_assets import fake_managed_assembly
+from package_server_only import COMMIT, VERSION, DLL, ABI, VARIANT, GUID, package, read_regular, write_bundle, ARCHIVE
 
 
 class PackageTests(unittest.TestCase):
@@ -19,7 +20,7 @@ class PackageTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.binary = self.root / DLL
-        self.binary.write_bytes(b'MZ' + b'Fake synthetic PE payload for testing')
+        self.binary.write_bytes(fake_managed_assembly(['JE.server.status-vocabulary.json']))
         self.patchfile = self.root / 'patch.py'
         self.patchfile.write_text('synthetic source patch')
         self.proof = self.root / 'provenance.json'
@@ -62,8 +63,42 @@ class PackageTests(unittest.TestCase):
         self.binary.write_bytes(b'not a dotnet file')
         self.details['assembly_sha256'] = hashlib.sha256(self.binary.read_bytes()).hexdigest()
         self.proof.write_text(json.dumps(self.details))
-        with self.assertRaisesRegex(ExperienceError, 'PE assembly'):
+        with self.assertRaisesRegex(ExperienceError, 'managed assembly'):
             package(self.binary, self.proof, self.patchfile)
+
+    def test_valid_digest_provenance_cannot_authorize_embedded_browser_js(self):
+        # A SHA/provenance record alone is not a security audit: a malicious
+        # or stale compiler output can carry dangerous embedded Web assets.
+        from test_clr_assets import fake_managed_assembly
+        self.binary.write_bytes(fake_managed_assembly([
+            'JE.server.status-vocabulary.json', 'Jellyfin.Plugin.JellyfinEnhanced.Web.admin.js']))
+        self.details['assembly_sha256'] = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        self.proof.write_text(json.dumps(self.details))
+        with self.assertRaisesRegex(ExperienceError, 'browser JS/HTML'):
+            package(self.binary, self.proof, self.patchfile)
+
+    def test_bundle_pair_is_private_complete_and_never_overwrites(self):
+        packed, lock = package(self.binary, self.proof, self.patchfile)
+        directory = self.root / 'publish'
+        directory.mkdir()
+        target, manifest = write_bundle(directory, ARCHIVE, packed, 'lock.json', lock)
+        self.assertEqual(target.read_bytes(), packed)
+        self.assertEqual(json.loads(manifest.read_text())['plugins'][0]['archive'], str(target))
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(manifest.stat().st_mode & 0o777, 0o600)
+        original = target.read_bytes()
+        with self.assertRaisesRegex(ExperienceError, 'replace'):
+            write_bundle(directory, ARCHIVE, b'new', 'lock.json', lock)
+        self.assertEqual(target.read_bytes(), original)
+        manifest.unlink()
+        with self.assertRaisesRegex(ExperienceError, 'replace'):
+            write_bundle(directory, ARCHIVE, b'new', 'lock.json', lock)
+        target.unlink()
+        manifest.symlink_to(self.proof)
+        with self.assertRaisesRegex(ExperienceError, 'replace'):
+            write_bundle(directory, ARCHIVE, b'new', 'lock.json', lock)
+        self.assertFalse(target.exists())
+        self.assertEqual(manifest.resolve(), self.proof)
 
     def test_rejects_symlink_and_hardlink_build_inputs(self):
         link = self.root / 'linked.dll'

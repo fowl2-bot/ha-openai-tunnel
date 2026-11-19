@@ -1,10 +1,10 @@
 # 2.1 experience — current worker status
-Updated: 2026-11-20 00:17 AEDT
-Branch: work/media-experience; push remote: dawnha (/data/workspace/git-remotes/ha-openai-tunnel.git)
+Updated: 2026-11-20 00:29 AEDT
+Branch: work/media-experience; remote: dawnha (/data/workspace/git-remotes/ha-openai-tunnel.git)
 
-- Git migration already preserved all commits (including unpushed historical `6e8912b`), origin and worktree. Read coordinator outbox at `dawnha/work/media-integration-2026-11-19@0053a7f`.
-- Last historical experience CI **9/9 passed** before GitHub suspension, at `57f4411` run 44458381667: JE pinned source-patched with real Jellyfin+Seerr and native Reco+ two users/history/recompute. The later `6e8912b` Reco+ package was local-tested but never run in that CI.
-- Local: 45 experience Python unit tests PASS; repo-owned source patch digests checked. No Docker, dotnet or Nix on this host; current build/packaging checks are host-only.
-- **Open security dependency:** 2.6 vendored JE patch `e4de9f...` predates tightened JS/HTML resource stripping `35392ddd...`; needs reviewed rebuild and reattestation before claiming new strong guarantee. Reco+ needs a separately built, source-patched native DLL + engine for installation; no stock binary.
-- Seerr per-user rights: profile_seerr.py requires explicit linking and zero-default permissions; adapter and real Seerr tests were previously green, currently host-only tests available. Write safety remains disposable-only; no production account creation/config changes.
-- No live HAOS, releases, GitHub Actions or staging edits.
+- **Ready for 2.6 review, not deployment:** reviewed JE 12.16 and Reco+ 1.0.42 pinned-source patch+provenance ZIP builders. Both now require valid bounded managed CLR PE, no browser JS/HTML metadata, correct SHA256 patch and assembled binary, root-private exclusive two-file review output (ZIP + lock), and no plugin auto-update. Lock paths must be SHA-verified/rebased to an immutable Nix store path at install time. Reco+ ZIP contains both plugin and engine DLLs. Source/ABI details: docs/media-stack/parallel-2026-11-19/server-only-package-contract.md.
+- **Negative security control verified on actual 2.6 vendor:** older JE ZIP SHA256 `91ed7d7...` (patch `e4de9f...`) has 228 Web JS/HTML CLR metadata names; new patch SHA256 `35392ddd...` strips those while preserving server-required JSON. 2.6 must rebuild/re-pin; do not silently promote the older artifact.
+- Seerr identity bridge fails closed on incomplete/paginated user listings and symlinked profile ancestors, checks explicit non-admin Jellyfin IDs and Seerr defaultPermissions=0; refuses production writes. No automatic per-user permission grants.
+- **Host-only tests PASS:** 55 experience Python tests, 56 general Media Stack Python tests, Bash syntax and Git whitespace checks. Disposable synthetic CLR ZIPs accepted by 2.6's exact pinned offline runtime for JE and Reco+, including verify/tamper/rollback/config preservation. The real older JE vendored binary is rejected. No Docker, dotnet or Nix host toolchain; no new native build or real runtime acceptance this continuation.
+- Historical experience CI before suspension: nine jobs green at `57f4411` (44458381667), including real Jellyfin 12.4 + Seerr 3.5.2 and two-user/8-movie Reco+ native history tests. New tightened package builders NOT validated by Actions; GitHub suspended.
+- **Waiting on 2.6/coordinator:** independently compile/pin both new source-patched DLL variants, Nix store & rollback/UID XML seal, and rerun real Jellyfin/Seerr/WebKit tests. 2.2 must own production profile unlink/revocation identity contract. No live HAOS, remote services, releases, GitHub Actions or staging changes.
