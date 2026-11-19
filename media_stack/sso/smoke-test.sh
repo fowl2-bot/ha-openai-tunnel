@@ -410,8 +410,10 @@ if ! docker exec "$name" /bin/media-stack-plugins verify; then
   exit 1
 fi
 
-# A container restart must retain selected plugins AND created household
-# profiles on the bind-mounted Jellyfin volume. Capture diagnostics on exit.
+# A container restart must re-run provisioning; stale 'complete' is not enough.
+before_status_mtime="$(docker exec "$name" python3 -c 'from pathlib import Path; print(Path("/data/status/provisioning.json").stat().st_mtime_ns)')"
+before_seerr_digest="$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')"
+# Retain selected plugins and household profiles on the bind-mounted volume.
 docker restart "$name" >/dev/null
 restart_ready=false
 for attempt in $(seq 1 60); do
@@ -423,7 +425,7 @@ for attempt in $(seq 1 60); do
   fi
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
     docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
-    docker exec "$name" python3 -c 'import json; from pathlib import Path; assert json.loads(Path("/data/status/provisioning.json").read_text())["status"] == "complete"' >/dev/null 2>&1; then
+    docker exec "$name" python3 -c 'import json,sys; from pathlib import Path; p=Path("/data/status/provisioning.json"); assert p.stat().st_mtime_ns > int(sys.argv[1]) and json.loads(p.read_text())["status"] == "complete"' "$before_status_mtime" >/dev/null 2>&1; then
     restart_ready=true
     break
   fi
@@ -436,6 +438,9 @@ if [[ "$restart_ready" != true ]]; then
   exit 1
 fi
 docker exec "$name" /bin/media-stack-plugins verify >/dev/null
+[[ "$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')" == "$before_seerr_digest" ]] || {
+  echo 'Seerr global key changed across restart' >&2; exit 1;
+}
 # A clean restart must preserve the *actual* HA-proxied qBittorrent WebUI
 # without exposing its native backend or accepting a non-admin HA peer.
 qbit_status="$(client -o /dev/null -w '%{http_code}'   "http://$name:8099/qbittorrent/api/v2/app/version")"

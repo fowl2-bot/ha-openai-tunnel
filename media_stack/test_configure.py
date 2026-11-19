@@ -63,6 +63,27 @@ class ConfigureTests(unittest.TestCase):
         self.assertEqual(ready.call_count, len(expected))
         connect.assert_called_once_with(("127.0.0.1", 8081), timeout=3)
 
+    def test_jellyfin_helper_retries_transient_503_then_succeeds(self):
+        from subprocess import CompletedProcess
+        with patch("configure.subprocess.run", side_effect=[
+            CompletedProcess(["helper"], 1), CompletedProcess(["helper"], 1),
+            CompletedProcess(["helper"], 0),
+        ]) as call, patch("configure.time.sleep") as sleep:
+            configure.ensure_bootstrap_helper("/bin/helper", "viewer")
+        self.assertEqual(call.call_count, 3)
+        self.assertTrue(all(c.kwargs["timeout"] == 45 and c.kwargs["check"] is False
+                            for c in call.call_args_list))
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 4])
+
+    def test_helper_fails_closed_after_bounded_retries(self):
+        from subprocess import CompletedProcess
+        with patch("configure.subprocess.run", return_value=CompletedProcess(["helper"], 1)) as call, \
+             patch("configure.time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "failed after 3 attempts"):
+                configure.ensure_bootstrap_helper("/bin/helper", "viewer", attempts=3)
+        self.assertEqual(call.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
     def test_normal_provisioning_keeps_original_ports(self):
         self.assertEqual(configure.readiness_services(), configure.SERVICES)
         with patch("configure.api_ready", return_value=True), \

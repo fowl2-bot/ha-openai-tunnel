@@ -158,6 +158,26 @@ def initialize_web_logins() -> None:
         print(f"{name} web UI: {result}", flush=True)
 
 
+
+def ensure_bootstrap_helper(command: str, label: str, *, attempts: int = 5) -> None:
+    """Retry idempotent local bootstrap when APIs first become responsive.
+
+    Jellyfin may answer /System/Info/Public before authenticated endpoints
+    are ready (503 during its migration/startup phase). A helper returns a
+    nonzero status without publishing secrets; retry only a bounded number
+    of times and leave its existing fail-closed validation unchanged.
+    """
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run([command], timeout=45, check=False)
+        if result.returncode == 0:
+            return
+        if attempt == attempts:
+            raise RuntimeError(f"{label} failed after {attempts} attempts")
+        print(f"{label} unavailable during startup; retrying ({attempt}/{attempts})",
+              file=sys.stderr, flush=True)
+        time.sleep(min(2 * attempt, 8))
+
+
 def main() -> int:
     try:
         should_apply = enabled()
@@ -188,16 +208,11 @@ def main() -> int:
         else:
             # Native TV/mobile Quick Connect must never provision an admin
             # profile. This idempotent step creates a dedicated playback user.
-            viewer = subprocess.run(["/bin/media-stack-jellyfin-viewer"],
-                                    timeout=45, check=False)
-            if viewer.returncode:
-                raise RuntimeError("Jellyfin playback user provisioning failed")
+            ensure_bootstrap_helper("/bin/media-stack-jellyfin-viewer",
+                                    "Jellyfin playback user provisioning")
             # Obtain Seerr's global key only through its authenticated settings
             # API, never by scraping or serving its internal settings files.
-            key_provision = subprocess.run(["/bin/media-stack-seerr-key"],
-                                           timeout=45, check=False)
-            if key_provision.returncode:
-                raise RuntimeError("Seerr API key provisioning failed")
+            ensure_bootstrap_helper("/bin/media-stack-seerr-key", "Seerr API key provisioning")
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0
