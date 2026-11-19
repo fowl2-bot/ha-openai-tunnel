@@ -115,6 +115,33 @@ port and Quick Connect; HA Web uses a root-owned, *different* session broker.
   favourites and recommendation inputs now follow that user ID. Existing
   Web-only Jellyfin history is **not** merged automatically, and non-admin HA
   users still lack access to the administrator-only ingress.
+- **Web account unlink and revocation (2.2):** an HA user who owns an
+  explicitly linked profile can disconnect it through a separate one-use,
+  purpose-bound, same-origin CSRF form. The broker logs out **only** its active
+  Web token with Jellyfin `POST /Sessions/Logout` (expected HTTP 204), then
+  atomically removes the `ha_id -> opaque profile_key` mapping. Native
+  TV/phone Quick Connect tokens, Jellyfin account and watched/resume/favourite
+  records are unchanged. The next HA Web sign-in returns to the preserved
+  Web-only account (if one existed), never silently migrates watch history.
+  Relinking or renewing a Web sign-in revokes its prior Web token too. If
+  Jellyfin logout fails, the HA proxy discards the in-memory session and
+  refuses to switch/unlink the persisted identity until a safe retry.
+  Session expiry or policy failure similarly revokes and fails closed.
+  This uses Jellyfin's documented logout endpoint:
+  https://skmtc.dev/jellyfin/apis/jellyfin-api/docs/Sessions/Logout/post
+- **Caller-supplied user selectors:** nginx forwards the original URI into
+  its private broker `auth_request`, which rejects `/Users/<other user ID>`
+  and `UserId`/`UserIds` query values that differ from the HA-verified playback
+  account. It cannot override the `ha_id` or provide a raw Jellyfin ID to
+  the linking form. Jellyfin still enforces its own API authorization for
+  request bodies and other routes. The check protects the HA Web proxy,
+  **not** the separate native API address.
+- **Revocation after broker restart:** transient Web bearer values were not
+  persisted (by design). If the broker restarts before logout, it cannot
+  individually revoke the abandoned token by value. It no longer serves
+  that token to HA browsers, but a Jellyfin administrator should revoke
+  historical Web devices if a stronger server-side revocation is needed.
+  This is not a blanket logout of all native household devices.
 - **Shared-origin caveat:** another malicious HA-origin script can still make
   same-origin requests *as the currently signed-in HA user*. This design avoids
   exposing a reusable privileged/Jellyfin bearer but is **not** script isolation.
