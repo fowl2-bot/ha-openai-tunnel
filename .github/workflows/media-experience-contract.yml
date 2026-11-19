@@ -228,6 +228,36 @@ jobs:
           RECO_ENGINE_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/RecoPlus.Engine.dll
         run: bash media_stack/sso/experience/docker-recoplus.sh
 
+  recoplus-history-native:
+    # A separate extended test with an *actual* scanned Jellyfin movie library.
+    # Reuses 2.2's proven stdlib synthetic AVI generator; no household media.
+    needs: [recoplus-server-only-build, recoplus-disposable-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned profiles stream's original synthetic AVI generator
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/ha-openai-tunnel
+          ref: ecc2b5a1558f5a1fa6e7bfe4b5715291a0752c17
+          path: third_party/profiles-fixture
+          persist-credentials: false
+          sparse-checkout: |
+            media_stack/sso/create-fixture.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: recoplus-server-only-1.0.42-test-binary
+          path: media_stack/sso/experience/built-recoplus
+      - name: Scan eight original movies, track two watch histories and recompute Reco+ ranks
+        env:
+          RECO_HISTORY_TEST: '1'
+          RECO_AVI_CREATOR: ${{ github.workspace }}/third_party/profiles-fixture/media_stack/sso/create-fixture.py
+          RECO_PLUGIN_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/Jellyfin.Plugin.RecoPlus.dll
+          RECO_ENGINE_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/RecoPlus.Engine.dll
+        run: bash media_stack/sso/experience/docker-recoplus.sh
+
   recoplus-algorithm:
     # Reco+ is research-only: this job does not add it to the HAOS preview.
     runs-on: ubuntu-24.04

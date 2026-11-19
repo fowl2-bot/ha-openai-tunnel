@@ -10,6 +10,7 @@ import secrets
 import sys
 import time
 from urllib.request import Request
+from urllib.parse import urlencode
 from urllib.error import HTTPError, URLError
 
 from je_seerr import ExperienceError, HTTP, authorization
@@ -44,6 +45,65 @@ def require(path, token=None, data=None, expected=(200,)):
     if status not in expected:
         raise ExperienceError(f'Jellyfin native API test returned HTTP {status} on {path}')
     return result
+
+
+def run_history(admin_token, viewers):
+    """Require native Jellyfin history isolation and a Reco+ computation.
+
+    The fixture library contains eight unique, original 2.2-generated AVIs;
+    nothing touches a real Seerr account or any external TV/HAOS device.
+    Empty Reco+ rankings are valid if the synthetic movies lack real metadata:
+    the requirement is to ingest distinct user histories and finish a real
+    native recommendation computation without leaking another user's data.
+    """
+    query = urlencode({'name': 'Reco CI Movies', 'collectionType': 'movies',
+                       'paths': '/media-ci', 'refreshLibrary': 'true'})
+    require('/Library/VirtualFolders?' + query, admin_token, {}, expected=(204,))
+    fixture_movies = {}
+    for _ in range(75):
+        items = require('/Items?Recursive=true&IncludeItemTypes=Movie&Limit=100', viewers[0][1])
+        if not isinstance(items, dict) or not isinstance(items.get('Items'), list):
+            raise ExperienceError('Jellyfin indexed media list not usable')
+        fixture_movies = {str(item.get('Name')): item.get('Id') for item in items['Items']
+                          if str(item.get('Name', '')).startswith('Reco Fixture ')}
+        if len(fixture_movies) >= 8:
+            break
+        time.sleep(2)
+    if len(fixture_movies) < 8:
+        raise ExperienceError('Not all eight disposable AVI movies were scanned by Jellyfin')
+    movie_ids = sorted(fixture_movies.values())
+    # Two profiles explicitly mark DIFFERENT titles watched. Jellyfin must
+    # not attribute their play state to a common admin or shared Viewer.
+    (alice_id, alice), (bob_id, bob) = viewers
+    for token, watched in ((alice, movie_ids[0]), (bob, movie_ids[-1])):
+        require('/UserPlayedItems/' + watched, token, {}, expected=(200, 204))
+    for token, own, other in ((alice, movie_ids[0], movie_ids[-1]),
+                              (bob, movie_ids[-1], movie_ids[0])):
+        mine = require('/UserItems/' + own + '/UserData', token)
+        different = require('/UserItems/' + other + '/UserData', token)
+        if mine.get('Played') is not True or different.get('Played') is not False:
+            raise ExperienceError('Jellyfin native users did not retain independent watched state')
+    require('/RecoPlus/Recompute', admin_token, {}, expected=(202,))
+    for attempt in range(75):
+        computed = []
+        for uid, _ in viewers:
+            result = require('/RecoPlus/Preview?' + urlencode({'userId': uid}), admin_token)
+            if not isinstance(result, dict):
+                raise ExperienceError('Reco+ native admin preview was not JSON')
+            computed.append(result.get('computedAt'))
+        if all(computed):
+            break
+        time.sleep(2)
+    else:
+        raise ExperienceError('Reco+ did not compute native recommendations for both watched-state users')
+    # Plugin admin preview must never expose another user's ranking to an
+    # ordinary viewer, even if they guessed the known Jellyfin user ID.
+    for user_id, token in viewers:
+        other_id = bob_id if user_id == alice_id else alice_id
+        status, _ = api('/RecoPlus/Preview?' + urlencode({'userId': other_id}), token)
+        if status not in (401, 403):
+            raise ExperienceError('Reco+ allowed viewer to inspect another profile history')
+    print('Reco+ native library scan (8 original movies), two isolated watch histories and recompute passed')
 
 
 def main():
@@ -112,6 +172,8 @@ def main():
     status = require('/RecoPlus/Status', admin_token)
     if not isinstance(status, dict):
         raise ExperienceError('Reco+ administrator status API unavailable')
+    if os.environ.get('RECO_HISTORY_TEST') == '1':
+        run_history(admin_token, viewers)
     print('Reco+ 1.0.42 patched native plugin: two isolated non-admin sessions, Suggestions and per-user API passed')
 
 

@@ -17,7 +17,18 @@ trap cleanup EXIT
 [[ "${RECO_ENGINE_DLL:-}" == /* && -f "$RECO_ENGINE_DLL" && ! -L "$RECO_ENGINE_DLL" ]] || {
   echo 'Missing exact Reco+ engine DLL' >&2; exit 1;
 }
-mkdir -p "$root/config/plugins/RecoPlus_1.0.42.0" "$root/cache"
+mkdir -p "$root/config/plugins/RecoPlus_1.0.42.0" "$root/cache" "$root/library"
+# Only the separate history job needs actual movies. Reuse the tested tiny
+# AVI fixture generator owned by profiles stream 2.2 from its pinned checkout.
+if [[ "${RECO_HISTORY_TEST:-0}" == 1 ]]; then
+  creator="${RECO_AVI_CREATOR:-}"
+  [[ "$creator" == /* && -f "$creator" && ! -L "$creator" ]] || {
+    echo 'Reco+ history CI requires the pinned 2.2 AVI generator' >&2; exit 1;
+  }
+  for i in 1 2 3 4 5 6 7 8; do
+    python3 "$creator" "$root/library/Reco Fixture $i.avi"
+  done
+fi
 curl -fsSL --max-time 90 --retry 3 \
   'https://github.com/crocodile13/jellyfin-plugin-recoplus/releases/download/v1.0.42.0/RecoPlus_1.0.42.0.zip' \
   -o "$root/upstream.zip"
@@ -44,7 +55,8 @@ docker pull "$image"
 docker run -d --name "$name" --security-opt no-new-privileges \
   -p 127.0.0.1:18098:8096 \
   --mount "type=bind,src=$root/config,dst=/config" \
-  --mount "type=bind,src=$root/cache,dst=/cache" "$image" >/dev/null
+  --mount "type=bind,src=$root/cache,dst=/cache" \
+  --mount "type=bind,src=$root/library,dst=/media-ci,readonly" "$image" >/dev/null
 code=''
 for i in $(seq 1 85); do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
