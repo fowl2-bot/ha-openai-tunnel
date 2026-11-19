@@ -27,9 +27,20 @@ def run(runtime_path, bundle_path):
     assert plugin['guid'] == GUID and plugin['version'] == VERSION
     assert plugin['slug'] == 'jellyfin-enhanced-server-only'
     assert plugin['web_injection'] is False
-    assert plugin['sha256'] == sha(Path(plugin['archive']).read_bytes())
+    # Absolute Nix store paths are created by the eventual 2.6 derivation,
+    # not by the source-build job. Actions artifacts travel between runners:
+    # *never* use the producer's ephemeral archive path after downloading.
+    # Rebase only this fully reviewed filename to the local artifact directory,
+    # after independently checking the pinned SHA256. The manager still sees
+    # an absolute, immutable-by-contract archive path as it does in Nix.
+    archive = Path(bundle_path).parent / ARCHIVE
+    assert archive.is_file() and not archive.is_symlink()
+    assert plugin['sha256'] == sha(archive.read_bytes())
     with tempfile.TemporaryDirectory(prefix='je-runtime-ci-') as temp:
         root = Path(temp)
+        plugin['archive'] = str(archive.resolve())
+        installed_lock = root / 'installer.lock.json'
+        installed_lock.write_text(json.dumps(manifest))
         data = root / 'data'
         data.mkdir(mode=0o700)
         # 2.6's transaction journal intentionally uses module-global DATA;
@@ -38,28 +49,28 @@ def run(runtime_path, bundle_path):
         runtime.DATA = data
         options = data / 'options.json'
         options.write_text(json.dumps({'plugins': [plugin['slug']]}))
-        assert runtime.run('plan', options, bundle_path, data=data)['desired'] == [plugin['slug']]
+        assert runtime.run('plan', options, installed_lock, data=data)['desired'] == [plugin['slug']]
         assert not (data / 'jellyfin').exists(), 'Plan unexpectedly mutated persistent state'
-        assert runtime.run('apply', options, bundle_path, data=data)['result'] == 'changed'
-        assert runtime.run('verify', options, bundle_path, data=data)['verified'] == [plugin['slug']]
+        assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'changed'
+        assert runtime.run('verify', options, installed_lock, data=data)['verified'] == [plugin['slug']]
         target = data / 'jellyfin/plugins/media-stack-jellyfin-enhanced-server-only'
         assembly = target / DLL
         from zipfile import ZipFile
-        with ZipFile(plugin['archive']) as archive:
-            assert assembly.read_bytes() == archive.read(DLL)
+        with ZipFile(archive) as plugin_zip:
+            assert assembly.read_bytes() == plugin_zip.read(DLL)
         meta = json.loads((target / 'meta.json').read_text())
         assert meta['autoUpdate'] is False and meta['targetAbi'] == ABI
-        assert runtime.run('apply', options, bundle_path, data=data)['result'] == 'unchanged'
+        assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'unchanged'
         # Jellyfin can alter its plugin status on restart without changing
         # the pinned binary. Full media-stack restart is separately tested.
         meta['status'] = 'Active'
         (target / 'meta.json').write_text(json.dumps(meta))
-        assert runtime.run('verify', options, bundle_path, data=data)['verified'] == [plugin['slug']]
+        assert runtime.run('verify', options, installed_lock, data=data)['verified'] == [plugin['slug']]
         # Tampered assemblies MUST never validate. Restore only after failure.
         original = assembly.read_bytes()
         assembly.write_bytes(original + b'bad')
         try:
-            runtime.run('verify', options, bundle_path, data=data)
+            runtime.run('verify', options, installed_lock, data=data)
         except runtime.PluginError:
             pass
         else:
@@ -73,12 +84,12 @@ def run(runtime_path, bundle_path):
         xml.write_text('<PluginConfiguration><Sentinel>keep</Sentinel></PluginConfiguration>')
         xml.chmod(0o600)
         options.write_text(json.dumps({'plugins': []}))
-        assert runtime.run('apply', options, bundle_path, data=data)['result'] == 'changed'
+        assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'changed'
         assert xml.read_text().endswith('</PluginConfiguration>')
         assert not target.exists()
         options.write_text(json.dumps({'plugins': [plugin['slug']]}))
-        assert runtime.run('apply', options, bundle_path, data=data)['result'] == 'changed'
-        assert runtime.run('verify', options, bundle_path, data=data)['verified'] == [plugin['slug']]
+        assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'changed'
+        assert runtime.run('verify', options, installed_lock, data=data)['verified'] == [plugin['slug']]
         assert xml.is_file()
         print('Offline 2.6 plugin-runtime install/verify/tamper/rollback and config preservation passed')
 
