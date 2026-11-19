@@ -212,7 +212,6 @@ with urllib.request.urlopen('http://127.0.0.1:8096/web/index.html', timeout=8) a
     index = response.read(2 * 1024 * 1024).decode('utf-8')
 assert '/JellyfinEnhanced/script' not in index
 assert '/JellyfinEnhanced/bundle.js' not in index
-after = urllib.request.urlopen('http://127.0.0.1:8096/JellyfinEnhanced/script', timeout=8) if False else None
 PYJEWEB
 echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
 

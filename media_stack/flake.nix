@@ -94,10 +94,10 @@
       # Jellyfin-owned XML happens *before runit*, never after its first HTTP
       # response. The patched assembly has no browser injection registrations.
       jePreboot = pkgs.writeShellScriptBin "media-stack-je-preboot" ''
-        exec ${pkgs.python3}/bin/python3 ${./sso/experience/preboot.py} "$@"
+        exec ${pkgs.python3}/bin/python3 ${./sso/experience}/preboot.py "$@"
       '';
       jeConfigure = pkgs.writeShellScriptBin "media-stack-je-configure" ''
-        exec ${pkgs.python3}/bin/python3 ${./sso/experience/je_seerr.py} \
+        exec ${pkgs.python3}/bin/python3 ${./sso/experience}/je_seerr.py \
           --jellyfin-admin-password-file /data/internal/jellyfin.admin-password \
           --seerr-key-file /data/internal/seerr.key \
           --apply-preview
