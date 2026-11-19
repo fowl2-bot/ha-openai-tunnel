@@ -75,6 +75,33 @@ jobs:
           dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj
           --configuration Release --property:JellyfinTarget=jf12
           -p:RestoreLockedMode=true --output "$RUNNER_TEMP/je-server-only"
+      - name: Rebuild independently and compare pinned plugin bytes
+        run: |
+          dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj \
+            --configuration Release --property:JellyfinTarget=jf12 \
+            -p:RestoreLockedMode=true --no-incremental \
+            --output "$RUNNER_TEMP/je-server-only-repeat"
+          cmp "$RUNNER_TEMP/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+              "$RUNNER_TEMP/je-server-only-repeat/Jellyfin.Plugin.JellyfinEnhanced.dll"
+      - name: Create reviewable hash and immutable source provenance
+        run: |
+          python3 - <<'PYHASH'
+          import hashlib, json, os
+          from pathlib import Path
+          output = Path(os.environ['RUNNER_TEMP']) / 'je-server-only'
+          assembly = output / 'Jellyfin.Plugin.JellyfinEnhanced.dll'
+          patch = Path('media_stack/sso/experience/patch_je_server_only.py')
+          def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+          digest = sha(assembly)
+          manifest = {'upstream_commit': '321701aeb2f27eee5d9514a8ec8ce87b90074247',
+                      'upstream_version': '12.16.0.0', 'jellyfin_abi': '12.4',
+                      'variant': 'media-stack-server-only-ci-not-production',
+                      'assembly_sha256': digest, 'source_patch_sha256': sha(patch)}
+          (output / 'server-only.provenance.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          (output / 'server-only.sha256').write_text(digest + '  Jellyfin.Plugin.JellyfinEnhanced.dll\n')
+          print('JE 12.16 server-only .NET assembly SHA256:', digest)
+          print('Source patch SHA256:', manifest['source_patch_sha256'])
+          PYHASH
       - name: Verify patched Seerr permissions and startup safety tests
         run: >-
           dotnet test third_party/je/tests/backend/JE.Tests.csproj
@@ -85,7 +112,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: je-server-only-12.16-test-binary
-          path: ${{ runner.temp }}/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll
+          path: |
+            ${{ runner.temp }}/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll
+            ${{ runner.temp }}/je-server-only/server-only.sha256
+            ${{ runner.temp }}/je-server-only/server-only.provenance.json
           if-no-files-found: error
           retention-days: 5
 

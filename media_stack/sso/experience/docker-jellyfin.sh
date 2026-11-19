@@ -42,6 +42,24 @@ PY
   echo 'Refusing to run unpatched Jellyfin Enhanced as server-only' >&2
   exit 1
 }
+# CI artifacts must carry a matching DLL digest, plus source/patch provenance.
+artifact_dir="$(dirname -- "$JE_SERVER_ONLY_DLL")"
+[[ -f "$artifact_dir/server-only.sha256" && -f "$artifact_dir/server-only.provenance.json" ]] || {
+  echo 'Server-only binary missing reviewable hash/provenance' >&2
+  exit 1
+}
+(cd "$artifact_dir" && sha256sum -c server-only.sha256)
+python3 - "$artifact_dir/server-only.provenance.json" "$JE_SERVER_ONLY_DLL" <<'PYPROOF'
+import hashlib, json, sys
+from pathlib import Path
+provenance=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+actual=hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
+assert provenance.get('variant') == 'media-stack-server-only-ci-not-production'
+assert provenance.get('upstream_commit') == '321701aeb2f27eee5d9514a8ec8ce87b90074247'
+assert provenance.get('assembly_sha256') == actual
+patch=Path('media_stack/sso/experience/patch_je_server_only.py')
+assert provenance.get('source_patch_sha256') == hashlib.sha256(patch.read_bytes()).hexdigest()
+PYPROOF
 cp "$JE_SERVER_ONLY_DLL" "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll"
 
 # Seed a fail-closed JE XML configuration BEFORE the very first Jellyfin
