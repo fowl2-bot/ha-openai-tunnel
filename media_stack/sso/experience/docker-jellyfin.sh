@@ -8,9 +8,13 @@ sha='2598d53fef00aa5c234c602cf0ee99ad216b83058d0d8e1d6531405479b9db2c'
 root="$(mktemp -d)"
 name="media-experience-ci-$$"
 sidecar="media-experience-seerr-$$"
+real_seerr="media-experience-real-seerr-$$"
+seerr_vol="media-experience-config-$$"
 cleanup() {
+  docker rm -f "$real_seerr" >/dev/null 2>&1 || true
   docker rm -f "$sidecar" >/dev/null 2>&1 || true
   docker rm -f "$name" >/dev/null 2>&1 || true
+  docker volume rm "$seerr_vol" >/dev/null 2>&1 || true
   sudo rm -rf -- "$root" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -39,6 +43,8 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
 docker pull "$image"
 docker run --detach --name "$name" \
   -p 127.0.0.1:18096:8096 \
+  -p 127.0.0.1:15055:5055 \
+\
   --mount "type=bind,src=$root/config,dst=/config" \
   --mount "type=bind,src=$root/cache,dst=/cache" \
   --security-opt no-new-privileges \
@@ -138,3 +144,29 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
   --allowed-token-file "$root/ci-allowed-token" \
   --denied-token-file "$root/ci-denied-token"
 echo 'JE Seerr outage: structured failure and continued native Jellyfin library access passed'
+
+# Real Seerr 3.5.2 (2026-11-12 security release), not a mock. A dedicated
+# Docker volume and Jellyfin network namespace permit only private loopback
+# communication. No HAOS or production ports, credentials or directories.
+seerr_image='seerr/seerr:v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2'
+docker pull "$seerr_image"
+docker volume create "$seerr_vol" >/dev/null
+docker run -d --name "$real_seerr" --network "container:$name" \
+  --security-opt no-new-privileges \
+  --mount "type=volume,src=$seerr_vol,dst=/app/config" \
+  -e CONFIG_DIRECTORY=/app/config \
+  "$seerr_image" >/dev/null
+for i in $(seq 1 120); do
+  if ! docker inspect -f '{{.State.Running}}' "$real_seerr" | grep -qx true; then
+    echo 'Real Seerr 3.5.2 stopped unexpectedly' >&2
+    docker logs --tail 50 "$real_seerr" 2>&1 | sed -E 's/(apiKey|password|Token)[":= ]+[^, }]+/\1=[redacted]/Ig'
+    exit 1
+  fi
+  code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 2 \
+    'http://127.0.0.1:15055/api/v1/settings/public' || true)"
+  [[ "$code" == 200 ]] && break
+  sleep 1
+done
+[[ "$code" == 200 ]] || { echo "Real Seerr never became ready: HTTP $code" >&2; exit 1; }
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr.py "$root"
+echo 'Official Seerr 3.5.2 E2E contract passed'
