@@ -39,6 +39,8 @@ ports_description:
   8080/tcp: qBittorrent direct UI and API blocked (use HA ingress)
 options:
   auto_configure: true
+  plugins: []
 schema:
   auto_configure: bool
+  plugins: list(str)
   admin_password: password(16,)?
