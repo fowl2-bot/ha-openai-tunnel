@@ -9,8 +9,10 @@ root="$(mktemp -d)"
 name="media-experience-ci-$$"
 sidecar="media-experience-seerr-$$"
 real_seerr="media-experience-real-seerr-$$"
+control="media-experience-injection-control-$$"
 seerr_vol="media-experience-config-$$"
 cleanup() {
+  docker rm -f "$control" >/dev/null 2>&1 || true
   docker rm -f "$real_seerr" >/dev/null 2>&1 || true
   docker rm -f "$sidecar" >/dev/null 2>&1 || true
   docker rm -f "$name" >/dev/null 2>&1 || true
@@ -191,3 +193,29 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
   --allowed-token-file "$root/ci-allowed-token" \
   --denied-token-file "$root/ci-denied-token"
 echo 'Real Seerr outage left Jellyfin library reachable and returned unavailable'
+
+# Positive control: the same pinned binary, without preboot XML, MUST inject
+# its script by default. This proves our first-response non-injection assertion
+# was meaningful rather than being satisfied by a broken/unloaded plugin.
+# The unsealed instance has NO users, passwords, tokens, or shared HA origin.
+mkdir -p "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0" "$root/unsealed-cache"
+cp "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+   "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0/"
+docker run -d --name "$control" \
+  -p 127.0.0.1:18097:8096 \
+  --mount "type=bind,src=$root/unsealed,dst=/config" \
+  --mount "type=bind,src=$root/unsealed-cache,dst=/cache" \
+  --security-opt no-new-privileges "$image" >/dev/null
+code=''
+for attempt in $(seq 1 75); do
+  code="$(curl --noproxy '*' -s -o "$root/unsealed-web.html" -w '%{http_code}' \
+    --max-time 2 http://127.0.0.1:18097/web/index.html || true)"
+  [[ "$code" == 200 ]] && break
+  sleep 2
+done
+[[ "$code" == 200 ]] || { echo "Unsealed control not ready: $code" >&2; exit 1; }
+if ! grep -qi '/JellyfinEnhanced/script' "$root/unsealed-web.html"; then
+  echo 'Unsealed JE control did not inject: first-response guard is unproven' >&2
+  exit 1
+fi
+echo 'Negative control proved unsealed JE 12 defaults to injecting browser scripts'
