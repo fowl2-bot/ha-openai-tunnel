@@ -65,3 +65,23 @@ Full research/commands: `media_stack/experiments/subtitles/README.md`.
 - 2.6 owns canonical manifest, Supervisor option schema, Nix command packaging
   and `configure.py` hook. Coordination request posted to PR #60. No updates
   to its exclusive files were made by this stream.
+
+### Verified end-to-end CI — continuation
+
+- **PASS** [run 44456401296](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44456401296), both `subtitle-contracts` and `disposable-jellyfin`, at `c380b4b`.
+- 30 local and CI Python tests, all six SHA256-pinned archives verified; real
+  official Jellyfin 12.4 Docker fixture loaded Open Subtitles 25, TheIntroDB
+  1.3.1, TMDb Box Sets 15, verified Chromaprint muxer, full+forced English
+  sidecars, authenticated/unauthorized APIs, and immutable source files.
+- `onboarding.py` **actual** plan → apply → repeat (idempotent), with TheIntroDB
+  plugin `SelectedLibraryIds` scoped to the library ID rather than the video
+  item ID, `EnableOnDemandFetch=false`, anonymous usage reporting disabled,
+  and collection option enabled only for selected library. All persisted
+  across container restart, requiring no external subtitle credentials.
+- This is **code-level onboarding, not an HAOS feature yet**: 2.6 must wire
+  the helper into the SSO preview's Nix image/provisioning and Supervisor
+  option schema, add the TheIntroDB pinned plugin, then rerun full six-app
+  CI. No live changes, publication or release by 2.3.
+- Live OpenSubtitles downloads/429 with *real* account credentials, populated
+  Jellyfin intro segments for a real identified episode, and iOS/Tizen skip
+  buttons remain unverified and must not be claimed complete.

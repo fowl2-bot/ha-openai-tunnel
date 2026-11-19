@@ -223,3 +223,10 @@ to the same episode. This checks the service's identifier fallback and live
 segment data, **not** Jellyfin's media-segment scan nor a native skip button.
 No copyrighted video was downloaded. Live API responses are subject to change
 and should not be hard-coded as expected timestamps in repeatable CI.
+
+**Latest verified execution:** [CI 44456401296](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44456401296)
+passed the full 2.3 mock/contracts suite and disposable Jellyfin 12.4 load,
+configuration, sidecar checks and restart tests. The packaging workstream
+still needs to add an allowlisted TheIntroDB artifact and invoke this script
+from the preview's root-only provisioner; this branch deliberately does not
+claim the six-app install path is already integrated.
