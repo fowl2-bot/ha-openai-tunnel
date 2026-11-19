@@ -35,8 +35,14 @@ Branch: `work/media-plugin-runtime` (exclusive worktree `/data/workspace/haos-me
 - [Owner run 44440241213](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44440241213) showed qBittorrent's restart exit was fixed: `Running=true ExitCode=0` after restart, plugin verified before restart. Its test still timed out due to **test harness typo** `docker exec grep` (minimal Nix image has no `grep` executable). This is not evidence of a service failure. Replaced readiness check with container Python, required a newer `provisioning.json` mtime, asserted unchanged private Seerr key and qBittorrent native-port isolation after restart.
 - Coordinator [PR #61](https://github.com/fowl2-bot/ha-openai-tunnel/pull/61) carries an independent qBittorrent restart repair. Posted coordination comments identifying root cause and advising a single implementation on integration. Keep origin admin token/web-plugin security hold in force.
 
-## Blockers/validation
+## Final owner CI validation (2026-11-19)
 
-- Latest **full** owner CI with the repaired restart test and bounded auth retries is still required, including native Quick Connect and WebKit. No deployment or release until actual green steps.
+- **PASS:** [Media stack run 44441702677](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44441702677) on functional commit `1cc7059` (both Nix images, complete six-service disposable Docker smoke, plugin SHA256 after startup, active Jellyfin 12.4 Playback Reporting, private Seerr key, authenticated Quick Connect, true after-restart provisioning, unchanged secret and qBittorrent peer isolation, iPhone/WebKit, independent standalone auth mode, release-image labels). **Every required job step succeeded**; publisher intentionally skipped for PR.
+- **PASS:** 79 local Python unit tests; `bash -n` for smoke test and Git diff integrity checks. No live HAOS, stable app or TV actions. This commit updates **only the status document** following green functional CI.
+- **Coordination:** [integration PR #61](https://github.com/fowl2-bot/ha-openai-tunnel/pull/61) already has an independent qBittorrent defaults repair. Carry forward one implementation; import `configure.py` bounded auth readiness retry, plugin runtime and current smoke fixtures, resolving concurrent profile changes intentionally. Do not directly merge conflicting smoke files without rerunning full CI.
+
+## Remaining release/integration controls
+
+- Owner PR #60 remains **draft** pending cross-stream integration and reviewed shared-origin/non-admin token isolation. Jellyfin Enhanced JS injection remains **off**. No release tag or HAOS installation has been attempted. A separately versioned immutable preview may be considered only after combined integration and its WebKit checks pass.
 - HA shared-origin admin-token isolation blocks enabling third-party web-injecting plugins (JE, theme/JS features).
 - Do not publish or install any live HAOS preview before full CI, security and integration review.
