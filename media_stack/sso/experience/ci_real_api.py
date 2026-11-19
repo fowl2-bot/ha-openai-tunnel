@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -103,6 +104,12 @@ def main(root):
     result = configure(BASE, admin_token, 'http://127.0.0.1:5056', fixture['key'], apply=True)
     if result['web_injection'] is not False:
         raise ExperienceError('JE web injection enabled unexpectedly')
+    # All five private settings and, ultimately, the Seerr global key are
+    # persisted in this XML. A shared `media` group or a 0644 file can allow
+    # other services to impersonate any Seerr user via X-Api-User.
+    config_path = root / 'config/plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml'
+    if not config_path.is_file() or (stat.S_IMODE(config_path.stat().st_mode) & 0o077):
+        raise ExperienceError('JE Seerr key XML readable by other service identities')
     # A Jellyfin viewer must not be able to read JE's server-wide API key.
     plugins = ok('/Plugins', token=admin_token)
     ids = [p.get('Id') for p in plugins if p.get('Name') == 'Jellyfin Enhanced']
@@ -118,6 +125,13 @@ def main(root):
         code, public = call('/JellyfinEnhanced/public-config', token=token)
         if code != 200 or fixture['key'] in json.dumps(public):
             raise ExperienceError('JE public configuration disclosed Seerr key or was unavailable')
+    # Server-only JE must not expose optional browser payload URLs, even if
+    # explicitly fetched on an authenticated HA-origin session.
+    for js in ('script', 'js/plugin.js', 'bundle.js', 'bundle.js.map',
+               'Configuration/jeAdmin.js'):
+        status, _ = call('/JellyfinEnhanced/' + js, token=admin_token)
+        if status != 404:
+            raise ExperienceError('Server-only JE still exposes browser JS: ' + js)
     print('JE administrator secret not exposed by public config or viewer plugin config', flush=True)
     return True
 

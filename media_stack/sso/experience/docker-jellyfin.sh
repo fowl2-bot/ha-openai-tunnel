@@ -8,18 +8,24 @@ sha='2598d53fef00aa5c234c602cf0ee99ad216b83058d0d8e1d6531405479b9db2c'
 root="$(mktemp -d)"
 name="media-experience-ci-$$"
 sidecar="media-experience-seerr-$$"
+real_seerr="media-experience-real-seerr-$$"
+control="media-experience-injection-control-$$"
+seerr_vol="media-experience-config-$$"
 cleanup() {
+  docker rm -f "$control" >/dev/null 2>&1 || true
+  docker rm -f "$real_seerr" >/dev/null 2>&1 || true
   docker rm -f "$sidecar" >/dev/null 2>&1 || true
   docker rm -f "$name" >/dev/null 2>&1 || true
+  docker volume rm "$seerr_vol" >/dev/null 2>&1 || true
   sudo rm -rf -- "$root" 2>/dev/null || true
 }
 trap cleanup EXIT
-mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/cache"
+mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/config/plugins/configurations" "$root/cache" "$root/upstream"
 curl --fail --location --silent --show-error --retry 3 \
   "https://github.com/n00bcodr/Jellyfin-Enhanced/releases/download/12.16.0.0/$asset" \
   -o "$root/$asset"
 printf '%s  %s\n' "$sha" "$root/$asset" | sha256sum --check
-python3 - "$root/$asset" "$root/config/plugins/JellyfinEnhanced_12.16.0.0" <<'PY'
+python3 - "$root/$asset" "$root/upstream" <<'PY'
 from pathlib import Path
 from zipfile import ZipFile
 import sys
@@ -30,13 +36,51 @@ with ZipFile(sys.argv[1]) as z:
     out.write_bytes(z.read(names[0]))
 PY
 
+# The official binary is unsafe: only a patched server-only assembly may
+# serve our real test instance. The official DLL remains a positive control.
+[[ -f "${JE_SERVER_ONLY_DLL:-}" && ! -L "${JE_SERVER_ONLY_DLL:-}" ]] || {
+  echo 'Refusing to run unpatched Jellyfin Enhanced as server-only' >&2
+  exit 1
+}
+cp "$JE_SERVER_ONLY_DLL" "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll"
+
+# Seed a fail-closed JE XML configuration BEFORE the very first Jellyfin
+# process starts, and assert its presence. A post-start API update leaves an
+# unsafe first-request script injection window on HA's shared origin.
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+  "$root/config/plugins/configurations" --apply-disposable --verify
+
 docker pull "$image"
 docker run --detach --name "$name" \
   -p 127.0.0.1:18096:8096 \
+  -p 127.0.0.1:15055:5055 \
   --mount "type=bind,src=$root/config,dst=/config" \
   --mount "type=bind,src=$root/cache,dst=/cache" \
   --security-opt no-new-privileges \
   "$image" >/dev/null
+
+# The first request we send to Jellyfin Web must not contain the JE script.
+# Run this BEFORE provisioning any admin token or setting JE via REST.
+verify_first_web() {
+  local code=''
+  for attempt in $(seq 1 75); do
+    code="$(curl --noproxy '*' -s -o "$root/initial-web.html" -w '%{http_code}' \
+      --max-time 3 http://127.0.0.1:18096/web/index.html || true)"
+    if [[ "$code" == 200 ]]; then break; fi
+    sleep 2
+  done
+  [[ "$code" == 200 ]] || { echo "Initial Jellyfin web response HTTP $code" >&2; return 1; }
+  if grep -qi '/JellyfinEnhanced/script' "$root/initial-web.html"; then
+    echo 'JE injected scripts on first response; preboot seal FAILED' >&2
+    return 1
+  fi
+  # This catches a changed plugin XML path, malformed file fallback, or a
+  # future plugin that enables the injection middleware despite configuration.
+  MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+    "$root/config/plugins/configurations" --verify
+  echo 'First Jellyfin Web response had NO Jellyfin Enhanced injected script'
+}
+verify_first_web
 
 verify() {
   local code=''
@@ -109,3 +153,81 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
   --allowed-token-file "$root/ci-allowed-token" \
   --denied-token-file "$root/ci-denied-token"
 echo 'JE Seerr outage: structured failure and continued native Jellyfin library access passed'
+
+# Real Seerr 3.5.2 (2026-11-12 security release), not a mock. A dedicated
+# Docker volume and Jellyfin network namespace permit only private loopback
+# communication. No HAOS or production ports, credentials or directories.
+seerr_image='seerr/seerr:v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2'
+docker pull "$seerr_image"
+docker volume create "$seerr_vol" >/dev/null
+docker run -d --name "$real_seerr" --network "container:$name" \
+  --security-opt no-new-privileges \
+  --mount "type=volume,src=$seerr_vol,dst=/app/config" \
+  -e CONFIG_DIRECTORY=/app/config \
+  "$seerr_image" >/dev/null
+for i in $(seq 1 120); do
+  if ! docker inspect -f '{{.State.Running}}' "$real_seerr" | grep -qx true; then
+    echo 'Real Seerr 3.5.2 stopped unexpectedly' >&2
+    docker logs --tail 50 "$real_seerr" 2>&1 | sed -E 's/(apiKey|password|Token)[":= ]+[^, }]+/\1=[redacted]/Ig'
+    exit 1
+  fi
+  code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 2 \
+    'http://127.0.0.1:15055/api/v1/settings/public' || true)"
+  [[ "$code" == 200 ]] && break
+  sleep 1
+done
+[[ "$code" == 200 ]] || { echo "Real Seerr never became ready: HTTP $code" >&2; exit 1; }
+# Diagnose namespace reachability before attributing a 404/502 to Jellyfin API
+# compatibility. Does not make authenticated requests or log credentials.
+docker exec "$real_seerr" node -e '
+const url="http://127.0.0.1:8096/System/Info/Public";
+fetch(url).then(r=>{console.log("Real Seerr container -> Jellyfin public API: HTTP",r.status);if(r.status!==200)process.exitCode=1})
+.catch(()=>{console.error("Seerr cannot contact Jellyfin public endpoint");process.exitCode=1});'
+if ! MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr.py "$root"; then
+  echo 'Real Seerr first-run diagnostics (redacted; no auth cookies in request log)' >&2
+  docker logs --tail 90 "$real_seerr" 2>&1 \
+    | sed -E 's/(password|apiKey|Token)[":= ]+[^, }]+/\1=[redacted]/Ig' \
+    | grep -Ei 'auth|error|jellyfin|status|invalid|failed|not found' | tail -40 || true
+  exit 1
+fi
+echo 'Official Seerr 3.5.2 E2E contract passed'
+
+# Real Seerr outage must be isolated from Jellyfin browsing; the probe makes
+# an uncached unique search and refuses to treat stale cached success as proof.
+docker rm -f "$real_seerr" >/dev/null
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
+  --mode outage --jellyfin-url http://127.0.0.1:18096 \
+  --allowed-token-file "$root/ci-allowed-token" \
+  --denied-token-file "$root/ci-denied-token"
+echo 'Real Seerr outage left Jellyfin library reachable and returned unavailable'
+
+# Positive control: the OFFICIAL upstream binary, even WITH identical sealed
+# preboot XML, invokes its legacy on-disk fallback from the scheduled startup
+# task when DisableScriptInjectionMiddleware=true. This is the unsafe behavior
+# a source-patched server-only artifact MUST eliminate. No credentials/origin.
+mkdir -p "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0" "$root/unsealed/plugins/configurations" "$root/unsealed-cache"
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+  "$root/unsealed/plugins/configurations" --apply-disposable --verify
+cp "$root/upstream/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+   "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0/"
+docker run -d --name "$control" \
+  -p 127.0.0.1:18097:8096 \
+  --mount "type=bind,src=$root/unsealed,dst=/config" \
+  --mount "type=bind,src=$root/unsealed-cache,dst=/cache" \
+  --security-opt no-new-privileges "$image" >/dev/null
+code=''
+found=''
+for attempt in $(seq 1 90); do
+  code="$(curl --noproxy '*' -s -o "$root/unsealed-web.html" -w '%{http_code}' \
+    --max-time 2 http://127.0.0.1:18097/web/index.html || true)"
+  if [[ "$code" == 200 ]] && grep -qi '/JellyfinEnhanced/script' "$root/unsealed-web.html"; then
+    found=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$found" != 1 ]]; then
+  echo "Unpatched JE control did not inject even after startup task: HTTP $code" >&2
+  exit 1
+fi
+echo 'Positive control proved OFFICIAL JE injects after startup despite sealed config'

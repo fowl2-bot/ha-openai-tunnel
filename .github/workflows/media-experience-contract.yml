@@ -46,12 +46,60 @@ jobs:
           --filter 'FullyQualifiedName~ApiSeerrTests|FullyQualifiedName~SeerrCsrfHandlerTests'
           --verbosity normal
 
-  disposable-binary-load:
+  server-only-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Boot real Jellyfin 12.4 with pinned JE 12 binary, then restart
+      - name: Fetch reviewed JE 12.16 source for independent server-only build
+        uses: actions/checkout@v4
+        with:
+          repository: n00bcodr/Jellyfin-Enhanced
+          ref: 321701aeb2f27eee5d9514a8ec8ce87b90074247
+          path: third_party/je
+          persist-credentials: false
+          sparse-checkout: |
+            Jellyfin.Plugin.JellyfinEnhanced
+            tests
+            images
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Fail-closed, exact-source server-only injection patch
+        run: python3 media_stack/sso/experience/patch_je_server_only.py third_party/je
+      - name: Compile server-only build for Jellyfin 12/.NET 10
+        run: >-
+          dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj
+          --configuration Release --property:JellyfinTarget=jf12
+          -p:RestoreLockedMode=true --output "$RUNNER_TEMP/je-server-only"
+      - name: Verify patched Seerr permissions and startup safety tests
+        run: >-
+          dotnet test third_party/je/tests/backend/JE.Tests.csproj
+          --property:JellyfinTarget=jf12 --configuration Release
+          -p:RestoreLockedMode=true
+          --filter 'FullyQualifiedName~ApiSeerrTests|FullyQualifiedName~SeerrCsrfHandlerTests'
+      - name: Save exact CI-built assembly for disposable runtime tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: je-server-only-12.16-test-binary
+          path: ${{ runner.temp }}/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll
+          if-no-files-found: error
+          retention-days: 5
+
+  disposable-binary-load:
+    needs: server-only-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: je-server-only-12.16-test-binary
+          path: media_stack/sso/experience/built-plugin
+      - name: Boot sealed Jellyfin 12.4 + JE server-only, real Seerr 3.5.2, and unsafe upstream control
+        env:
+          JE_SERVER_ONLY_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-plugin/Jellyfin.Plugin.JellyfinEnhanced.dll
         run: bash media_stack/sso/experience/docker-jellyfin.sh
 
   recoplus-algorithm:
