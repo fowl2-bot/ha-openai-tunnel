@@ -24,10 +24,13 @@ FILENAME = 'Jellyfin.Plugin.JellyfinEnhanced.xml'
 SEAL = {
     'DisableScriptInjectionMiddleware': 'true',
     'DisableBrandingMiddleware': 'true',
-    'JellyseerrEnabled': 'false',
     'JellyseerrAutoImportUsers': 'false',
+    'JellyseerrShowSearchResults': 'false',
     'RecommendationsPageEnabled': 'false',
 }
+# Disabled until the trusted server-side Seerr integration is configured. Do
+# not reset this back to false on restart: it would destroy a working setup.
+FIRST_BOOT = {'JellyseerrEnabled': 'false'}
 
 
 def ensure_private_directory(path: Path):
@@ -53,17 +56,18 @@ def preboot(config_dir: Path, *, apply=False):
             raise ExperienceError('Corrupt Jellyfin Enhanced XML: refusing default injection') from None
         if root.tag != 'PluginConfiguration':
             raise ExperienceError('Unexpected Jellyfin Enhanced XML root')
-        for key in SEAL:
+        for key in (*SEAL, *FIRST_BOOT):
             if len(root.findall(key)) > 1:
                 raise ExperienceError('Duplicate Jellyfin Enhanced safety setting')
         owner = (info.st_uid, info.st_gid)
-        mode = stat.S_IMODE(info.st_mode)
+        insecure_mode = bool(stat.S_IMODE(info.st_mode) & 0o077)
     else:
         root = ET.Element('PluginConfiguration')
         owner = None
-        mode = 0o600
+        insecure_mode = False
 
-    changed = []
+    changed = ['file_permissions'] if insecure_mode else []
+    mode = 0o600  # protect future Seerr key stored in plugin configuration XML
     for key, expected in SEAL.items():
         item = root.find(key)
         if item is None:
@@ -71,6 +75,13 @@ def preboot(config_dir: Path, *, apply=False):
         if item.text != expected:
             item.text = expected
             changed.append(key)
+    for key, default in FIRST_BOOT.items():
+        item = root.find(key)
+        if item is None:
+            ET.SubElement(root, key).text = default
+            changed.append(key)
+        elif item.text not in ('true', 'false'):
+            raise ExperienceError('Invalid existing Seerr integration state')
     data = ET.tostring(root, encoding='utf-8', xml_declaration=True)
     # The safety file must exist before the first HTTP request; a read-only
     # dry-run must never mutate the filesystem.
@@ -108,10 +119,16 @@ def verify(config_dir: Path):
         raise ExperienceError('JE injection-disabled config corrupted') from None
     if root.tag != 'PluginConfiguration':
         raise ExperienceError('Unexpected JE configuration root')
+    if stat.S_IMODE(target.stat().st_mode) & 0o077:
+        raise ExperienceError('JE configuration readable by other services')
     for key, expected in SEAL.items():
         values = root.findall(key)
         if len(values) != 1 or values[0].text != expected:
             raise ExperienceError('JE first-boot safety flag missing: ' + key)
+    for key in FIRST_BOOT:
+        values = root.findall(key)
+        if len(values) != 1 or values[0].text not in ('true', 'false'):
+            raise ExperienceError('JE Seerr integration state invalid: ' + key)
     return True
 
 

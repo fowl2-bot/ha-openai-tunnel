@@ -35,6 +35,18 @@ class PrebootTests(unittest.TestCase):
         self.assertEqual(root.findtext('CustomSetting'), 'leave')
         self.assertTrue(verify(self.path))
 
+    def test_restarter_keeps_enabled_server_side_seerr(self):
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE':'1'}):
+            preboot(self.path, apply=True)
+            tree = ET.parse(self.target)
+            tree.getroot().find('JellyseerrEnabled').text = 'true'
+            ET.indent(tree)
+            tree.write(self.target, encoding='utf-8', xml_declaration=True)
+            result = preboot(self.path, apply=True)
+        self.assertNotIn('JellyseerrEnabled', result['changed_fields'])
+        self.assertTrue(verify(self.path))
+        self.assertEqual(ET.parse(self.target).getroot().findtext('JellyseerrEnabled'), 'true')
+
     def test_corrupt_config_fails_closed_without_changes(self):
         text = '<PluginConfiguration><DisableScriptInjectionMiddleware'
         self.target.write_text(text)
@@ -54,6 +66,17 @@ class PrebootTests(unittest.TestCase):
                                '<DisableBrandingMiddleware>false</DisableBrandingMiddleware></PluginConfiguration>')
         with self.assertRaises(ExperienceError):
             preboot(self.path)
+
+    def test_hardens_world_readable_configuration(self):
+        self.target.write_text('<PluginConfiguration />')
+        self.target.chmod(0o644)
+        with self.assertRaisesRegex(ExperienceError, 'readable'):
+            verify(self.path)
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE':'1'}):
+            result = preboot(self.path, apply=True)
+        self.assertIn('file_permissions', result['changed_fields'])
+        self.assertTrue(verify(self.path))
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
 
     def test_no_write_without_disposable_flag(self):
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': ''}):

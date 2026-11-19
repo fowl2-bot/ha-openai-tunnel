@@ -182,3 +182,12 @@ if ! MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr
   exit 1
 fi
 echo 'Official Seerr 3.5.2 E2E contract passed'
+
+# Real Seerr outage must be isolated from Jellyfin browsing; the probe makes
+# an uncached unique search and refuses to treat stale cached success as proof.
+docker rm -f "$real_seerr" >/dev/null
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
+  --mode outage --jellyfin-url http://127.0.0.1:18096 \
+  --allowed-token-file "$root/ci-allowed-token" \
+  --denied-token-file "$root/ci-denied-token"
+echo 'Real Seerr outage left Jellyfin library reachable and returned unavailable'

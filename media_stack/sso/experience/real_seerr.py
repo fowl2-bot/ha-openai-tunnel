@@ -11,11 +11,13 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from urllib.parse import urlsplit
 
-from je_seerr import ExperienceError, configure, login_admin, private_secret
+from je_seerr import ExperienceError, configure, login_admin, private_secret, json_request, HTTP
 from probe import check
+from preboot import preboot, verify
 
 JF = 'http://127.0.0.1:18096'
 SEERR = 'http://127.0.0.1:15055'
@@ -117,6 +119,14 @@ def main(root):
         code, _, _ = request('PUT', f"/user/{user['id']}", key=key,
                              data={'permissions': permissions})
         require(code, (200,), 'Setting least-privilege Seerr user permissions')
+    code, denied_identity, _ = request('GET', '/auth/me', key=key, user=denied['id'])
+    require(code, (200,), 'Seerr effective caller identity')
+    if denied_identity.get('id') != denied['id'] or denied_identity.get('permissions') != 0:
+        raise ExperienceError('Seerr does not scope the global key by X-Api-User')
+    code, _, _ = request('POST', '/user/import-from-jellyfin', key=key,
+                         user=denied['id'], data={'jellyfinUserIds': []})
+    if code != 403:
+        raise ExperienceError('Seerr non-admin could import users with an effective user header')
     # The actual Seerr backend must refuse denied requests even with a valid
     # global API key; X-Api-User changes the effective principal.
     body = {'mediaType': 'movie', 'mediaId': 603}
@@ -129,6 +139,21 @@ def main(root):
     result = configure(JF, admin_token, 'http://127.0.0.1:5055', key, apply=True)
     if result['web_injection']:
         raise ExperienceError('JE script injection became enabled after configuring real Seerr')
+    cfg = root / 'config/plugins/configurations'
+    plan = preboot(cfg)
+    if plan['changed_fields'] or not verify(cfg):
+        raise ExperienceError('Sealed JE startup configuration changed after real Seerr setup')
+    xml = cfg / 'Jellyfin.Plugin.JellyfinEnhanced.xml'
+    if stat.S_IMODE(xml.stat().st_mode) & 0o077:
+        raise ExperienceError('Real Seerr global key is readable by another service UID')
+    public = json_request(JF + '/JellyfinEnhanced/public-config', allowed_token)
+    if key in json.dumps(public):
+        raise ExperienceError('Real Seerr API key exposed in JE public configuration')
+    req = __import__('urllib.request', fromlist=['Request']).Request(JF + '/web/index.html')
+    with HTTP.open(req, timeout=15) as response:
+        html = response.read(1024 * 1024)
+        if response.status != 200 or b'/JellyfinEnhanced/script' in html:
+            raise ExperienceError('JE injected script after real Seerr integration')
     result = check(JF, allowed_token, denied_token, mode='working',
                    title='The Matrix', tmdb_id=603)
     if not result.get('request_state'):

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -103,6 +104,12 @@ def main(root):
     result = configure(BASE, admin_token, 'http://127.0.0.1:5056', fixture['key'], apply=True)
     if result['web_injection'] is not False:
         raise ExperienceError('JE web injection enabled unexpectedly')
+    # All five private settings and, ultimately, the Seerr global key are
+    # persisted in this XML. A shared `media` group or a 0644 file can allow
+    # other services to impersonate any Seerr user via X-Api-User.
+    config_path = root / 'config/plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml'
+    if not config_path.is_file() or (stat.S_IMODE(config_path.stat().st_mode) & 0o077):
+        raise ExperienceError('JE Seerr key XML readable by other service identities')
     # A Jellyfin viewer must not be able to read JE's server-wide API key.
     plugins = ok('/Plugins', token=admin_token)
     ids = [p.get('Id') for p in plugins if p.get('Name') == 'Jellyfin Enhanced']
