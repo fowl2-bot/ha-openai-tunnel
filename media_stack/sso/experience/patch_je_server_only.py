@@ -159,8 +159,12 @@ CHANGES['Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj'] = [
      f'<!-- server-only: omitted browser asset {resource} -->')
     for resource in NO_WEB_RESOURCES
 ] + [
+    # The js/ directory also holds SERVER-REQUIRED JSON data for poster tag
+    # status vocabulary/rules and localization. Removing the whole glob makes
+    # JE public-config return HTTP 500 (StatusRules type initializer fails).
+    # Preserve just the non-executable JSON resources, never browser JS/HTML.
     ('<EmbeddedResource Include="js\\**" />',
-     '<!-- server-only: omitted browser JS directory -->'),
+     '<EmbeddedResource Include="js\\**\\*.json" />'),
 ]
 
 
