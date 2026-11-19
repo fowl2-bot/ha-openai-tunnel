@@ -232,6 +232,7 @@ class WebSessionTests(unittest.TestCase):
         for required in ('auth_request /__media_stack_jellyfin_auth;',
                          'proxy_set_header Authorization $jellyfin_backend_auth;',
                          'proxy_set_header X-Emby-Token "";',
+                         'proxy_set_header X-Api-Key "";',
                          'proxy_set_header Cookie "";',
                          'proxy_set_header X-Media-Ha-User-Id $http_x_remote_user_id;',
                          'internal;'):

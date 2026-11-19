@@ -54,7 +54,7 @@ wrong_user="$(HA_TEST_USER=ha-not-signed-in client \
 # to Jellyfin: every proxied identity remains the authenticated HA playback user.
 spoofed="$(HA_TEST_USER=ha-web-alice client \
   -H "Authorization: MediaBrowser Client=\"Admin\", Device=\"Attempt\", DeviceId=\"spoof\", Version=\"1\", Token=\"$admin_access\"" \
-  -H "X-Emby-Token: $admin_access" \
+  -H "X-Emby-Token: $admin_access" -H "X-Api-Key: $admin_access" \
   "http://$name:8099/jellyfin/Users/Me?api_key=$admin_access")"
 printf '%s' "$spoofed" | python3 -c '
 import json,sys
@@ -78,6 +78,13 @@ bad_origin="$(HA_TEST_USER=ha-web-alice client -X POST -H 'Origin: https://attac
 # Query-string keys are stripped before arriving at Jellyfin; Web clients may
 # include a non-secret marker in media URL query strings without bypassing HA.
 if [[ -n "$media_id" ]]; then
+  for origin in 'https://attacker.invalid' ''; do
+    headers=()
+    [[ -z "$origin" ]] || headers=(-H "Origin: $origin")
+    status="$(HA_TEST_USER=ha-web-alice client -X POST "${headers[@]}" -o /dev/null \
+      -w '%{http_code}' "http://$name:8099/jellyfin/UserPlayedItems/$media_id")"
+    [[ "$status" == 403 ]] || { echo "Cross-origin Web API mutation accepted: $status"; exit 1; }
+  done
   alice_data="$(web_get 'ha-web-alice' "UserItems/$media_id/UserData")"
   bob_data="$(web_get 'ha-web-bob' "UserItems/$media_id/UserData")"
   printf '%s' "$alice_data" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("Played") is False'
