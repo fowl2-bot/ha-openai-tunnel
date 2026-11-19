@@ -102,14 +102,14 @@ if [[ "$user_code" != 200 ]]; then
 fi
 password="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
 user_response="$(curl --silent --output "$root/startup-user" --write-out '%{http_code}' --max-time 15 \
-  -X POST -H 'Content-Type: application/json' --data "$(jq -cn --arg p "$password" '{Name:"ci-admin", Password:$p}')" "$base/Startup/User")"
+  -X POST -H 'Content-Type: application/json' --data "$(jq -cn --arg p "$password" '{Name:"admin", Password:$p}')" "$base/Startup/User")"
 [[ "$user_response" == 204 ]] || { echo "Jellyfin setup user failed (HTTP $user_response)" >&2; exit 1; }
 complete_response="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 15 -X POST "$base/Startup/Complete")"
 [[ "$complete_response" == 204 ]] || { echo "Jellyfin wizard completion failed (HTTP $complete_response)" >&2; exit 1; }
 client_header='MediaBrowser Client="Subtitles Fixture", Device="CI", DeviceId="subtitles-ci", Version="1.0"'
 login="$(curl --silent --show-error --fail --max-time 15 -X POST \
   -H "Authorization: $client_header" -H 'Content-Type: application/json' \
-  --data "$(jq -cn --arg p "$password" '{Username:"ci-admin",Pw:$p}')" \
+  --data "$(jq -cn --arg p "$password" '{Username:"admin",Pw:$p}')" \
   "$base/Users/AuthenticateByName")"
 if ! jq -e '(.AccessToken // .accessToken) | length > 20' <<< "$login" >/dev/null; then
   echo 'Jellyfin admin login failed in ephemeral fixture' >&2; exit 1
