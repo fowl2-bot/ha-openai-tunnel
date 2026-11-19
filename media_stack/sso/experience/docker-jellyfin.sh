@@ -20,12 +20,12 @@ cleanup() {
   sudo rm -rf -- "$root" 2>/dev/null || true
 }
 trap cleanup EXIT
-mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/config/plugins/configurations" "$root/cache"
+mkdir -p "$root/config/plugins/JellyfinEnhanced_12.16.0.0" "$root/config/plugins/configurations" "$root/cache" "$root/upstream"
 curl --fail --location --silent --show-error --retry 3 \
   "https://github.com/n00bcodr/Jellyfin-Enhanced/releases/download/12.16.0.0/$asset" \
   -o "$root/$asset"
 printf '%s  %s\n' "$sha" "$root/$asset" | sha256sum --check
-python3 - "$root/$asset" "$root/config/plugins/JellyfinEnhanced_12.16.0.0" <<'PY'
+python3 - "$root/$asset" "$root/upstream" <<'PY'
 from pathlib import Path
 from zipfile import ZipFile
 import sys
@@ -35,6 +35,14 @@ with ZipFile(sys.argv[1]) as z:
     out = Path(sys.argv[2]) / names[0]
     out.write_bytes(z.read(names[0]))
 PY
+
+# The official binary is unsafe: only a patched server-only assembly may
+# serve our real test instance. The official DLL remains a positive control.
+[[ -f "${JE_SERVER_ONLY_DLL:-}" && ! -L "${JE_SERVER_ONLY_DLL:-}" ]] || {
+  echo 'Refusing to run unpatched Jellyfin Enhanced as server-only' >&2
+  exit 1
+}
+cp "$JE_SERVER_ONLY_DLL" "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll"
 
 # Seed a fail-closed JE XML configuration BEFORE the very first Jellyfin
 # process starts, and assert its presence. A post-start API update leaves an
@@ -194,12 +202,14 @@ MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/probe.py \
   --denied-token-file "$root/ci-denied-token"
 echo 'Real Seerr outage left Jellyfin library reachable and returned unavailable'
 
-# Positive control: the same pinned binary, without preboot XML, MUST inject
-# its script by default. This proves our first-response non-injection assertion
-# was meaningful rather than being satisfied by a broken/unloaded plugin.
-# The unsealed instance has NO users, passwords, tokens, or shared HA origin.
-mkdir -p "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0" "$root/unsealed-cache"
-cp "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+# Positive control: the OFFICIAL upstream binary, even WITH identical sealed
+# preboot XML, invokes its legacy on-disk fallback from the scheduled startup
+# task when DisableScriptInjectionMiddleware=true. This is the unsafe behavior
+# a source-patched server-only artifact MUST eliminate. No credentials/origin.
+mkdir -p "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0" "$root/unsealed/plugins/configurations" "$root/unsealed-cache"
+MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/preboot.py \
+  "$root/unsealed/plugins/configurations" --apply-disposable --verify
+cp "$root/upstream/Jellyfin.Plugin.JellyfinEnhanced.dll" \
    "$root/unsealed/plugins/JellyfinEnhanced_12.16.0.0/"
 docker run -d --name "$control" \
   -p 127.0.0.1:18097:8096 \
@@ -207,15 +217,18 @@ docker run -d --name "$control" \
   --mount "type=bind,src=$root/unsealed-cache,dst=/cache" \
   --security-opt no-new-privileges "$image" >/dev/null
 code=''
-for attempt in $(seq 1 75); do
+found=''
+for attempt in $(seq 1 90); do
   code="$(curl --noproxy '*' -s -o "$root/unsealed-web.html" -w '%{http_code}' \
     --max-time 2 http://127.0.0.1:18097/web/index.html || true)"
-  [[ "$code" == 200 ]] && break
+  if [[ "$code" == 200 ]] && grep -qi '/JellyfinEnhanced/script' "$root/unsealed-web.html"; then
+    found=1
+    break
+  fi
   sleep 2
 done
-[[ "$code" == 200 ]] || { echo "Unsealed control not ready: $code" >&2; exit 1; }
-if ! grep -qi '/JellyfinEnhanced/script' "$root/unsealed-web.html"; then
-  echo 'Unsealed JE control did not inject: first-response guard is unproven' >&2
+if [[ "$found" != 1 ]]; then
+  echo "Unpatched JE control did not inject even after startup task: HTTP $code" >&2
   exit 1
 fi
-echo 'Negative control proved unsealed JE 12 defaults to injecting browser scripts'
+echo 'Positive control proved OFFICIAL JE injects after startup despite sealed config'

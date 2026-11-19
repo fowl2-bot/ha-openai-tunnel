@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Fail-closed JE 12.16 source adaptation: remove ALL client JS injection.
+
+Only usable on pinned upstream commit 321701aeb2f27eee5d9514a8ec8ce87b90074247.
+Produces a distinct CI-only server-only assembly, NOT the official ZIP. 2.6 owns
+any future packaging of an audited immutable binary. This source patch refuses
+unknown upstream versions or mutated source files.
+"""
+from pathlib import Path
+import subprocess
+import sys
+
+SOURCE_COMMIT = '321701aeb2f27eee5d9514a8ec8ce87b90074247'
+
+CHANGES = {
+    'Jellyfin.Plugin.JellyfinEnhanced/Configuration/PluginConfiguration.cs': [
+        ('DisableScriptInjectionMiddleware = false;',
+         'DisableScriptInjectionMiddleware = true;'),
+        ('DisableBrandingMiddleware = false;',
+         'DisableBrandingMiddleware = true;'),
+    ],
+    'Jellyfin.Plugin.JellyfinEnhanced/PluginServiceRegistrator.cs': [
+        ('serviceCollection.AddSingleton<IStartupFilter, ScriptInjectionStartupFilter>();',
+         '// Server-only build: script injection startup filter is not registered.'),
+        ('serviceCollection.AddSingleton<IStartupFilter, BrandingAssetStartupFilter>();',
+         '// Server-only build: branding rewrite startup filter is not registered.'),
+    ],
+    'Jellyfin.Plugin.JellyfinEnhanced/Services/StartupService.cs': [
+        ('JellyfinEnhanced.Instance?.InjectScript();',
+         '// Server-only build: never write the legacy script tag into index.html.'),
+        ('Script injection middleware is disabled; using the legacy on-disk index.html fallback.',
+         'Server-only build: legacy on-disk script injection is disabled.'),
+        ('Client script will be injected at request time by the injection middleware.',
+         'Server-only build: no client script injection middleware is registered.'),
+    ],
+    'Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.cs': [
+        ('''        public void InjectScript()
+        {
+            UpdateIndexHtml(true);
+        }''',
+         '''        public void InjectScript()
+        {
+            // Server-only CI build: legacy script injection is permanently disabled.
+        }'''),
+    ],
+}
+
+
+class PatchError(RuntimeError):
+    pass
+
+
+def patch_root(root: Path, *, verify_commit=True):
+    if not root.is_dir() or root.is_symlink():
+        raise PatchError('JE source directory missing or unsafe')
+    if verify_commit:
+        result = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root,
+                                capture_output=True, text=True, check=True)
+        if result.stdout.strip() != SOURCE_COMMIT:
+            raise PatchError('Unsupported JE source commit')
+    source_files = {}
+    for rel, replacements in CHANGES.items():
+        target = root / rel
+        if target.is_symlink() or not target.is_file():
+            raise PatchError('Missing or symlinked JE source file')
+        text = target.read_text(encoding='utf-8')
+        for before, after in replacements:
+            if text.count(before) != 1 or after in text:
+                raise PatchError('Unexpected or already-patched JE source: ' + rel)
+            text = text.replace(before, after)
+        source_files[target] = text
+    # Stage all checks before modifying any source file. No partial patch if a
+    # future upstream release changes a registered hook or public method.
+    for target, text in source_files.items():
+        target.write_text(text, encoding='utf-8')
+    return len(source_files)
+
+
+def main():
+    try:
+        if len(sys.argv) != 2:
+            raise PatchError('Usage: patch_je_server_only.py <pinned source checkout>')
+        count = patch_root(Path(sys.argv[1]))
+        print(f'Patched {count} pinned JE source files: all client script injection disabled')
+    except (OSError, PatchError, subprocess.CalledProcessError) as exc:
+        print(f'Server-only JE patch refused: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
