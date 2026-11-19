@@ -321,17 +321,39 @@ authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16
 printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
 echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
 
-# A container restart must retain the selected plugin on the bind-mounted
-# Jellyfin data directory; no startup network fetch or replacement occurs.
+# Validate managed artifacts *after* the real server has run, not only on
+# initial unpacking. Jellyfin can update its own plugin metadata and cache.
+if ! docker exec "$name" /bin/media-stack-plugins verify; then
+  echo 'Plugin integrity failed while Jellyfin was running' >&2
+  exit 1
+fi
+
+# Full container restart must retain selected plugins and private credentials.
+# A startup fail-closed rejection must fail the test promptly with a useful,
+# credential-free diagnosis, not silently wait for Docker exec 60 times.
 docker restart "$name" >/dev/null
+ready=false
 for attempt in $(seq 1 60); do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
+    echo 'Media container exited during restart (no secrets shown)' >&2
+    docker inspect -f 'ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}' "$name" >&2
+    docker logs "$name" 2>&1 | grep -E '^(Plugin apply rejected:|Plugin verify rejected:|Traceback|RuntimeError|ValueError|PermissionError|Exception|[[:space:]]+.*Error:)' | tail -25 >&2 || true
+    exit 1
+  fi
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
     docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
     docker exec "$name" grep -q '"complete"' /data/status/provisioning.json 2>/dev/null; then
+    ready=true
     break
   fi
   sleep 2
 done
+if [[ "$ready" != true ]]; then
+  echo 'Media container did not recover within bounded restart readiness period' >&2
+  docker inspect -f 'Running={{.State.Running}} ExitCode={{.State.ExitCode}}' "$name" >&2
+  docker logs "$name" 2>&1 | grep -E '^(Plugin apply rejected:|Plugin verify rejected:|RuntimeError|ValueError|PermissionError|Exception)' | tail -25 >&2 || true
+  exit 1
+fi
 docker exec "$name" /bin/media-stack-plugins verify >/dev/null
 echo 'Pinned plugin and private credentials survive full container restart'
 
