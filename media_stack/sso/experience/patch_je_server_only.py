@@ -12,6 +12,83 @@ import sys
 
 SOURCE_COMMIT = '321701aeb2f27eee5d9514a8ec8ce87b90074247'
 
+GET_PAGES_OLD = r'''        public IEnumerable<PluginPageInfo> GetPages()
+        {
+            return new[]
+            {
+                new PluginPageInfo
+                {
+                    Name = this.Name,
+                    DisplayName = "Jellyfin Enhanced",
+                    EnableInMainMenu = true,
+                    EmbeddedResourcePath = "Jellyfin.Plugin.JellyfinEnhanced.Configuration.configPage.html",
+                    // MenuIcon was previously ignored - jellyfin-web hardcoded <Folder /> regardless of
+                    // this value. Jellyfin 12 reads it https://github.com/jellyfin/jellyfin-web/commit/ca55f7998bb774b3c05af3ae410b1b24f72805a5
+                    MenuIcon = "tune"
+                },
+                // The old address of the Media Tags settings, now the Media Tags tab of the page above:
+                // a redirect only (bookmarks, older links), not in the dashboard menu.
+                new PluginPageInfo
+                {
+                    Name = "JellyfinEnhancedMediaTags",
+                    DisplayName = "Jellyfin Enhanced: Media Tags",
+                    EnableInMainMenu = false,
+                    EmbeddedResourcePath = "Jellyfin.Plugin.JellyfinEnhanced.Configuration.mediaTagsPage.html",
+                }
+            };
+        }
+
+'''
+GET_PAGES_NEW = r'''        public IEnumerable<PluginPageInfo> GetPages()
+        {
+            // Server-only build: do not expose inline-script admin HTML pages.
+            return Array.Empty<PluginPageInfo>();
+        }
+
+'''
+
+GET_VIEWS_OLD = r'''        public IEnumerable<PluginPageInfo> GetViews()
+        {
+            return new[]
+            {
+                new PluginPageInfo {
+                    Name = "calendarPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.CalendarPage.html"
+                },
+                new PluginPageInfo {
+                    Name = "downloadsPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.DownloadsPage.html"
+                },
+                new PluginPageInfo {
+                    Name = "bookmarksPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.BookmarksPage.html"
+                },
+                new PluginPageInfo {
+                    Name = "hiddenContentPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.HiddenContentPage.html"
+                },
+                new PluginPageInfo {
+                    Name = "recommendationsPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.RecommendationsPage.html"
+                },
+                new PluginPageInfo {
+                    Name = "activityPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.ActivityPage.html"
+                },
+                new PluginPageInfo {
+                    Name = "catchUpPage",
+                    EmbeddedResourcePath = $"{GetType().Namespace}.PluginPages.CatchUpPage.html"
+                }
+            };
+        }
+'''
+GET_VIEWS_NEW = r'''        public IEnumerable<PluginPageInfo> GetViews()
+        {
+            // Server-only build: remove user-facing embedded HTML pages too.
+            return Array.Empty<PluginPageInfo>();
+        }
+'''
+
 CHANGES = {
     'Jellyfin.Plugin.JellyfinEnhanced/Configuration/PluginConfiguration.cs': [
         ('DisableScriptInjectionMiddleware = false;',
@@ -46,6 +123,8 @@ CHANGES = {
          'public ActionResult GetScriptBundleMap() => NotFound(); // Server-only: no source maps.'),
     ],
     'Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.cs': [
+        (GET_PAGES_OLD, GET_PAGES_NEW),
+        (GET_VIEWS_OLD, GET_VIEWS_NEW),
         ('''        public void InjectScript()
         {
             UpdateIndexHtml(true);
