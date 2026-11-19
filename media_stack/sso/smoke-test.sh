@@ -176,11 +176,12 @@ html="$(client "http://$name:8099/jellyfin/sso")"
 [[ "$html" != *'admin-password'* ]] || { echo 'Jellyfin password leaked in HTML' >&2; exit 1; }
 code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/sso")"
 [[ "$code" == 403 ]] || { echo "Jellyfin non-admin SSO bypass: $code" >&2; exit 1; }
-code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
+code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://dawnha.local:8123' \
+    -H 'Content-Type: application/json' -d '{"deviceId":"ha-ci-test-device-123"}' \
+    "http://$name:8099/jellyfin/sso-token")"
 [[ "$code" == 503 ]] || { echo "Unprovisioned Jellyfin must not issue token: $code" >&2; exit 1; }
 code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html")"
-[[ "$code" == 200 ]] || { echo "Jellyfin web path routing failure: $code" >&2; exit 1; }
+[[ "$code" == 401 ]] || { echo "Unprovisioned Web UI must not bypass broker: $code" >&2; exit 1; }
 echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
 
 # The ordinary app's first-run automation must work in the SSO build, too.
@@ -195,13 +196,16 @@ state="$(docker exec "$name" cat /data/status/provisioning.json)"
 [[ "$state" == *'"complete"'* ]] || { echo "Unexpected provisioning state: $state" >&2; exit 1; }
 echo 'Full six-app first-run provisioning succeeded under HA SSO image'
 
-auth="$(client -X POST -H 'Content-Type: application/json' \
-  -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
-if ! printf '%s' "$auth" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert all(j.get(k) for k in ("AccessToken", "ServerId", "UserId"))'; then
-  echo 'Jellyfin HA SSO native-token exchange failed' >&2
-  exit 1
-fi
-echo 'HA admin can obtain normal Jellyfin client session without password exposure'
+auth="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
+  -H 'Content-Type: application/json' -d '{"deviceId":"ha-ci-test-device-123"}' \
+  "http://$name:8099/jellyfin/sso-token")"
+printf '%s' "$auth" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["AccessToken"]=="ha-managed-jellyfin-session-v1", "native bearer exposed to HA"
+assert all(j.get(k) for k in ("ServerId", "UserId"))
+'
+echo 'HA Web bootstrap returned only a non-secret ingress marker; never a Jellyfin token'
 
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 [[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
@@ -282,6 +286,7 @@ echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/
 # Two separately provisioned non-admin profiles, both paired natively and
 # checked for independent account ID and per-user played status.
 source media_stack/sso/profiles-docker-smoke.sh
+source media_stack/sso/web-sso-docker-smoke.sh
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"

@@ -10,10 +10,16 @@ native() {
     --noproxy '*' -fsS --max-time 12 "$@"
 }
 
-admin_access="$(printf '%s' "$auth" | python3 -c 'import json,sys; print(json.load(sys.stdin)["AccessToken"])')"
+admin_secret="$(docker exec "$name" cat /data/internal/jellyfin.admin-password)"
+admin_json="$(native -X POST -H 'Content-Type: application/json' \
+  -H 'Authorization: MediaBrowser Client="Media Stack CI", Device="CI Internal", DeviceId="ci-admin-only", Version="1.0"' \
+  --data-binary "{\"Username\":\"admin\",\"Pw\":\"$admin_secret\"}" \
+  "http://$name:8096/Users/AuthenticateByName")"
+admin_access="$(printf '%s' "$admin_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["AccessToken"])')"
+unset admin_secret admin_json
 client_auth='MediaBrowser Client="Media Stack CI", Device="Native profile test", DeviceId="ci-native-profiles", Version="1.0"'
 # The administrator token used by SSO was issued to this exact device ID.
-browser_auth='MediaBrowser Client="Jellyfin Web", Device="HA Browser", DeviceId="ha-ci-test-device-123", Version="12.0.0"'
+browser_auth='MediaBrowser Client="Media Stack CI", Device="CI Internal", DeviceId="ci-admin-only", Version="1.0"'
 alice_auth='MediaBrowser Client="Jellyfin TV", Device="Alice TV", DeviceId="ci-tv-alice-12345", Version="1.0"'
 bob_auth='MediaBrowser Client="Jellyfin iOS", Device="Bob phone", DeviceId="ci-phone-bob-12345", Version="1.0"'
 
