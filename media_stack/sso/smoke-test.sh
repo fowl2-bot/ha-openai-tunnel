@@ -16,6 +16,15 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
+# Always exercise real per-user watch-history isolation, including runners
+# without ffmpeg. The generator uses only Python's standard library.
+mkdir -p "$root/media/movies"
+python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.avi"
+# The launcher deliberately preserves user-provided folders and refuses
+# non-writable media; prepare this test-owned directory with the same
+# root:media(2100)/2775 ownership as a fresh bootstrap creates.
+sudo chown 0:2100 "$root/media/movies"
+sudo chmod 2775 "$root/media/movies"
 echo '{"auto_configure": false, "plugins": ["playback-reporting"]}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
@@ -289,22 +298,26 @@ quick_secret="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.l
 
 wrong_origin="$(client -X POST -H 'Origin: https://attacker.example' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$wrong_origin" == 403 ]] || { echo 'Cross-origin pairing attempt accepted'; exit 1; }
 unauthorized="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$unauthorized" == 403 ]] || { echo "Invalid pairing CSRF accepted: $unauthorized"; exit 1; }
 paired="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   "http://$name:8099/jellyfin/pair")"
 [[ "$paired" == *'Device authorized'* ]] || { echo 'Jellyfin pairing failed'; exit 1; }
 replayed="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$replayed" == 403 ]] || { echo 'Pairing token replay accepted'; exit 1; }
 state="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
@@ -321,19 +334,38 @@ authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16
 printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
 echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
 
-# A container restart must retain the selected plugin on the bind-mounted
-# Jellyfin data directory; no startup network fetch or replacement occurs.
+# Two separately provisioned non-admin profiles, both paired natively and
+# checked for independent account ID and per-user played status.
+source media_stack/sso/profiles-docker-smoke.sh
+
+# A container restart must retain selected plugins AND created household
+# profiles on the bind-mounted Jellyfin volume. Capture diagnostics on exit.
 docker restart "$name" >/dev/null
+restart_ready=false
 for attempt in $(seq 1 60); do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
+    echo 'Media stack exited during plugin/profile restart validation' >&2
+    docker inspect -f 'State: ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$name" >&2
+    docker logs --tail 100 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+    exit 1
+  fi
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
     docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
     docker exec "$name" grep -q '"complete"' /data/status/provisioning.json 2>/dev/null; then
+    restart_ready=true
     break
   fi
   sleep 2
 done
+if [[ "$restart_ready" != true ]]; then
+  echo 'Media stack restart did not become ready within 120s' >&2
+  docker inspect -f 'State: ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$name" >&2
+  docker logs --tail 100 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+  exit 1
+fi
 docker exec "$name" /bin/media-stack-plugins verify >/dev/null
-echo 'Pinned plugin and private credentials survive full container restart'
+echo 'Pinned plugin, profiles and private credentials survive full container restart'
+
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"
