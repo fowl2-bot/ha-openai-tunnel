@@ -60,7 +60,28 @@ assert provenance.get('assembly_sha256') == actual
 patch=Path('media_stack/sso/experience/patch_je_server_only.py')
 assert provenance.get('source_patch_sha256') == hashlib.sha256(patch.read_bytes()).hexdigest()
 PYPROOF
-cp "$JE_SERVER_ONLY_DLL" "$root/config/plugins/JellyfinEnhanced_12.16.0.0/Jellyfin.Plugin.JellyfinEnhanced.dll"
+# Exercise the *installable ZIP*, not an ad-hoc DLL copy. The offline runtime
+# contract separately exercises 2.6's exact installer from a pinned checkout.
+python3 - "$artifact_dir/jellyfin-enhanced-server-only-12.16.0.0.zip" \
+    "$artifact_dir/server-only-plugin.lock.json" \
+    "$root/config/plugins/JellyfinEnhanced_12.16.0.0" \
+    "$JE_SERVER_ONLY_DLL" <<'PYPACK'
+import hashlib, json, sys
+from pathlib import Path
+from zipfile import ZipFile
+source, lockfile, dest, dll = map(Path, sys.argv[1:])
+lock=json.loads(lockfile.read_text())['plugins']
+assert len(lock) == 1 and lock[0]['web_injection'] is False
+assert lock[0]['sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()
+with ZipFile(source) as archive:
+    assert archive.namelist() == ['meta.json', dll.name]
+    assert archive.read(dll.name) == dll.read_bytes()
+    for item in archive.namelist():
+        (dest / item).write_bytes(archive.read(item))
+meta=json.loads((dest/'meta.json').read_text())
+assert meta['guid'] == 'f69e946a-4b3c-4e9a-8f0a-8d7c1b2c4d9b'
+assert meta['autoUpdate'] is False
+PYPACK
 
 # Seed a fail-closed JE XML configuration BEFORE the very first Jellyfin
 # process starts, and assert its presence. A post-start API update leaves an
