@@ -75,7 +75,7 @@ def main(root):
         raise ExperienceError('Seerr unauthenticated public settings expose private key')
     code, login_answer, cookies = request('POST', '/auth/jellyfin', data={
         'username': 'admin', 'password': admin_password,
-        'hostname': '127.0.0.1', 'port': 8096, 'useSsl': False,
+        'hostname': '127.0.0.1', 'port': 8096, 'urlBase': '', 'useSsl': False,
         'serverType': 2, 'email': 'synthetic-admin@example.invalid',
     })
     if code != 200:
