@@ -197,10 +197,34 @@ def check_personal_progress(alice, bob, item_id, admin):
                       "progress_survives_native_reconnection": True}, indent=2))
 
 
+def verify_after_restart():
+    """Read the SAME Jellyfin DB after container restart with brand-new tokens."""
+    wait_server()
+    data = Path(os.environ["BOOKS_TEST_ROOT"]) / "books-state"
+    record = json.loads((data / "progress-fixture.json").read_text(encoding="utf-8"))
+    password = (data / "internal/jellyfin.admin-password").read_text(encoding="utf-8")
+    auth, _ = api("POST", "/Users/AuthenticateByName", {"Username": "admin", "Pw": password})
+    for label, ticks in (("alice", 20000000), ("bob", 50000000)):
+        user_id = record[label]
+        token = pair_with_quick_connect(auth["AccessToken"], user_id)
+        client = Jellyfin(BASE, token, user_id)
+        client.verify_identity()
+        client.library()
+        actual = client.read_progress(record["item"]).get("PlaybackPositionTicks", 0)
+        if abs(actual - ticks) > 100:
+            raise ProbeError("Listening position lost/crossed after Jellyfin process restart")
+    print("Individual BookPlayer progress persisted through actual Jellyfin container restart")
+
+
 def main():
     try:
         if os.environ.get("BOOKS_DISPOSABLE_CI") != "true":
             raise ProbeError("Requires BOOKS_DISPOSABLE_CI=true and isolated Docker on port 18096")
+        if sys.argv[1:] == ["--check-restart"]:
+            verify_after_restart()
+            return 0
+        if sys.argv[1:]:
+            raise ProbeError("Invalid disposable integration mode")
         admin, password = bootstrap()
         provision_books(password)
         alice_id, bob_id = add_listeners(admin)
@@ -211,6 +235,9 @@ def main():
         if book_id != bob_book or a_formats != b_formats or a_download != b_download:
             raise ProbeError("Household accounts disagree about audiobook catalog/download")
         check_personal_progress(alice_client, bob_client, book_id, admin)
+        state = Path(os.environ["BOOKS_TEST_ROOT"]) / "books-state" / "progress-fixture.json"
+        state.write_text(json.dumps({"alice": alice_id, "bob": bob_id, "item": book_id}), encoding="ascii")
+        state.chmod(0o600)
     except (KeyError, ValueError, OSError, ProbeError) as error:
         print(f"BookPlayer live contract failed: {type(error).__name__}: {error}", file=sys.stderr)
         return 1

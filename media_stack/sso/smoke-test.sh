@@ -176,7 +176,7 @@ echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization
 
 # The ordinary app's first-run automation must work in the SSO build, too.
 # This tests the entire media stack, not just mocked HA proxy headers.
-docker exec "$name" sh -ec 'printf "{\"auto_configure\": true}\n" >/data/options.json'
+docker exec "$name" sh -ec 'printf "{\"auto_configure\": true, \"audiobooks\": true}\n" >/data/options.json'
 if ! docker exec "$name" /bin/media-stack-configure; then
   echo 'Full automatic provisioning failed under SSO prototype' >&2
   docker logs --tail 90 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig'
@@ -185,6 +185,11 @@ fi
 state="$(docker exec "$name" cat /data/status/provisioning.json)"
 [[ "$state" == *'"complete"'* ]] || { echo "Unexpected provisioning state: $state" >&2; exit 1; }
 echo 'Full six-app first-run provisioning succeeded under HA SSO image'
+# The opt-in Books library is packaged into the actual preview image, not
+# merely tested as a host-side standalone script. Repeat to assert idempotence.
+docker exec "$name" test -d /media/media-stack/audiobooks
+docker exec "$name" /bin/media-stack-jellyfin-books | grep -q 'existing Books library preserved'
+echo 'SSO image Books library created, correctly packaged and idempotent'
 
 auth="$(client -X POST -H 'Content-Type: application/json' \
   -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
