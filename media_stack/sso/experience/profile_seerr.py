@@ -38,7 +38,10 @@ def private_json(path):
     """Root-owner, one-link, mode 0600 JSON. Untrusted state never selects an API target."""
     path = Path(path)
     parent = path.parent
-    if (parent.is_symlink() or not parent.is_dir() or
+    # The immediate private directory is not enough if a higher component
+    # (e.g. /data/internal via a substituted symlink) changes its target.
+    if (any(part.is_symlink() for part in parent.parents) or
+            parent.is_symlink() or not parent.is_dir() or
             (parent.stat().st_mode & 0o077) or parent.stat().st_uid != os.geteuid()):
         raise ExperienceError('Unsafe managed profile directory')
     fd = None
@@ -120,8 +123,18 @@ class SeerrAPI:
 def _records(seerr):
     pages = seerr.call('GET', '/user?take=1000')
     if (not isinstance(pages, dict) or not isinstance(pages.get('results'), list) or
-            not isinstance(pages.get('pageInfo'), dict) or
-            pages['pageInfo'].get('results', 0) > 1000 or len(pages['results']) > 1000):
+            not isinstance(pages.get('pageInfo'), dict)):
+        raise ExperienceError('Seerr user list incomplete, truncated or malformed')
+    page_info = pages['pageInfo']
+    total, count = page_info.get('results'), len(pages['results'])
+    # Do not interpret a truncated or paginated identity snapshot as evidence
+    # that an account is missing: automatic re-import could duplicate identity.
+    # The helper intentionally has no 'fetch next page' or write fallback.
+    if (type(total) is not int or total < 0 or total > 1000 or count != total or
+            type(page_info.get('pages')) is not int or
+            page_info['pages'] not in ((0, 1) if total == 0 else (1,)) or
+            type(page_info.get('page', 1)) is not int or
+            page_info.get('page', 1) != 1 or count > 1000):
         raise ExperienceError('Seerr user list incomplete, truncated or malformed')
     seen = {}
     for account in pages['results']:
@@ -169,7 +182,7 @@ def link_profiles(raw, *, jellyfin, seerr, apply=False):
             raise ExperienceError('Seerr imported an unexpected number of profiles')
         for user in created:
             if (not isinstance(user, dict) or normalized_id(user.get('jellyfinUserId')) not in missing or
-                    user.get('permissions') != 0):
+                    type(user.get('permissions')) is not int or user['permissions'] != 0):
                 raise ExperienceError('Seerr imported an unauthorized account or gave it request permissions')
         current = _records(seerr)
         if any(uid not in current or current[uid]['permissions'] != 0 for uid in missing):

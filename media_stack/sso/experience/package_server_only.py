@@ -17,6 +17,7 @@ import sys
 from zipfile import ZipFile, ZipInfo, ZIP_STORED
 
 from je_seerr import ExperienceError
+from clr_assets import ManagedAssemblyError, audit_server_only
 
 COMMIT = '321701aeb2f27eee5d9514a8ec8ce87b90074247'
 GUID = 'f69e946a-4b3c-4e9a-8f0a-8d7c1b2c4d9b'
@@ -69,8 +70,10 @@ def reviewed_bytes(binary, provenance, patch):
             proof['assembly_sha256'] != sha(raw) or
             proof['source_patch_sha256'] != sha(read_regular(patch, limit=256 * 1024))):
         raise ExperienceError('Source patch or compiled binary digest mismatch')
-    if len(raw) < 16 or raw[:2] != b'MZ':
-        raise ExperienceError('Build artifact is not a .NET PE assembly')
+    try:
+        audit_server_only(raw, require_json=True)
+    except ManagedAssemblyError as exc:
+        raise ExperienceError('Unsafe server-only JE managed assembly: ' + str(exc)) from None
     return raw
 
 
@@ -105,6 +108,42 @@ def package(binary, provenance, patch):
     return packed, catalog
 
 
+def write_bundle(output, archive_name, archive_data, lock_name, lock):
+    """Write both review artifacts exclusively; never follow an existing link.
+
+    All outputs are deliberately local CI/build staging, not the deployed Nix
+    store. A failed second output must not leave a misleading orphan archive.
+    """
+    output = Path(output)
+    if output.is_symlink() or not output.is_dir():
+        raise ExperienceError('Output directory must already exist and must not be a symlink')
+    if any(not name or name != Path(name).name for name in (archive_name, lock_name)):
+        raise ExperienceError('Unsafe package artifact name')
+    archive = output / archive_name
+    lockfile = output / lock_name
+    if any(path.exists() or path.is_symlink() for path in (archive, lockfile)):
+        raise ExperienceError('Refusing to replace existing review artifact')
+    lock = dict(lock)
+    lock['plugins'] = [dict(plugin) for plugin in lock['plugins']]
+    lock['plugins'][0]['archive'] = str(archive.resolve())
+    contents = ((archive, archive_data),
+                (lockfile, (json.dumps(lock, sort_keys=True, indent=2) + '\n').encode()))
+    created = []
+    try:
+        for path, body in contents:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            created.append(path)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+    except OSError:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise ExperienceError('Unable to write complete reviewed package') from None
+    return archive, lockfile
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dll', type=Path, required=True)
@@ -113,21 +152,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        output = args.output
-        if output.is_symlink() or not output.is_dir():
-            raise ExperienceError('Output directory must already exist and must not be a symlink')
         packed, catalog = package(args.dll, args.provenance, args.patch)
-        target = output / ARCHIVE
-        if target.exists() or target.is_symlink():
-            raise ExperienceError('Refusing to replace existing review artifact')
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(packed)
-            stream.flush()
-            os.fsync(stream.fileno())
-        catalog['plugins'][0]['archive'] = str(target.resolve())
-        (output / 'server-only-plugin.lock.json').write_text(
-            json.dumps(catalog, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        write_bundle(args.output, ARCHIVE, packed, 'server-only-plugin.lock.json', catalog)
         print('Server-only review ZIP SHA256:', sha(packed))
     except (ExperienceError, OSError) as exc:
         print(f'Server-only packaging refused: {exc}', file=sys.stderr)

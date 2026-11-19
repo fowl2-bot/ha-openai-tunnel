@@ -13,7 +13,8 @@ from zipfile import ZipFile
 import io
 
 from je_seerr import ExperienceError
-from package_server_only import sha, read_regular, zip_entry
+from clr_assets import ManagedAssemblyError, audit_server_only
+from package_server_only import sha, read_regular, zip_entry, write_bundle
 from patch_recoplus_server_only import SOURCE_COMMIT
 
 VERSION = '1.0.42.0'
@@ -43,8 +44,11 @@ def reviewed_assemblies(plugin_path, engine_path, provenance_path, patch_path):
             manifest['engine_sha256'] != sha(engine) or
             manifest['source_patch_sha256'] != sha(read_regular(patch_path, limit=256 * 1024))):
         raise ExperienceError('Reco+ source patch or binary digest mismatch')
-    if any(len(raw) < 16 or raw[:2] != b'MZ' for raw in (plugin, engine)):
-        raise ExperienceError('Reco+ artifact was not a compiled .NET assembly')
+    try:
+        audit_server_only(plugin)
+        audit_server_only(engine)
+    except ManagedAssemblyError as exc:
+        raise ExperienceError('Unsafe server-only Reco+ managed assembly: ' + str(exc)) from None
     return plugin, engine
 
 
@@ -76,22 +80,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        target = args.output
-        if target.is_symlink() or not target.is_dir():
-            raise ExperienceError('Output directory must already be a regular directory')
         raw, lock = package(args.plugin, args.engine, args.provenance, args.patch)
-        output = target / ARCHIVE
-        if output.is_symlink() or output.exists():
-            raise ExperienceError('Refusing to overwrite Reco+ build artifact')
-        import os
-        fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        lock['plugins'][0]['archive'] = str(output.resolve())
-        (target / 'recoplus-server-only-plugin.lock.json').write_text(
-            json.dumps(lock, sort_keys=True, indent=2) + '\n')
+        write_bundle(args.output, ARCHIVE, raw,
+                     'recoplus-server-only-plugin.lock.json', lock)
         print('Server-only Reco+ review ZIP SHA256:', sha(raw))
     except (ExperienceError, OSError) as exc:
         print(f'Reco+ source package refused: {exc}', file=sys.stderr)
