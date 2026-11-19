@@ -187,12 +187,18 @@ assert not j['intro_policy_changed'] and j['libraries_changed']==0, j
 PYONBOARD
 curl --silent --show-error --fail --max-time 15 -H "Authorization: $auth_header" \
   "$base/Plugins/c9e41b95-63e4-45e2-9db6-b83df21ae5e7/Configuration" > "$root/intro-config.json"
-python3 - "$root/intro-config.json" "$id" <<'PYONBOARD'
+curl --silent --show-error --fail --max-time 15 -H "Authorization: $auth_header" \
+  "$base/Library/VirtualFolders" > "$root/libraries-post-onboard.json"
+python3 - "$root/intro-config.json" "$root/libraries-post-onboard.json" <<'PYONBOARD'
 import json,sys
-cfg=json.load(open(sys.argv[1]))
-field=lambda k:cfg.get(k,cfg.get(k[0].lower()+k[1:]))
-assert field('SelectedLibraryIds').replace('-','').lower()==sys.argv[2].replace('-','').lower(),cfg
-assert field('EnableOnDemandFetch') is False and field('EnableAnonymousUsageReporting') is False,cfg
+cfg=json.load(open(sys.argv[1])); libraries=json.load(open(sys.argv[2]))
+field=lambda x,k:x.get(k,x.get(k[0].lower()+k[1:]))
+matched=[x for x in libraries if field(x,'Name')=='Fixture Movies']
+assert len(matched)==1, libraries
+library_id=field(matched[0],'ItemId')
+assert field(cfg,'SelectedLibraryIds').replace('-','').lower()==library_id.replace('-','').lower(),cfg
+assert field(cfg,'EnableOnDemandFetch') is False and field(cfg,'EnableAnonymousUsageReporting') is False,cfg
+assert field(field(matched[0],'LibraryOptions'),'AutomaticallyAddToCollection') is True
 PYONBOARD
 printf '%s\n' 'Verified actual Jellyfin 12 plugin+library options onboarding and idempotence'
 
