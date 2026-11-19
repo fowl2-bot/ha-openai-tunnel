@@ -82,7 +82,7 @@ def main(root):
     identities = []
     for i in ('allowed', 'denied'):
         password = secrets.token_urlsafe(40)
-        user = ok('/Users/New', {'Name': 'synthetic_' + i, 'Password': password}, admin_token)
+        user = ok('/Users/New', {'Name': 'Media Stack - ' + i.title(), 'Password': password}, admin_token)
         if user.get('Policy', {}).get('IsAdministrator') is not False or not user.get('Id'):
             raise ExperienceError('Created Jellyfin user is not confirmed non-admin')
         user_token = login('synthetic_' + i, password)
@@ -97,6 +97,12 @@ def main(root):
     fixture = {'key': 'synthetic-ci-key-not-for-production-12345678',
                'allowed': allowed[0], 'denied': denied[0]}
     private(root / 'fixture.json', json.dumps(fixture))
+    private(root / 'ci-managed-profiles.json', json.dumps({'version': 1, 'profiles': [
+        {'key': 'p-' + ('1' if index == 0 else '2') * 24,
+         'name': name.title(), 'id': uid, 'created_by': 'synthetic-ci'},
+        for index, (name, uid) in enumerate(zip(('allowed', 'denied'),
+                                                 (allowed[0], denied[0])))
+    ]}))
     print('Created two distinct non-admin Jellyfin users and a private synthetic Seerr fixture', flush=True)
 
     # Existing JE admin configuration might not be available until startup
