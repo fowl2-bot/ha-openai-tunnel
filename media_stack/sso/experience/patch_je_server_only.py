@@ -137,6 +137,37 @@ CHANGES = {
 }
 
 
+# Even with all routes and registrations disabled, the stock build embeds
+# untrusted browser HTML and JavaScript inside the DLL. A future controller
+# could accidentally make those resources reachable again. Remove the assets
+# at compile time as defense in depth; keep JSON/config and poster resources.
+NO_WEB_RESOURCES = (
+    'PluginPages\\CalendarPage.html',
+    'PluginPages\\DownloadsPage.html',
+    'PluginPages\\BookmarksPage.html',
+    'PluginPages\\HiddenContentPage.html',
+    'PluginPages\\RecommendationsPage.html',
+    'PluginPages\\ActivityPage.html',
+    'PluginPages\\CatchUpPage.html',
+    'Configuration\\configPage.html',
+    'Configuration\\mediaTagsPage.html',
+    'Configuration\\jeAdmin.js',
+    'Configuration\\admin\\*.js',
+)
+CHANGES['Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj'] = [
+    (f'<EmbeddedResource Include="{resource}"/>',
+     f'<!-- server-only: omitted browser asset {resource} -->')
+    for resource in NO_WEB_RESOURCES
+] + [
+    # The js/ directory also holds SERVER-REQUIRED JSON data for poster tag
+    # status vocabulary/rules and localization. Removing the whole glob makes
+    # JE public-config return HTTP 500 (StatusRules type initializer fails).
+    # Preserve just the non-executable JSON resources, never browser JS/HTML.
+    ('<EmbeddedResource Include="js\\**" />',
+     '<EmbeddedResource Include="js\\**\\*.json" />'),
+]
+
+
 class PatchError(RuntimeError):
     pass
 
