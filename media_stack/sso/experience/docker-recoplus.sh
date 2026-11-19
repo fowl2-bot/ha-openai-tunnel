@@ -3,7 +3,6 @@
 # All resources/ports are a disposable GitHub Actions fixture; not HAOS.
 set -euo pipefail
 image='jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771'
-zipsha='726484ed8da17ea6a6eae08befcdc9ae53bc89a052c8023f3b975acff6a69029'
 root="$(mktemp -d)"
 name="media-experience-reco-$$"
 cleanup() {
@@ -29,28 +28,41 @@ if [[ "${RECO_HISTORY_TEST:-0}" == 1 ]]; then
     python3 "$creator" "$root/library/Reco Fixture $i.avi"
   done
 fi
-curl -fsSL --max-time 90 --retry 3 \
-  'https://github.com/crocodile13/jellyfin-plugin-recoplus/releases/download/v1.0.42.0/RecoPlus_1.0.42.0.zip' \
-  -o "$root/upstream.zip"
-printf '%s  %s\n' "$zipsha" "$root/upstream.zip" | sha256sum -c
-python3 - "$root/upstream.zip" "$root/config/plugins/RecoPlus_1.0.42.0" \
-     "$RECO_PLUGIN_DLL" "$RECO_ENGINE_DLL" <<'PY'
+# Install the exact deterministic ZIP exercised by the offline 2.6 runtime
+# contract, not ad-hoc DLL copies mixed with a different upstream manifest.
+artifact_dir="$(dirname -- "$RECO_PLUGIN_DLL")"
+python3 - "$artifact_dir" "$root/config/plugins/RecoPlus_1.0.42.0" \
+     "$RECO_PLUGIN_DLL" "$RECO_ENGINE_DLL" <<'PYARCHIVE'
+import hashlib, json, sys
 from pathlib import Path
 from zipfile import ZipFile
-import json,sys
-archive,dest,plugin,engine = map(Path,sys.argv[1:])
-with ZipFile(archive) as z:
-    assert set(z.namelist()) == {'Jellyfin.Plugin.RecoPlus.dll', 'RecoPlus.Engine.dll',
-                                 'meta.json', 'thumb.png'}
-    meta=json.loads(z.read('meta.json'))
-    assert meta['guid'] == '6b1f3c52-8d0e-4f7a-9c41-2e5d7a90c3b8'
-    assert meta['version'] == '1.0.42.0' and meta['targetAbi'] == '12.2.0.0'
-    meta['autoUpdate']=False
-    (dest/'meta.json').write_text(json.dumps(meta),encoding='utf-8')
-    (dest/'thumb.png').write_bytes(z.read('thumb.png'))
-    (dest/'Jellyfin.Plugin.RecoPlus.dll').write_bytes(plugin.read_bytes())
-    (dest/'RecoPlus.Engine.dll').write_bytes(engine.read_bytes())
-PY
+sys.path.insert(0, 'media_stack/sso/experience')
+from package_recoplus_server_only import (ARCHIVE, PLUGIN, ENGINE, GUID,
+                                            VERSION, ABI, reviewed_assemblies)
+artifact, destination, plugin, engine = map(Path,sys.argv[1:])
+provenance = artifact / 'recoplus-server-only.provenance.json'
+patch = Path('media_stack/sso/experience/patch_recoplus_server_only.py')
+reviewed_plugin, reviewed_engine = reviewed_assemblies(plugin, engine, provenance, patch)
+lock = json.loads((artifact / 'recoplus-server-only-plugin.lock.json').read_text())
+assert len(lock['plugins']) == 1 and lock['server_abi'] == ABI
+catalog = lock['plugins'][0]
+assert (catalog['web_injection'] is False and catalog['guid'] == GUID and
+        catalog['version'] == VERSION and catalog['slug'] == 'recoplus-server-only')
+archive = artifact / ARCHIVE
+assert archive.is_file() and not archive.is_symlink()
+assert hashlib.sha256(archive.read_bytes()).hexdigest() == catalog['sha256']
+with ZipFile(archive) as zipped:
+    assert zipped.namelist() == ['meta.json', PLUGIN, ENGINE]
+    assert zipped.read(PLUGIN) == reviewed_plugin
+    assert zipped.read(ENGINE) == reviewed_engine
+    meta = json.loads(zipped.read('meta.json'))
+    assert (meta['guid'] == GUID and meta['version'] == VERSION and
+            meta['targetAbi'] == ABI and meta['autoUpdate'] is False and
+            meta['assemblies'] == [PLUGIN, ENGINE])
+    for name in zipped.namelist():
+        (destination / name).write_bytes(zipped.read(name))
+print('Loaded exact pinned and SHA-verified Reco+ server-only review ZIP')
+PYARCHIVE
 docker pull "$image"
 docker run -d --name "$name" --security-opt no-new-privileges \
   -p 127.0.0.1:18098:8096 \

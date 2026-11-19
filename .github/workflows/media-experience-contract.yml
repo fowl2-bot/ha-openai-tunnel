@@ -203,14 +203,80 @@ jobs:
           dotnet run --project media_stack/sso/experience/resource_audit/ResourceAudit.csproj
           --configuration Release --
           "$RUNNER_TEMP/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll"
+      - name: Rebuild both server-only Reco+ assemblies and check byte identity
+        run: |
+          dotnet build third_party/recoplus/src/Jellyfin.Plugin.RecoPlus/Jellyfin.Plugin.RecoPlus.csproj \
+            --configuration Release --property:JellyfinVersion=12.4.0 \
+            --no-incremental --output "$RUNNER_TEMP/recoplus-repeat"
+          cmp "$RUNNER_TEMP/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll" \
+              "$RUNNER_TEMP/recoplus-repeat/Jellyfin.Plugin.RecoPlus.dll"
+          cmp "$RUNNER_TEMP/recoplus-server-only/RecoPlus.Engine.dll" \
+              "$RUNNER_TEMP/recoplus-repeat/RecoPlus.Engine.dll"
+      - name: Record pinned Reco+ patch and two assembly digests
+        run: |
+          python3 - <<'PYPROVENANCE'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'recoplus-server-only'
+          def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          proof = {
+            'upstream_commit': '88570cfa9a2184be4328b2417e4056803849cb1b',
+            'upstream_version': '1.0.42.0', 'jellyfin_abi': '12.4',
+            'variant': 'media-stack-recoplus-server-only-ci-not-production',
+            'plugin_sha256': sha(root / 'Jellyfin.Plugin.RecoPlus.dll'),
+            'engine_sha256': sha(root / 'RecoPlus.Engine.dll'),
+            'source_patch_sha256': sha(Path('media_stack/sso/experience/patch_recoplus_server_only.py')),
+          }
+          (root / 'recoplus-server-only.provenance.json').write_text(json.dumps(proof, indent=2) + '\n')
+          print('Reco+ patched assembly SHA256:', proof['plugin_sha256'])
+          print('Reco+ engine assembly SHA256:', proof['engine_sha256'])
+          PYPROVENANCE
+      - name: Package server-only Reco+ as deterministic offline plugin bundle
+        run: >-
+          python3 media_stack/sso/experience/package_recoplus_server_only.py
+          --plugin "$RUNNER_TEMP/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll"
+          --engine "$RUNNER_TEMP/recoplus-server-only/RecoPlus.Engine.dll"
+          --provenance "$RUNNER_TEMP/recoplus-server-only/recoplus-server-only.provenance.json"
+          --patch media_stack/sso/experience/patch_recoplus_server_only.py
+          --output "$RUNNER_TEMP/recoplus-server-only"
       - uses: actions/upload-artifact@v4
         with:
           name: recoplus-server-only-1.0.42-test-binary
           path: |
             ${{ runner.temp }}/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll
             ${{ runner.temp }}/recoplus-server-only/RecoPlus.Engine.dll
+            ${{ runner.temp }}/recoplus-server-only/recoplus-server-only.provenance.json
+            ${{ runner.temp }}/recoplus-server-only/recoplus-server-only-1.0.42.0.zip
+            ${{ runner.temp }}/recoplus-server-only/recoplus-server-only-plugin.lock.json
           if-no-files-found: error
           retention-days: 5
+
+  recoplus-offline-runtime-contract:
+    needs: recoplus-server-only-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin 2.6's independently owned plugin-runtime source
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/ha-openai-tunnel
+          ref: d52a361365836eb673226e7a3e9a240662f09f96
+          path: third_party/runtime-2-6
+          persist-credentials: false
+          sparse-checkout: |
+            media_stack/plugins/runtime.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: recoplus-server-only-1.0.42-test-binary
+          path: media_stack/sso/experience/built-recoplus
+      - name: Validate Reco+ ZIP with 2.6 offline install/verify/tamper/rollback
+        run: >-
+          python3 media_stack/sso/experience/ci_plugin_runtime.py
+          --variant recoplus
+          --runtime third_party/runtime-2-6/media_stack/plugins/runtime.py
+          --bundle media_stack/sso/experience/built-recoplus/recoplus-server-only-plugin.lock.json
 
   recoplus-disposable-native:
     needs: recoplus-server-only-build

@@ -13,10 +13,24 @@ import os
 from pathlib import Path
 import tempfile
 
-from package_server_only import DLL, ARCHIVE, GUID, sha, ABI, VERSION
+from package_server_only import DLL as JE_DLL, ARCHIVE as JE_ARCHIVE, GUID as JE_GUID
+from package_server_only import sha, ABI, VERSION as JE_VERSION
+from package_recoplus_server_only import (PLUGIN as RECO_DLL, ENGINE as RECO_ENGINE,
+                                           ARCHIVE as RECO_ARCHIVE, GUID as RECO_GUID,
+                                           VERSION as RECO_VERSION)
+
+SPECS = {
+    'je': {'slug': 'jellyfin-enhanced-server-only', 'guid': JE_GUID,
+           'version': JE_VERSION, 'archive': JE_ARCHIVE, 'dlls': [JE_DLL],
+           'config': 'Jellyfin.Plugin.JellyfinEnhanced.xml'},
+    'recoplus': {'slug': 'recoplus-server-only', 'guid': RECO_GUID,
+                'version': RECO_VERSION, 'archive': RECO_ARCHIVE,
+                'dlls': [RECO_DLL, RECO_ENGINE], 'config': 'Jellyfin.Plugin.RecoPlus.xml'},
+}
 
 
-def run(runtime_path, bundle_path):
+def run(runtime_path, bundle_path, *, variant='je'):
+    expected = SPECS[variant]
     spec = importlib.util.spec_from_file_location('cross_stream_runtime', runtime_path)
     runtime = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runtime)
@@ -24,8 +38,8 @@ def run(runtime_path, bundle_path):
     plugin = manifest['plugins'][0]
     assert len(manifest['plugins']) == 1
     assert manifest['server_abi'] == ABI
-    assert plugin['guid'] == GUID and plugin['version'] == VERSION
-    assert plugin['slug'] == 'jellyfin-enhanced-server-only'
+    assert plugin['guid'] == expected['guid'] and plugin['version'] == expected['version']
+    assert plugin['slug'] == expected['slug']
     assert plugin['web_injection'] is False
     # Absolute Nix store paths are created by the eventual 2.6 derivation,
     # not by the source-build job. Actions artifacts travel between runners:
@@ -33,10 +47,10 @@ def run(runtime_path, bundle_path):
     # Rebase only this fully reviewed filename to the local artifact directory,
     # after independently checking the pinned SHA256. The manager still sees
     # an absolute, immutable-by-contract archive path as it does in Nix.
-    archive = Path(bundle_path).parent / ARCHIVE
+    archive = Path(bundle_path).parent / expected['archive']
     assert archive.is_file() and not archive.is_symlink()
     assert plugin['sha256'] == sha(archive.read_bytes())
-    with tempfile.TemporaryDirectory(prefix='je-runtime-ci-') as temp:
+    with tempfile.TemporaryDirectory(prefix='media-plugin-runtime-ci-') as temp:
         root = Path(temp)
         plugin['archive'] = str(archive.resolve())
         installed_lock = root / 'installer.lock.json'
@@ -53,11 +67,12 @@ def run(runtime_path, bundle_path):
         assert not (data / 'jellyfin').exists(), 'Plan unexpectedly mutated persistent state'
         assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'changed'
         assert runtime.run('verify', options, installed_lock, data=data)['verified'] == [plugin['slug']]
-        target = data / 'jellyfin/plugins/media-stack-jellyfin-enhanced-server-only'
-        assembly = target / DLL
+        target = data / ('jellyfin/plugins/media-stack-' + expected['slug'])
+        assembly = target / expected['dlls'][0]
         from zipfile import ZipFile
         with ZipFile(archive) as plugin_zip:
-            assert assembly.read_bytes() == plugin_zip.read(DLL)
+            for dll in expected['dlls']:
+                assert (target / dll).read_bytes() == plugin_zip.read(dll)
         meta = json.loads((target / 'meta.json').read_text())
         assert meta['autoUpdate'] is False and meta['targetAbi'] == ABI
         assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'unchanged'
@@ -74,13 +89,13 @@ def run(runtime_path, bundle_path):
         except runtime.PluginError:
             pass
         else:
-            raise AssertionError('Plugin-runtime trusted a modified JE assembly')
+            raise AssertionError('Plugin-runtime trusted a modified server plugin assembly')
         assembly.write_bytes(original)
-        # This DLL has a private config containing a global Seerr key in real
-        # deployments. Disabling the plugin must preserve that XML untouched.
+        # Both plugins have private persistent state. JE's XML can store a
+        # powerful Seerr global key; both must survive disable/reinstall.
         config = data / 'jellyfin/plugins/configurations'
         config.mkdir(mode=0o700)
-        xml = config / 'Jellyfin.Plugin.JellyfinEnhanced.xml'
+        xml = config / expected['config']
         xml.write_text('<PluginConfiguration><Sentinel>keep</Sentinel></PluginConfiguration>')
         xml.chmod(0o600)
         options.write_text(json.dumps({'plugins': []}))
@@ -91,15 +106,16 @@ def run(runtime_path, bundle_path):
         assert runtime.run('apply', options, installed_lock, data=data)['result'] == 'changed'
         assert runtime.run('verify', options, installed_lock, data=data)['verified'] == [plugin['slug']]
         assert xml.is_file()
-        print('Offline 2.6 plugin-runtime install/verify/tamper/rollback and config preservation passed')
+        print('Offline 2.6 ' + variant + ' install/verify/tamper/rollback/config preservation passed')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--variant', choices=sorted(SPECS), default='je')
     args = parser.parse_args()
-    run(args.runtime, args.bundle)
+    run(args.runtime, args.bundle, variant=args.variant)
 
 
 if __name__ == '__main__':
