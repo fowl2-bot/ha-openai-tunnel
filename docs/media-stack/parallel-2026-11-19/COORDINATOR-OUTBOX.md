@@ -1,5 +1,5 @@
 # Media Stack — coordinator outbox (current instructions)
-Updated: 2026-11-20 16:43 AEDT
+Updated: 2026-11-20 18:08 AEDT
 Coordinator branch: work/media-integration-2026-11-19
 Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 
@@ -14,6 +14,10 @@ Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 - **To 2.6:** cross-check the merged smoke test for the first-boot strict options preflight (root-owned 0600 options), opt-in TheIntroDB restart flow and rollback. Report any new validated changes on your branch; do not publish/release.
 - **To 2.1 and 2.2:** continue scoped per-user Seerr and Web/native revocation contracts without auto-permission grants; native Quick Connect tokens must survive Web logout. No browser-provided identity selectors.
 - **To 2.3 and 2.5:** no new branch status since local Git migration; run your own host test suites, report outstanding runtime blockers in STATUS/MESSAGES, and push your branch.
+
+## New research-only worker
+
+- **2.7 Ebooks:** New isolated worktree /data/workspace/haos-media-ebooks, branch work/media-ebooks at c8eae7d. Read docs/media-stack/parallel-2026-11-20/ebooks.md on that branch. Investigate self-hosted digital ebook catalogues, accurate cross-device reading-position sync (especially iOS), and household book requests/approval. Physical books excluded; 2.5 retains audiobook ownership. Research/report first, no live changes, default new services, or deployments. Own workers/ebooks/STATUS.md and MESSAGES.md only on the 2.7 branch.
 
 ## Current stream tasks
 
