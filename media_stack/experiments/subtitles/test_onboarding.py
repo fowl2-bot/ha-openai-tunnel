@@ -1,17 +1,17 @@
 """Fail-closed, mocked end-to-end Jellyfin 12 onboarding tests."""
 import contextlib
-import copy
 import json
-import os
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from onboarding import (BOXSETS_GUID, INTRODB_GUID, OPEN_SUBTITLES_GUID,
                         Jellyfin, OnboardingError, configure, library_map,
-                        parse_options, plan, private_file)
+                        parse_options, plan, private_file, main)
 
 
 FILM_ID = '11111111-1111-1111-1111-111111111111'
@@ -46,7 +46,8 @@ class MockJellyfin(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def private_access(self):
-        return f'Token="{ADMIN}"' in self.headers.get('Authorization', '')
+        return (self.server.state['token_active']
+                and f'Token="{ADMIN}"' in self.headers.get('Authorization', ''))
 
     def do_GET(self):
         if not self.private_access():
@@ -67,9 +68,16 @@ class MockJellyfin(BaseHTTPRequestHandler):
         if self.path == '/Users/AuthenticateByName':
             if data.get('Pw') != 'fixture-admin-secret':
                 return self.respond(401)
+            self.server.state['token_active'] = True
             return self.respond(200, {'AccessToken': ADMIN, 'User': {'Policy': {'IsAdministrator': self.server.state.get('admin', True)}}})
         if not self.private_access():
             return self.respond(403)
+        if self.path == '/Sessions/Logout':
+            if self.server.state['logout_status'] != 204:
+                return self.respond(self.server.state['logout_status'])
+            self.server.state['token_active'] = False
+            self.server.state['logout_calls'] += 1
+            return self.respond(204)
         if self.path == '/Jellyfin.Plugin.OpenSubtitles/ValidateLoginInfo':
             self.server.state['validation_calls'] += 1
             return self.respond(self.server.state['provider_status'], {'Downloads': 10})
@@ -94,6 +102,7 @@ class MockJellyfin(BaseHTTPRequestHandler):
 def state():
     return {
         'admin': True, 'provider_status': 200, 'validation_calls': 0, 'mutations': [],
+        'token_active': False, 'logout_calls': 0, 'logout_status': 204,
         'libraries': [
             {'Name': 'Movies', 'ItemId': FILM_ID, 'CollectionType': 'movies',
              'LibraryOptions': {'PathInfos': [{'Path': '/media/media-stack/movies'}],
@@ -130,6 +139,9 @@ def mock_server():
         client.authenticate()
         yield client, server.state
     finally:
+        # The CLI may already have revoked the same mock server token.
+        if server.state['token_active']:
+            client.logout()
         server.shutdown()
         thread.join(timeout=3)
         server.server_close()
@@ -206,12 +218,74 @@ class TestOnboarding(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with self.assertRaisesRegex(OnboardingError, 'administrator'):
-                Jellyfin(server.server_port, 'fixture-admin-secret').authenticate()
+            client = Jellyfin(server.server_port, 'fixture-admin-secret')
+            try:
+                with self.assertRaisesRegex(OnboardingError, 'administrator'):
+                    client.authenticate()
+            finally:
+                client.logout()
+            self.assertEqual(1, server.state['logout_calls'])
         finally:
             server.shutdown()
             thread.join(timeout=3)
             server.server_close()
+
+    def test_logout_really_revokes_temporary_admin_token(self):
+        with mock_server() as (client, remote):
+            self.assertTrue(remote['token_active'])
+            self.assertEqual('plan', configure(client, parse_options(options()), apply=False)['state'])
+            client.logout()
+            self.assertEqual(1, remote['logout_calls'])
+            self.assertIsNone(client.token)
+            with self.assertRaisesRegex(OnboardingError, 'HTTP 401'):
+                client.request('GET', '/Library/VirtualFolders')
+            client.logout()  # idempotent, does not generate new API calls
+            self.assertEqual(1, remote['logout_calls'])
+
+    def test_cli_revokes_token_on_provider_rate_limit(self):
+        with mock_server() as (client, remote), tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'internal').mkdir()
+            (root / 'options.json').write_text(json.dumps({'auto_configure': True, **options()}))
+            (root / 'internal/jellyfin.admin-password').write_text('fixture-admin-secret\n')
+            (root / 'options.json').chmod(0o600)
+            (root / 'internal/jellyfin.admin-password').chmod(0o600)
+            remote['provider_status'] = 429
+            with patch('sys.argv', ['onboarding.py', '--apply', '--data-dir', str(root),
+                                    '--port', str(client.port)]), patch('sys.stderr', new_callable=io.StringIO) as err:
+                self.assertEqual(1, main())
+                self.assertIn('HTTP 429', err.getvalue())
+                self.assertNotIn('fixture-secret', err.getvalue())
+            self.assertEqual(1, remote['logout_calls'])
+            self.assertFalse(remote['token_active'])
+            self.assertEqual([], remote['mutations'])
+
+    def test_cli_revokes_token_on_success(self):
+        with mock_server() as (client, remote), tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'internal').mkdir()
+            (root / 'options.json').write_text(json.dumps({'auto_configure': True, **options()}))
+            (root / 'internal/jellyfin.admin-password').write_text('fixture-admin-secret\n')
+            (root / 'options.json').chmod(0o600)
+            (root / 'internal/jellyfin.admin-password').chmod(0o600)
+            with patch('sys.argv', ['onboarding.py', '--apply', '--data-dir', str(root),
+                                    '--port', str(client.port)]), patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(0, main())
+                result = json.loads(out.getvalue())
+                self.assertEqual('applied', result['state'])
+                self.assertNotIn('fixture-secret', out.getvalue())
+            self.assertEqual(1, remote['logout_calls'])
+            self.assertFalse(remote['token_active'])
+
+    def test_logout_refusal_fails_closed_and_clears_local_token(self):
+        with mock_server() as (client, remote):
+            remote['logout_status'] = 503
+            with self.assertRaisesRegex(OnboardingError, 'HTTP 503'):
+                client.logout()
+            self.assertIsNone(client.token)
+            self.assertTrue(remote['token_active'])  # must not claim revoked
+            remote['logout_status'] = 204
+            remote['token_active'] = False  # test server cleanup only
 
     def test_reject_unscoped_plugins_and_mistyped_config(self):
         broken = [
