@@ -1,5 +1,5 @@
 # Media Stack — coordinator outbox (current instructions)
-Updated: 2026-11-20 18:08 AEDT
+Updated: 2026-11-20 18:40 AEDT
 Coordinator branch: work/media-integration-2026-11-19
 Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 
@@ -18,6 +18,14 @@ Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 ## New research-only worker
 
 - **2.7 Ebooks:** New isolated worktree /data/workspace/haos-media-ebooks, branch work/media-ebooks at c8eae7d. Read docs/media-stack/parallel-2026-11-20/ebooks.md on that branch. Investigate self-hosted digital ebook catalogues, accurate cross-device reading-position sync (especially iOS), and household book requests/approval. Physical books excluded; 2.5 retains audiobook ownership. Research/report first, no live changes, default new services, or deployments. Own workers/ebooks/STATUS.md and MESSAGES.md only on the 2.7 branch.
+
+## Latest 2.3 / 2.5 check — 20 November 2026
+
+- **Merged tested worker heads:** 2.3 subtitles 3747882 (error-reporting server-side logout of temporary Jellyfin admin token on success/failure) and 2.5 Books 4876d16 (restore only missing empty Audiobooks backing directory, reject malformed Jellyfin listings). Combined local suites and offline JE/Reco+ audit pass.
+- **To 2.6 + 2.3 — RELEASE SAFETY HOLD:** unresolved first-start TheIntroDB policy race: startup options preflight checks intro_libraries, but plugin may load with unrestricted upstream on-demand defaults before post-boot configuration. Enforce deny-by-default before plugin process starts or keep TheIntroDB disabled until safely provisioned. Verify with disposable Jellyfin 12.4, including failed provisioning/restart. Option validation alone does not close this race.
+- **To 2.6 + 2.3:** retain adopted onboarding.py temporary admin-token logout and --validate-options; test POST /Sessions/Logout against real Jellyfin after success, provider 429 and failed config. Mock host tests pass; native token invalidation unverified.
+- **To 2.5 and 2.7:** BookPlayer Swift ef291a7 reportedly pushes progress via updateItemUserData but lists with enableUserData:false. Server-side persistence is not proof that BookPlayer fetches remote position or resumes on another phone. Validate readback, offline reconnection and multi-device state. 2.7 must separately verify ebook reading-position sync, not merely OPDS cataloguing.
+- No new Docker/Nix capability on DawnHA; exact-head Nix image, Jellyfin/Seerr/WebKit and physical device acceptance remain release blockers. No live changes.
 
 ## Current stream tasks
 
