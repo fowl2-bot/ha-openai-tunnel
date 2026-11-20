@@ -74,6 +74,14 @@ def normalize_paths(locations):
     return [os.path.normpath(location) for location in locations]
 
 
+def _list_virtual_folders(request):
+    """Validate API listing on both initial discovery and post-create verification."""
+    folders = request("GET", "/Library/VirtualFolders")
+    if not isinstance(folders, list) or not all(isinstance(item, dict) for item in folders):
+        raise BooksError("Malformed Jellyfin virtual-folder listing")
+    return folders
+
+
 def ensure_books_library(root: Path, request, *, manage_ownership=True, jellyfin_root=None) -> str:
     """Create if absent, idempotent if exact; refuse collisions and ambiguous state.
 
@@ -85,9 +93,7 @@ def ensure_books_library(root: Path, request, *, manage_ownership=True, jellyfin
     server_path = ((jellyfin_root if jellyfin_root is not None else root) / "audiobooks")
     if not server_path.is_absolute():
         raise BooksError("Invalid Jellyfin library path")
-    folders = request("GET", "/Library/VirtualFolders")
-    if not isinstance(folders, list):
-        raise BooksError("Malformed Jellyfin virtual-folder listing")
+    folders = _list_virtual_folders(request)
     matching = []
     for folder in folders:
         if not isinstance(folder, dict):
@@ -108,12 +114,18 @@ def ensure_books_library(root: Path, request, *, manage_ownership=True, jellyfin
             str(folder.get("CollectionType", "")).lower() != COLLECTION_TYPE or
             locations != [str(server_path)]):
             raise BooksError("Existing Audiobooks library differs; refusing to overwrite")
+        if not path.exists():
+            # A matching persistent Jellyfin library can survive a user deleting
+            # its empty backing directory. Restore only the missing directory;
+            # never change the user's collection or existing media permissions.
+            checked_media_directory(root, create=True, manage_ownership=manage_ownership)
+            return "existing Books library preserved; missing folder restored"
         return "existing Books library preserved"
     checked_media_directory(root, create=True, manage_ownership=manage_ownership)
     params = urlencode({"name": LIBRARY_NAME, "collectionType": COLLECTION_TYPE,
                         "paths": str(server_path), "refreshLibrary": "false"})
     request("POST", "/Library/VirtualFolders?" + params, payload={"LibraryOptions": {}}, expected=(200, 204))
-    folders = request("GET", "/Library/VirtualFolders")
+    folders = _list_virtual_folders(request)
     matches = [f for f in folders if f.get("Name") == LIBRARY_NAME]
     if (len(matches) != 1 or str(matches[0].get("CollectionType", "")).lower() != COLLECTION_TYPE or
         normalize_paths(matches[0].get("Locations", [])) != [str(server_path)]):
