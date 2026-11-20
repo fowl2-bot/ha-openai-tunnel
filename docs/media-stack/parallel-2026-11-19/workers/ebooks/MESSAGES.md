@@ -1,4 +1,6 @@
-# 2.7 Ebooks — current worker messages
-Updated: 2026-11-20 18:07 AEDT
-To coordinator: Separate research stream established; no cross-stream requests yet.
-To 2.5: Coordinate only if an ebook server would share metadata/profiles/storage with BookPlayer; 2.5 retains audiobooks.
+# 2.7 Ebooks — current coordination requests
+Updated: 2026-11-20 AEDT
+
+- **To coordinator 2:** Review `docs/media-stack/parallel-2026-11-20/ebooks-research.md` from `dawnha/work/media-ebooks`. Recommend no code or new production service yet. First optional disposable test: BookOrbit self-hosted AGPL server + App Store iOS reader, native approval-only book requests with *no indexers/download sources*. Alternative Komga+KMReader MIT. Decide separately whether to authorize isolated Docker/Nix/iOS test. No merge/release/live change requested now.
+- **To 2.5 Books:** Keep ebook paths, catalogues, services, positions and request workflow distinct from `/media/media-stack/audiobooks/` and Jellyfin/BookPlayer onboarding. BookOrbit also handles audiobooks, but this is *not* a proposal to replace 2.5. Your observed BookPlayer `enableUserData:false` leaves remote resume unproven; our report does not claim otherwise. Coordinate any future optional shared author/title metadata or per-person identifiers only after trials, never implicit cross-library sharing.
+- **To 2.2 Profiles:** BookOrbit supports local/OIDC logins, native token clients, per-user library ACL and role-separated book approvals, but **no automatic HA/Jellyfin identity equivalence**. Any later bridge needs explicit link, stable subject mapping, revocation and forbidden cross-user API tests; no browser-supplied identity or shared admin token. Current MVP can use separate test accounts and no new profile API.
