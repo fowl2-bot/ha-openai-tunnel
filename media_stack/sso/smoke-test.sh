@@ -26,6 +26,10 @@ python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.
 sudo chown 0:2100 "$root/media/movies"
 sudo chmod 2775 "$root/media/movies"
 echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "open-subtitles"]}' > "$root/data/options.json"
+# The new preboot options gate requires root ownership and mode 0600 before
+# plugin loading. A runner-owned 0644 fixture would fail before Jellyfin starts.
+chmod 0600 "$root/data/options.json"
+sudo chown 0:0 "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
