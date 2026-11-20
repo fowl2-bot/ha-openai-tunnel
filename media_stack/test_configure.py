@@ -84,6 +84,45 @@ class ConfigureTests(unittest.TestCase):
         self.assertEqual(call.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
+    def test_subtitle_onboarding_runs_only_for_explicit_library_policies(self):
+        from subprocess import CompletedProcess
+        os.environ['MEDIA_STACK_SSO_PROTOTYPE'] = 'true'
+        self.options.write_text(json.dumps({
+            'auto_configure': True,
+            'plugins': ['open-subtitles', 'theintrodb'],
+            'intro_libraries': ['TV Shows']}))
+        with patch('configure.services_ready', return_value=True), \
+             patch('configure.ensure_bootstrap_helper') as helper, \
+             patch('configure.subprocess.run', return_value=CompletedProcess([], 0)):
+            self.assertEqual(configure.main(), 0)
+        args = [c.args[0] for c in helper.call_args_list]
+        self.assertEqual(args, ['/bin/media-stack-jellyfin-viewer',
+                                '/bin/media-stack-seerr-key',
+                                '/bin/media-stack-subtitle-onboarding'])
+        self.assertEqual(helper.call_args_list[-1].kwargs['args'], ('--apply',))
+        self.assertEqual(helper.call_args_list[-1].kwargs['attempts'], 3)
+        self.options.write_text(json.dumps({'auto_configure': True,
+                                            'plugins': ['open-subtitles']}))
+        with patch('configure.services_ready', return_value=True), \
+             patch('configure.ensure_bootstrap_helper') as helper, \
+             patch('configure.subprocess.run', return_value=CompletedProcess([], 0)):
+            self.assertEqual(configure.main(), 0)
+        self.assertEqual(len(helper.call_args_list), 2)
+
+    def test_subtitle_provisioning_failure_prevents_success_status(self):
+        from subprocess import CompletedProcess
+        os.environ['MEDIA_STACK_SSO_PROTOTYPE'] = 'true'
+        self.options.write_text(json.dumps({'auto_configure': True,
+             'plugins': ['theintrodb'], 'intro_libraries': ['TV Shows']}))
+        def bootstrap(cmd, label, **_):
+            if cmd == '/bin/media-stack-subtitle-onboarding':
+                raise RuntimeError('Opt-in onboarding rejected')
+        with patch('configure.services_ready', return_value=True), \
+             patch('configure.ensure_bootstrap_helper', side_effect=bootstrap), \
+             patch('configure.subprocess.run', return_value=CompletedProcess([], 0)):
+            self.assertEqual(configure.main(), 1)
+        self.assertEqual(json.loads(self.status.read_text()), {'status':'failed'})
+
     def test_normal_provisioning_keeps_original_ports(self):
         self.assertEqual(configure.readiness_services(), configure.SERVICES)
         with patch("configure.api_ready", return_value=True), \

@@ -1,0 +1,9 @@
+{
+  "engine_sha256": "62cae7db8d3ffe3772af5524e6eb10d5a1070e2dc2829a82a5e8d8e15293d665",
+  "jellyfin_abi": "12.4",
+  "plugin_sha256": "94e152bd38a18a88e874e0b1432b4add0ecebcd63bac80d50c38fe37a6e65ff8",
+  "source_patch_sha256": "440423dc339a2e627884e0407f009562a5beac609284e1cfd2e429dac5e7910f",
+  "upstream_commit": "88570cfa9a2184be4328b2417e4056803849cb1b",
+  "upstream_version": "1.0.42.0",
+  "variant": "media-stack-recoplus-server-only-ci-not-production"
+}

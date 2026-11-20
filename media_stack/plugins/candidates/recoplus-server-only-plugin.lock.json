@@ -1,0 +1,15 @@
+{
+  "plugins": [
+    {
+      "archive": "REBASE_REQUIRED_AFTER_SHA256_VERIFICATION",
+      "guid": "6b1f3c52-8d0e-4f7a-9c41-2e5d7a90c3b8",
+      "name": "Reco+",
+      "sha256": "484b915057f2fd54252ade911ed8f329a92e20321223a79c172053670da0e7eb",
+      "slug": "recoplus-server-only",
+      "target_abi": "12.4.0.0",
+      "version": "1.0.42.0",
+      "web_injection": false
+    }
+  ],
+  "server_abi": "12.4.0.0"
+}

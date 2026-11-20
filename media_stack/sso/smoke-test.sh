@@ -25,7 +25,7 @@ python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.
 # root:media(2100)/2775 ownership as a fresh bootstrap creates.
 sudo chown 0:2100 "$root/media/movies"
 sudo chmod 2775 "$root/media/movies"
-echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "theintrodb", "open-subtitles"]}' > "$root/data/options.json"
+echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "open-subtitles"]}' > "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
@@ -232,7 +232,7 @@ import json
 from pathlib import Path
 options = {"auto_configure": True, "audiobooks": True,
            "plugins": ["playback-reporting", "jellyfin-enhanced",
-                       "theintrodb", "open-subtitles"]}
+                       "open-subtitles"]}
 Path("/data/options.json").write_text(json.dumps(options) + "\n")
 PYOPTIONS
 if ! docker exec "$name" /bin/media-stack-configure; then
@@ -329,7 +329,7 @@ response = conn.getresponse()
 assert response.status == 200, 'Jellyfin plugin API did not accept local admin'
 plugins = json.load(response)
 expected = {'Playback Reporting': '19.0.0.0', 'Jellyfin Enhanced': '12.16.0.0',
-            'TheIntroDB': '1.3.1.0', 'Open Subtitles': '25.0.0.0'}
+            'Open Subtitles': '25.0.0.0'}
 actual = {p['Name']: p for p in plugins}
 for name, version in expected.items():
     assert name in actual and actual[name].get('Status') == 'Active', name + ' not Active'
@@ -467,6 +467,21 @@ if ! docker exec "$name" /bin/media-stack-plugins verify; then
   exit 1
 fi
 
+# Stage an additional explicitly scoped plugin only for the restart leg.
+# It must not boot if enabled without a library allowlist. On the next boot,
+# the installer installs TheIntroDB before Jellyfin starts and the onboarding
+# helper binds only the named TV Shows library by its actual Jellyfin ID.
+docker exec "$name" python3 - <<'PYOPT'
+import json
+from pathlib import Path
+p=Path('/data/options.json')
+opts=json.loads(p.read_text())
+assert opts.get('auto_configure') is True
+opts['plugins'].append('theintrodb')
+opts['intro_libraries']=['TV Shows']
+p.write_text(json.dumps(opts))
+p.chmod(0o600)
+PYOPT
 # A container restart must re-run provisioning; stale 'complete' is not enough.
 before_status_mtime="$(docker exec "$name" python3 -c 'from pathlib import Path; print(Path("/data/status/provisioning.json").stat().st_mtime_ns)')"
 before_seerr_digest="$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')"
@@ -523,6 +538,28 @@ PYRESTART
 docker exec "$name" /bin/media-stack-je-preboot   /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
 echo 'Pinned plugins, profiles, sealed JE, secure qBittorrent ingress and private keys survive full restart'
 
+# The newly selected intro segment provider must be loaded AND scoped.
+docker exec "$name" python3 - <<'PYINTRO'
+import json,urllib.request
+from pathlib import Path
+key = Path('/data/internal/jellyfin.admin-password').read_text().strip()
+req=urllib.request.Request('http://127.0.0.1:8096/Users/AuthenticateByName',
+    data=json.dumps({'Username':'admin','Pw':key}).encode(),
+    headers={'Content-Type':'application/json'},method='POST')
+with urllib.request.urlopen(req,timeout=8) as r:
+    token=json.load(r)['AccessToken']
+headers={'Authorization':'MediaBrowser Client="Media Stack CI", Device="Intro Check", DeviceId="intro-check", Version="1.0", Token="'+token+'"'}
+req=urllib.request.Request('http://127.0.0.1:8096/Plugins',headers=headers)
+with urllib.request.urlopen(req,timeout=8) as r:
+    found=[p for p in json.load(r) if p.get('Name')=='TheIntroDB']
+assert len(found)==1 and found[0].get('Status')=='Active'
+req=urllib.request.Request('http://127.0.0.1:8096/Plugins/c9e41b95-63e4-45e2-9db6-b83df21ae5e7/Configuration',headers=headers)
+with urllib.request.urlopen(req,timeout=8) as r:
+    data=json.load(r)
+assert data.get('EnableOnDemandFetch') is False
+assert data.get('EnableAnonymousUsageReporting') is False
+assert len(data.get('SelectedLibraryIds',''))>20
+PYINTRO
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"

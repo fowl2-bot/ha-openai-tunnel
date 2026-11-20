@@ -8,12 +8,17 @@ unreviewed upstream ZIP, and creates no scripts or browser assets.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
+import sys
 import zipfile
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'sso/experience'))
+from clr_assets import audit_server_only
 
 PINNED_SOURCE = '321701aeb2f27eee5d9514a8ec8ce87b90074247'
-PINNED_PATCH = 'e4de9f5983bf7709f9f090c88c7b9baa89e49e8a193d2c086e107392ab424be1'
-PINNED_ASSEMBLY = 'ecd9450457007f7463cc475ac5cbe1dd6d36a90151a83ad58daba5bc38455101'
+PINNED_PATCH = '35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309'
+PINNED_ASSEMBLY = '2ebf8acd8a78bc0455f75500513729a01143ebd5b89a18e8405fec399ad1753f'
 PLUGIN_DLL = 'Jellyfin.Plugin.JellyfinEnhanced.dll'
 METADATA = {'category': 'General', 'name': 'Jellyfin Enhanced',
             'guid': 'f69e946a-4b3c-4e9a-8f0a-8d7c1b2c4d9b',
@@ -33,6 +38,10 @@ def pack(assembly: bytes, patch_source: bytes, provenance: dict) -> bytes:
         provenance.get('assembly_sha256') != PINNED_ASSEMBLY or
         provenance.get('source_patch_sha256') != PINNED_PATCH):
         raise ValueError('Unreviewed or unpinned Jellyfin Enhanced binary/source patch')
+    # Exact source provenance is necessary but insufficient: also validate
+    # *compiled CLR metadata* contains no browser JS/HTML and retains the
+    # server-required JSON resource vocabulary.
+    audit_server_only(assembly, require_json=True)
     artifact_provenance = {
         'upstream': 'n00bcodr/Jellyfin-Enhanced',
         'upstream_commit': PINNED_SOURCE,
@@ -57,6 +66,19 @@ def pack(assembly: bytes, patch_source: bytes, provenance: dict) -> bytes:
     return buf.getvalue()
 
 
+def read_regular(path: Path, limit: int) -> bytes:
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb') as f:
+        state = os.fstat(f.fileno())
+        if not stat.S_ISREG(state.st_mode) or state.st_nlink != 1 or state.st_size > limit:
+            raise ValueError('Unsafe or oversized JE attestation input')
+        raw = f.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError('Oversized JE attestation input')
+    return raw
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--assembly', type=Path, required=True)
@@ -65,13 +87,20 @@ def main():
     parser.add_argument('--verify', action='store_true')
     args = parser.parse_args()
     patch_source = Path(__file__).resolve().parent.parent / 'sso/experience/patch_je_server_only.py'
-    binary = pack(args.assembly.read_bytes(), patch_source.read_bytes(),
-                  json.loads(args.provenance.read_text()))
+    binary = pack(read_regular(args.assembly, 32 * 1024 * 1024),
+                  read_regular(patch_source, 256 * 1024),
+                  json.loads(read_regular(args.provenance, 16 * 1024)))
     if args.verify:
-        if not args.output.is_file() or args.output.read_bytes() != binary:
+        if args.output.is_symlink() or read_regular(args.output, 32 * 1024 * 1024) != binary:
             raise ValueError('Reviewed JE bundle does not match CI-built binary or provenance')
     else:
-        args.output.write_bytes(binary)
+        # No implicit rewrite: Nix source artifacts must be immutable once pinned.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(args.output, flags, 0o600)
+        with os.fdopen(fd, 'wb') as output:
+            output.write(binary)
+            output.flush()
+            os.fsync(output.fileno())
     print('Pinned server-only JE package SHA256:', sha(binary))
 
 

@@ -1,0 +1,6 @@
+# Media Stack 2.6 — active coordination requests
+Updated: 2026-11-20 13:22 AEDT
+
+- **To coordinator:** Fetch `dawnha/work/media-plugin-runtime`. The JE artifact mismatch stop-ship is fixed **offline**: hardened source patch `35392ddd…`, byte-identical DLL SHA256 `2ebf8acd…`, new vendored ZIP SHA256 `08575302…`, both independent CLR and .NET manifest resource audits green, `plugins/release_audit.py` passes. Source build and true old→new→old→new installer migration verified; **not** native Jellyfin/WebKit approval. Review exact manifests/test changes before any integration; no releases or live changes.
+- **To 2.1 experience / coordinator:** Reco+ source-patched plugin+engine now compiled twice identically, CLR resource audited, and packaged **review-only** (SHA256 `484b9150…`) under `plugins/candidates/`. Offline installer/tamper/rollback green. **Must run real pinned Jellyfin 12.4 native API, two-profile/Seerr rights, first-response and restart tests** before adding to Nix runtime selection. Do not use official JS-injecting binaries.
+- **To 2.3 and 2.2:** Existing opt-in TheIntroDB/metadata onboarding and JE per-user Seerr constraints unchanged. Confirm first-start TheIntroDB privacy/default scan behavior and native profile link/revocation before enabling browser features; JE remains server-only and profile-based auto-permission grants remain disabled.

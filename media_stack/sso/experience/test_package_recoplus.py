@@ -24,8 +24,7 @@ class RecoPackageTests(unittest.TestCase):
         self.engine = self.root / ENGINE
         self.plugin.write_bytes(fake_managed_assembly(['RecoPlus.Plugin']))
         self.engine.write_bytes(fake_managed_assembly(['RecoPlus.Engine']))
-        self.patch = self.root / 'source-patch.py'
-        self.patch.write_text('synthetic pinned source patch', encoding='utf-8')
+        self.patch = Path(__file__).with_name('patch_recoplus_server_only.py')
         self.provenance = self.root / 'provenance.json'
         self.record = {
             'upstream_commit': SOURCE_COMMIT, 'upstream_version': VERSION,
@@ -79,6 +78,15 @@ class RecoPackageTests(unittest.TestCase):
         self.provenance.write_text(json.dumps(self.record))
         with self.assertRaisesRegex(ExperienceError, 'browser JS/HTML'):
             self.build()
+
+    def test_forged_self_consistent_patch_is_refused(self):
+        evil = self.root / 'unreviewed-patch.py'
+        evil.write_text('fake browser safety transform')
+        record = dict(self.record)
+        record['source_patch_sha256'] = hashlib.sha256(evil.read_bytes()).hexdigest()
+        self.provenance.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ExperienceError, 'mismatch'):
+            package(self.plugin, self.engine, self.provenance, evil)
 
     def test_symlink_and_hardlink_rejected(self):
         link = self.root / 'reused-engine.dll'

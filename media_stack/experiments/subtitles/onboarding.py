@@ -303,15 +303,30 @@ def configure(client, opts, *, apply=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--apply', action='store_true', help='explicit opt-in mutation; default read-only')
+    p.add_argument('--validate-options', action='store_true', help='validate private options before startup; never contact Jellyfin')
     p.add_argument('--data-dir', default=os.environ.get('MEDIA_STACK_DATA_DIR', '/data'))
     p.add_argument('--port', type=int, default=8096)
     args = p.parse_args()
     try:
         root = Path(args.data_dir)
-        options = json.loads(private_file(root / 'options.json', max_bytes=32768))
-        if options.get('auto_configure') is not True:
+        options_path = root / 'options.json'
+        options = json.loads(private_file(options_path, max_bytes=32768)) if options_path.exists() or options_path.is_symlink() else {}
+        if not isinstance(options, dict):
+            raise OnboardingError('Supervisor options must be a JSON object')
+        if not args.validate_options and options.get('auto_configure') is not True:
             raise OnboardingError('auto_configure must be enabled')
         choices = parse_options(options)
+        if args.validate_options:
+            if args.apply:
+                raise OnboardingError('validation mode must not mutate Jellyfin')
+            if options.get('auto_configure') is not True and any((
+                    choices['subtitle_libraries'], choices['intro_libraries'],
+                    choices['metadata_collections_libraries'], choices['username'],
+                    'theintrodb' in choices['plugins'])):
+                raise OnboardingError('opt-in library policies require auto_configure')
+            print(json.dumps({'state': 'validated', 'provider_credentials': bool(choices['username']),
+                              'intro_scoped': bool(choices['intro_libraries'])}))
+            return 0
         if not any((choices['subtitle_libraries'], choices['intro_libraries'],
                     choices['metadata_collections_libraries'], choices['username'])):
             print(json.dumps({'state': 'nothing-selected'}))

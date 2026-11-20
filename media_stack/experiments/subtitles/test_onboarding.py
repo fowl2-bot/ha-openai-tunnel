@@ -263,5 +263,44 @@ class TestOnboarding(unittest.TestCase):
                 private_file(link)
 
 
+class StartupPreflightTests(unittest.TestCase):
+    def test_cli_options_preflight_without_api_calls_or_secret_output(self):
+        import io
+        from unittest.mock import patch
+        import onboarding
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opt = root / 'options.json'
+            def invoke(*extra):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch('sys.argv', ['onboarding.py', '--data-dir', directory,
+                                        '--validate-options', *extra]), \
+                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = onboarding.main()
+                return code, stdout.getvalue(), stderr.getvalue()
+            self.assertEqual(invoke()[0], 0)  # No Supervisor options yet.
+            opt.write_text(json.dumps({'auto_configure': True, 'plugins': ['theintrodb']}))
+            opt.chmod(0o600)
+            code, _, message = invoke()
+            self.assertEqual(code, 1)
+            self.assertIn('intro_libraries', message)
+            opt.write_text(json.dumps({'auto_configure': False, 'plugins': ['theintrodb'],
+                                       'intro_libraries': ['TV Shows']}))
+            code, _, message = invoke()
+            self.assertEqual(code, 1)
+            self.assertIn('require auto_configure', message)
+            opt.write_text(json.dumps({'auto_configure': True, 'plugins': ['theintrodb'],
+                                       'intro_libraries': ['TV Shows']}))
+            self.assertEqual(invoke()[0], 0)
+            self.assertEqual(invoke('--apply')[0], 1)
+            opt.write_text(json.dumps({'auto_configure': True, 'plugins': ['open-subtitles'],
+               'opensubtitles_username': 'test@example.invalid',
+               'opensubtitles_password': 'never-print-raw-provider-password'}))
+            code, output, message = invoke()
+            self.assertEqual(code, 0)
+            self.assertNotIn('never-print-raw-provider-password', output + message)
+            opt.chmod(0o644)
+            self.assertEqual(invoke()[0], 1)  # Supervisor secrets must be 0600.
+
 if __name__ == '__main__':
     unittest.main()

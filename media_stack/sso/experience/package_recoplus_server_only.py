@@ -25,6 +25,7 @@ PLUGIN = 'Jellyfin.Plugin.RecoPlus.dll'
 ENGINE = 'RecoPlus.Engine.dll'
 ARCHIVE = 'recoplus-server-only-1.0.42.0.zip'
 VARIANT = 'media-stack-recoplus-server-only-ci-not-production'
+APPROVED_PATCH_SHA256 = '440423dc339a2e627884e0407f009562a5beac609284e1cfd2e429dac5e7910f'
 
 
 def reviewed_assemblies(plugin_path, engine_path, provenance_path, patch_path):
@@ -42,7 +43,8 @@ def reviewed_assemblies(plugin_path, engine_path, provenance_path, patch_path):
             manifest['upstream_version'] != VERSION or manifest['jellyfin_abi'] != '12.4' or
             manifest['variant'] != VARIANT or manifest['plugin_sha256'] != sha(plugin) or
             manifest['engine_sha256'] != sha(engine) or
-            manifest['source_patch_sha256'] != sha(read_regular(patch_path, limit=256 * 1024))):
+            manifest['source_patch_sha256'] != APPROVED_PATCH_SHA256 or
+            sha(read_regular(patch_path, limit=256 * 1024)) != APPROVED_PATCH_SHA256):
         raise ExperienceError('Reco+ source patch or binary digest mismatch')
     try:
         audit_server_only(plugin)

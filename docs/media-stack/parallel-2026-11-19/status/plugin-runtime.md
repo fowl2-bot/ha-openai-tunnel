@@ -56,3 +56,37 @@ Branch: `work/media-plugin-runtime` (exclusive worktree `/data/workspace/haos-me
 - **PR #61 review:** imported the coordinator's narrowly scoped root:media sticky-directory migration, allowing Jellyfin-generated plugin icon PNGs while preserving root-owned assembly hashes and rollback verification. No other shared integration files or owner branches were changed.
 - **CI evidence:** source attestation [44455352156](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44455352156) **success**, including independent .NET 10 rebuild and exact ZIP comparison. Full Media Stack [44455461530](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44455461530) **success**: normal and SSO Nix builds; disposable six-service first boot, JE preboot seal/Seerr key, selected plugin integrity and post-restart reprovisioning; native Quick Connect, external isolation, iOS WebKit, standalone image and Supervisor package labels. **Final owner commit `f87ccf0` passed full CI:** [Media stack 44456534014](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44456534014) verified all four configured plugin versions report `Active`, JE script routes return 404, the public config never contains the Seerr global key, true restart/reprovisioning, user/auth separation, iOS WebKit, standalone mode and packaging. [JE source-attested 44456534030](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44456534030) and [HAOS validation 44456534007](https://github.com/fowl2-bot/ha-openai-tunnel/actions/runs/44456534007) also passed on the same `f87ccf0` head; `publish` remained skipped.
 - Local suite currently **86 Media Stack + 33 JE integration** tests passing (includes actual JE DLL disable → rollback → reenable and corrupt DLL rejection). Live HAOS, TV and release tags remain untouched; draft PR #60 only. Integration coordinator PR #61 still needs to integrate/retest these owner changes and reconcile profiles/shared smoke tests. **JE browser features remain blocked until a truly isolated non-admin origin/session is approved.**
+
+## 2.6 DawnHA pinned-source hardening, 2026-11-20
+
+Coordinator STOP SHIP identified the old JE archive still carried 228 CLR HTML/JS
+metadata names despite earlier route/middleware hardening. On DawnHA, a private
+.NET 10.0.404 SDK with invariant globalization and single-worker build now
+produced **two byte-identical hardened JE DLL builds** from exact upstream source
+commit `321701aeb2f27eee5d9514a8ec8ce87b90074247` with the reviewed 2.1
+patch SHA256 `35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309`.
+DLL SHA256 `2ebf8acd8a78bc0455f75500513729a01143ebd5b89a18e8405fec399ad1753f`;
+vendored source-attested ZIP SHA256
+`08575302182128f95944897d9bd83ca087ea0cc4e606e37870f974ccba8ad660`.
+Both the independent stdlib CLR metadata audit and the .NET PE resource-manifest
+audit pass: no JavaScript/HTML, and JSON required by server APIs retained.
+The coordinator's `release_audit.py` is adopted and strengthened, including
+review-only Reco+ artifact audit. A disposable *actual DLL* JE upgrade,
+downgrade and re-upgrade via 2.6's transaction manager passed with config kept.
+
+Reco+ pinned source `88570cfa9a2184be4328b2417e4056803849cb1b`, reviewed
+patch `440423dc339a2e627884e0407f009562a5beac609284e1cfd2e429dac5e7910f`,
+and Jellyfin 12.4 targeting produced byte-identical plugin and engine DLLs:
+`94e152bd38a18a88e874e0b1432b4add0ecebcd63bac80d50c38fe37a6e65ff8` and
+`62cae7db8d3ffe3772af5524e6eb10d5a1070e2dc2829a82a5e8d8e15293d665`.
+No JS/HTML CLR/PE resources. Deterministic review-only ZIP SHA256
+`484b915057f2fd54252ade911ed8f329a92e20321223a79c172053670da0e7eb`
+passes 2.6's actual installer, tamper, rollback, secret-independent configuration
+preservation and explicit signature/metadata gates. Reco+ **still cannot be
+selected** from the active Nix manifest, pending real Jellyfin, Seerr, first-boot,
+restart, and multi-user performance acceptance. No container/HAOS/TV was touched.
+
+New local validation: 93 general + 54 experience + 31 subtitle Python tests
+pass; `bash media_stack/local-plugin-ci.sh` performs both hardened artifact
+SHA256/CLR audit gates. Real Nix/Docker/WebKit and source-compiled native runtime
+integration remain unverified; offline signature success is not a release gate.

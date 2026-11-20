@@ -37,7 +37,7 @@ jobs:
       - name: Prove the source and patch are approved
         run: |
           [[ "$(git -C third_party/je rev-parse HEAD)" == '321701aeb2f27eee5d9514a8ec8ce87b90074247' ]]
-          printf '%s  %s\n' 'e4de9f5983bf7709f9f090c88c7b9baa89e49e8a193d2c086e107392ab424be1' \
+          printf '%s  %s\n' '35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309' \
             media_stack/sso/experience/patch_je_server_only.py | sha256sum -c -
           python3 media_stack/sso/experience/patch_je_server_only.py third_party/je
       - name: Compile pinned server-only DLL
@@ -76,3 +76,4 @@ jobs:
         run: |
           python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -q
           python3 -m unittest discover -s media_stack -p 'test_*.py' -q
+          python3 -m unittest discover -s media_stack/experiments/subtitles -p 'test_*.py' -q

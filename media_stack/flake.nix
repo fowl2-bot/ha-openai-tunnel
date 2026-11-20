@@ -93,6 +93,12 @@
       # This opt-in server-only JE build is source-attested. Sealing the
       # Jellyfin-owned XML happens *before runit*, never after its first HTTP
       # response. The patched assembly has no browser injection registrations.
+      # 2.3's exact-library onboarding runs with root-only Supervisor
+      # options; no other service receives provider secrets or admin token.
+      subtitleOnboarding = pkgs.writeShellScriptBin "media-stack-subtitle-onboarding" ''
+        exec ${pkgs.python3}/bin/python3 ${./experiments/subtitles/onboarding.py} "$@"
+      '';
+
       jePreboot = pkgs.writeShellScriptBin "media-stack-je-preboot" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/experience}/preboot.py "$@"
       '';
@@ -215,6 +221,9 @@
         umask 0027
         ${bootstrap}/bin/media-stack-bootstrap
         ${lib.optionalString ssoPrototype ''
+          # Before any Jellyfin plugin starts, reject missing intro allowlists
+          # and malformed credential/metadata options without side effects.
+          ${subtitleOnboarding}/bin/media-stack-subtitle-onboarding --validate-options
           # Fail closed before starting Jellyfin; only the SSO preview gets
           # plugin artifacts and their additional Nix store closure.
           MEDIA_STACK_PLUGIN_BUNDLES=${pinnedPluginManifest} \
@@ -293,7 +302,7 @@
           bootstrap configurator overview (launcher ssoPrototype)
         ] ++ lib.optionals ssoPrototype [
           pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun jellyfinViewerSetup
-          pluginManager seerrKeySetup jePreboot jeConfigure jellyfinBooksSetup
+          pluginManager seerrKeySetup jePreboot jeConfigure jellyfinBooksSetup subtitleOnboarding
         ];
 
         extraCommands = ''

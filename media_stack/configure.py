@@ -173,7 +173,8 @@ def initialize_web_logins() -> None:
 
 
 
-def ensure_bootstrap_helper(command: str, label: str, *, attempts: int = 5) -> None:
+def ensure_bootstrap_helper(command: str, label: str, *, attempts: int = 5,
+                            args: tuple[str, ...] = ()) -> None:
     """Retry idempotent local bootstrap when APIs first become responsive.
 
     Jellyfin may answer /System/Info/Public before authenticated endpoints
@@ -182,7 +183,7 @@ def ensure_bootstrap_helper(command: str, label: str, *, attempts: int = 5) -> N
     of times and leave its existing fail-closed validation unchanged.
     """
     for attempt in range(1, attempts + 1):
-        result = subprocess.run([command], timeout=45, check=False)
+        result = subprocess.run([command, *args], timeout=45, check=False)
         if result.returncode == 0:
             return
         if attempt == attempts:
@@ -231,6 +232,14 @@ def main() -> int:
             # Seerr adapter. Read both credentials from root-private files;
             # never persist or print the transient Jellyfin admin token.
             plugins = json.loads((DATA / 'options.json').read_text()).get('plugins', [])
+            # Explicit per-library policies only; no broad subtitle/segment
+            # scan or metadata refresh on a freshly adopted library.
+            options = json.loads((DATA / 'options.json').read_text())
+            if any(options.get(key) for key in (
+                    'subtitle_libraries', 'intro_libraries',
+                    'metadata_collections_libraries', 'opensubtitles_username')):
+                ensure_bootstrap_helper('/bin/media-stack-subtitle-onboarding',
+                                        'Opt-in subtitle/intro metadata onboarding', attempts=3, args=('--apply',))
             if 'jellyfin-enhanced' in plugins:
                 ensure_bootstrap_helper("/bin/media-stack-je-configure",
                                         "Jellyfin Enhanced server-only Seerr configuration")
