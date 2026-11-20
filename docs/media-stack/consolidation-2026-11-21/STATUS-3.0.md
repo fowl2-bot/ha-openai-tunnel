@@ -1,10 +1,19 @@
-# Media Stack 3.0 Release & Integration status
-Updated: 2026-11-21 10:38 AEDT
+# Media Stack 3.0 — Release & Integration status
+Updated: 2026-11-21 10:39 AEDT
 Branch: work/media-3.0-release; remote dawnha.
 Worktree: /data/workspace/haos-media-3.0-release.
-State: Fresh successor checkout from coordinator consolidation efe6fd9.
-Previous combined host suite 251 tests PASS, JE/Reco+ offline audit PASS;
-no fresh native Jellyfin/Nix/WebKit or device acceptance yet.
-Priority: wait for 2.3 and 2.6 FINAL handoffs; eliminate first-load
-TheIntroDB policy risk; establish exact-head isolated runtime testing.
-Feature-complete preview before deployment; no live changes.
+State: Successor checkout created at 3ce5e5e from 2.0 handoff
+efe6fd9. Fresh successor host tests verified:
+- bash media_stack/local-ci.sh — 251 Python tests PASS
+  (133 core, 56 experience, 6 Books, 35 subtitles, 21 Tizen);
+  shell syntax/whitespace PASS.
+- bash media_stack/local-plugin-ci.sh — PASS (host-only).
+- python3 media_stack/plugins/release_audit.py — PASS for
+  JE source/CLR and review-only non-selectable Reco+.
+No Nix/Docker/native Jellyfin/Seerr/WebKit/iOS/TV acceptance yet.
+Legacy 2.1–2.6 FINAL-HANDOFF-2026-11-21.md files requested via
+coordinator outbox, NOT YET RECEIVED; do not claim retirement done.
+First implementation priority: TheIntroDB first-boot unrestricted
+upstream default policy. Then establish isolated runner and complete
+all gates in RELEASE-GATES.md. Feature-complete preview first;
+no live HAOS/device/release changes authorized.
