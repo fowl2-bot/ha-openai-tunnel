@@ -1,8 +1,7 @@
 # Media Stack — current coordinator status
-Updated: 2026-11-20 00:32 AEDT
-Branch: work/media-integration-2026-11-19, remote dawnha.
-Integrated: Tizen f4be3a2 (offline WGT digest), experience 63a771c (audited CLR resources/JE and Reco+ packaging), profiles afef7f2 (HA Web session revocation and impersonation guards); other existing worker changes previously integrated.
-Host suite: 123 core + 55 experience + 6 books + 30 subtitles + 21 Tizen = 235 Python tests; shell syntax checks green.
-Release BLOCKED: JE vendored archive patch e4de9f59 differs from hardened 35392ddd; 2.1 resource audit found embedded browser metadata in old assembly; actual rebuild and Nix/Docker/Jellyfin/WebKit verification outstanding.
-Fail-closed offline gate: python3 media_stack/plugins/release_audit.py currently exits 1 as expected.
-No live HAOS, TV or iOS changes; no release, GitHub Actions, origin push or main merge.
+Updated: 2026-11-20 16:43 AEDT
+Branch: work/media-integration-2026-11-19; remote dawnha.
+Integrated: 2.6 f0776d0 hardened JE 12.16 (bundle SHA256 08575302...) and review-only Reco+ (SHA256 484b9150...). Previous 2.1/2.2/2.3/2.4/2.5 changes retained.
+Local integration: 130 core + 56 experience + 6 books + 31 subtitles + 21 Tizen = **244 Python tests PASS**, bash syntax PASS. local-plugin-ci.sh PASS. release_audit.py PASS for JE source/CLR attestation and Reco+ read-only candidate.
+New: exact-opt-in TheIntroDB restart smoke retained; sealed root-owned 0600 Docker options fixture to satisfy strict startup preflight, preserving audiobook opt-in and native administrator-token isolation.
+Release still BLOCKED on missing Nix/Docker/Jellyfin 12.4, Seerr native rights, WebKit, real device tests and explicit approval. Do not enable Reco+ or default intro scans. No live HAOS, TV or iOS changes, no release/main merge/GitHub Actions.
