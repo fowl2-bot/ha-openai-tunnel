@@ -37,7 +37,7 @@
       "guid": "f69e946a-4b3c-4e9a-8f0a-8d7c1b2c4d9b",
       "version": "12.16.0.0",
       "target_abi": "12.0.0.0",
-      "sha256": "91ed7d7576e84fdf9a7c4b17ec43910b6a8ddeb51864397d6c913acb2cf08836",
+      "sha256": "08575302182128f95944897d9bd83ca087ea0cc4e606e37870f974ccba8ad660",
       "local_archive": "./plugins/vendor/je-server-only-12.16.0.0.zip",
       "web_injection": false,
       "variant": "reviewed-server-only",

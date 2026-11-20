@@ -91,9 +91,9 @@ class PluginCatalogTests(unittest.TestCase):
                     plugin_runtime.run('verify', options, bundles, data=data)
 
     def test_no_unpinned_recommendation_engine_or_web_script_in_active_catalog(self):
-        # The 2.1 build recipe is present, but no source-attested DLL pair is
-        # available in DawnHA's local store to establish an immutable SHA256.
-        # Never silently fall back to official web-injecting Reco+ binaries.
+        # The source-attested Reco+ candidate is staged in plugins/candidates,
+        # but never exposed in the active Nix image manifest without genuine
+        # Jellyfin runtime + restart acceptance. No official Web-injecting DLL.
         self.assertNotIn('recoplus-server-only', self.known)
         self.assertNotIn('recoplus', self.known)
         review = HERE / 'sso/experience/package_recoplus_server_only.py'
@@ -104,19 +104,59 @@ class PluginCatalogTests(unittest.TestCase):
         # Runtime archive cannot be inferred from a 2.1 CI recipe alone.
         self.assertFalse((HERE / 'plugins/vendor/recoplus-server-only-1.0.42.0.zip').exists())
 
-    def test_new_je_resource_removal_patch_remains_review_only(self):
-        # 2.1 tightened the source patch after the last attested JE ZIP was
-        # built. We retain the existing verified artifact until an independent
-        # .NET build proves the new assembly digest and resource audit.
-        candidate = HERE / 'sso/experience/candidates/patch_je_server_only_v2.py'
-        self.assertEqual(hashlib.sha256(candidate.read_bytes()).hexdigest(),
-                         '35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309')
-        original = HERE / 'sso/experience/patch_je_server_only.py'
-        self.assertNotEqual(candidate.read_bytes(), original.read_bytes())
-        self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), PINNED_PATCH)
-        self.assertIn('EmbeddedResource', candidate.read_text())
-        self.assertEqual(hashlib.sha256(self.bundle.read_bytes()).hexdigest(),
-                         self.known['jellyfin-enhanced']['sha256'])
+    def test_je_hardened_source_patch_has_live_compiled_resource_attestation(self):
+        from clr_assets import audit_server_only, ManagedAssemblyError
+        from release_audit import check_je_attestation
+        assert PINNED_PATCH == '35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309'
+        patch = HERE / 'sso/experience/patch_je_server_only.py'
+        self.assertEqual(hashlib.sha256(patch.read_bytes()).hexdigest(), PINNED_PATCH)
+        self.assertIn('EmbeddedResource', patch.read_text())
+        with zipfile.ZipFile(self.bundle) as z:
+            dll = z.read('Jellyfin.Plugin.JellyfinEnhanced.dll')
+        details = audit_server_only(dll, require_json=True)
+        self.assertGreater(details['json_names'], 0)
+        old = HERE / 'sso/experience/candidates/patch_je_server_only_v2.py'
+        self.assertEqual(patch.read_bytes(), old.read_bytes())
+        result = check_je_attestation(HERE / 'plugins/manifest.json', patch, self.bundle)
+        self.assertEqual(result['je_bundle_sha256'], self.known['jellyfin-enhanced']['sha256'])
+
+
+    def test_reco_source_attested_candidate_is_not_boot_selectable(self):
+        from clr_assets import audit_server_only
+        from zipfile import ZipFile
+        base = HERE / 'plugins/candidates'
+        lock = json.loads((base / 'recoplus-server-only-plugin.lock.json').read_text())
+        artifact = base / 'recoplus-server-only-1.0.42.0.zip'
+        provenance = json.loads((base / 'recoplus-server-only.provenance.json').read_text())
+        self.assertEqual(lock['plugins'][0]['archive'], 'REBASE_REQUIRED_AFTER_SHA256_VERIFICATION')
+        self.assertNotIn(lock['plugins'][0]['slug'], self.known)
+        self.assertEqual(hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                         lock['plugins'][0]['sha256'])
+        self.assertEqual(provenance['upstream_commit'],
+                         '88570cfa9a2184be4328b2417e4056803849cb1b')
+        self.assertEqual(provenance['source_patch_sha256'],
+                         hashlib.sha256((HERE / 'sso/experience/patch_recoplus_server_only.py').read_bytes()).hexdigest())
+        with zipfile.ZipFile(artifact) as archive:
+            self.assertEqual(set(archive.namelist()), {
+                'meta.json', 'Jellyfin.Plugin.RecoPlus.dll', 'RecoPlus.Engine.dll'})
+            for filename, field in (('Jellyfin.Plugin.RecoPlus.dll', 'plugin_sha256'),
+                                    ('RecoPlus.Engine.dll', 'engine_sha256')):
+                raw = archive.read(filename)
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), provenance[field])
+                audit_server_only(raw)
+        self.assertEqual(lock['plugins'][0]['web_injection'], False)
+        self.assertEqual(lock['server_abi'], '12.4.0.0')
+
+    def test_je_deterministic_archive_reconstructs_from_embedded_attestation(self):
+        with zipfile.ZipFile(self.bundle) as z:
+            binary = z.read('Jellyfin.Plugin.JellyfinEnhanced.dll')
+        rebuilt = pack(binary,
+                       (HERE/'sso/experience/patch_je_server_only.py').read_bytes(),
+                       {'variant':'media-stack-server-only-ci-not-production',
+                        'upstream_commit':PINNED_SOURCE,
+                        'assembly_sha256':PINNED_ASSEMBLY,
+                        'source_patch_sha256':PINNED_PATCH})
+        self.assertEqual(self.bundle.read_bytes(), rebuilt)
 
     def test_critical_startup_order_and_preview_only_onboarding(self):
         nix = (HERE / 'flake.nix').read_text()

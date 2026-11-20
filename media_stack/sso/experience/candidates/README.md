@@ -1,29 +1,34 @@
-# Reviewed upstream patch pending binary attestation
+# JE v2 source hardening record
 
-`patch_je_server_only_v2.py` is 2.1's later hardened JE 12.16 source transform
-from `dawnha/work/media-experience`, exact SHA256
+The reviewed 2.1 source patch `patch_je_server_only_v2.py` is now **identical** to
+the active `../patch_je_server_only.py`, SHA256
 `35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309`.
-It additionally removes compiled browser-facing resources rather than merely
-blocking injection middleware, script routes and Web page registration.
+Rebuilt twice from upstream commit `321701aeb2f27eee5d9514a8ec8ce87b90074247`
+with .NET SDK 10.0.404, Jellyfin target jf12, RestoreLockedMode=true,
+maxcpucount:1, no shared compiler. Identical DLL SHA256
+`2ebf8acd8a78bc0455f75500513729a01143ebd5b89a18e8405fec399ad1753f`.
+The deterministic vendored ZIP is separately pinned in the runtime manifest.
+The CLR metadata scanner excludes browser JS/HTML and retains server-required
+JSON; full Jellyfin 12.4 load/Seerr and WebKit runtime acceptance remains required.
 
-**Do not replace** `../patch_je_server_only.py` with this file while the active
-`plugins/vendor/je-server-only-12.16.0.0.zip` is unchanged. That ZIP is pinned
-to the earlier patch SHA256 `e4de9f5983bf7709f9f090c88c7b9baa89e49e8a193d2c086e107392ab424be1`
-and tested DLL digest. Switching either without rebuilding and independently
-validating the native assembly breaks provenance and fail-closed guarantees.
+Reco+ `1.0.42.0` source patch remains pinned to upstream
+`88570cfa9a2184be4328b2417e4056803849cb1b` and reviewed patch SHA256
+`440423dc339a2e627884e0407f009562a5beac609284e1cfd2e429dac5e7910f`.
+Compiled twice from the pinned source under the isolated DawnHA .NET 10.0.404
+SDK, targeting Jellyfin 12.4.0 with single-worker MSBuild and exact patch SHA.
+Both resulting assemblies were byte-identical. Reviewed native DLL SHA256s:
 
-DawnHA has no .NET SDK, Nix or Docker. Once an isolated build host is available,
-rebuild from the reviewed source commit, audit the managed resources, compare
-repeated builds, install into disposable Jellyfin 12.4, retest first-response
-script denial, sealed XML, Seerr permissions and restart; commit a new
-immutable ZIP SHA256 only after all checks. Keep the current runtime pinned
-and browser injection disabled in the meantime.
+- `Jellyfin.Plugin.RecoPlus.dll`: `94e152bd38a18a88e874e0b1432b4add0ecebcd63bac80d50c38fe37a6e65ff8`
+- `RecoPlus.Engine.dll`: `62cae7db8d3ffe3772af5524e6eb10d5a1070e2dc2829a82a5e8d8e15293d665`
+- Review ZIP: `484b915057f2fd54252ade911ed8f329a92e20321223a79c172053670da0e7eb`
 
-Reco+ `1.0.42.0` is similarly staged as a **source-patched, review-only**
-package recipe (`../package_recoplus_server_only.py`), pinned to upstream
-`88570cfa9a2184be4328b2417e4056803849cb1b` and the exact reviewed
-source patch SHA256 `440423dc339a2e627884e0407f009562a5beac609284e1cfd2e429dac5e7910f`.
-It removes the default Reco+ Web injection path. The compiled Reco+ plugin and
-engine DLLs are **not available** in DawnHA, so no runnable ZIP or SHA256
-has been admitted to the Nix manifest. This deliberately prevents users from
-selecting an unreviewed or incomplete plugin.
+The deterministic two-DLL bundle, source provenance and non-portable lock with
+`REBASE_REQUIRED_AFTER_SHA256_VERIFICATION` are staged only in
+`plugins/candidates/`. Both compiled .NET assemblies pass independent CLR
+metadata audits, while the .NET resource inspector separately confirms no
+embedded JS/HTML resource. The real 2.6 installer passes offline SHA256,
+install, tamper rejection, disable/reinstall, rollback and configuration
+persistence tests. **Reco+ remains absent from the active Nix plugin manifest**
+until disposable Jellyfin native API, Seerr integration, performance, and
+first-start/restart checks pass. No official web-injecting Reco+ binary may
+enter the runtime manifest.

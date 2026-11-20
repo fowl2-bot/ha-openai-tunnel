@@ -9,6 +9,7 @@ import unittest
 from zipfile import ZipFile
 
 from je_seerr import ExperienceError
+from test_clr_assets import fake_managed_assembly
 from package_recoplus_server_only import (
     SOURCE_COMMIT, VERSION, GUID, PLUGIN, ENGINE, ABI, VARIANT, package,
 )
@@ -21,8 +22,8 @@ class RecoPackageTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.plugin = self.root / PLUGIN
         self.engine = self.root / ENGINE
-        self.plugin.write_bytes(b'MZ' + b'synthetic native plugin binary')
-        self.engine.write_bytes(b'MZ' + b'synthetic recommendation engine')
+        self.plugin.write_bytes(fake_managed_assembly(['RecoPlus.Plugin']))
+        self.engine.write_bytes(fake_managed_assembly(['RecoPlus.Engine']))
         self.patch = Path(__file__).with_name('patch_recoplus_server_only.py')
         self.provenance = self.root / 'provenance.json'
         self.record = {
@@ -69,14 +70,23 @@ class RecoPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ExperienceError, 'mismatch'):
             self.build()
 
-    def test_forged_self_consistent_source_patch_is_refused(self):
-        attacker_patch = self.root / 'source-patch.py'
-        attacker_patch.write_text('pretend this removes browser injection')
+    def test_valid_digest_provenance_cannot_authorize_embedded_browser_html(self):
+        from test_clr_assets import fake_managed_assembly
+        self.plugin.write_bytes(fake_managed_assembly([
+            'RecoPlus.Plugin', 'Jellyfin.Plugin.RecoPlus.Web.configPage.html']))
+        self.record['plugin_sha256'] = hashlib.sha256(self.plugin.read_bytes()).hexdigest()
+        self.provenance.write_text(json.dumps(self.record))
+        with self.assertRaisesRegex(ExperienceError, 'browser JS/HTML'):
+            self.build()
+
+    def test_forged_self_consistent_patch_is_refused(self):
+        evil = self.root / 'unreviewed-patch.py'
+        evil.write_text('fake browser safety transform')
         record = dict(self.record)
-        record['source_patch_sha256'] = hashlib.sha256(attacker_patch.read_bytes()).hexdigest()
+        record['source_patch_sha256'] = hashlib.sha256(evil.read_bytes()).hexdigest()
         self.provenance.write_text(json.dumps(record))
         with self.assertRaisesRegex(ExperienceError, 'mismatch'):
-            package(self.plugin, self.engine, self.provenance, attacker_patch)
+            package(self.plugin, self.engine, self.provenance, evil)
 
     def test_symlink_and_hardlink_rejected(self):
         link = self.root / 'reused-engine.dll'
