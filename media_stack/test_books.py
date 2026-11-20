@@ -76,6 +76,38 @@ class BooksProvisioningTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
         self.assertEqual(sample.read_bytes(), b"owned-book-original-data")
 
+    def test_existing_matching_library_restores_only_missing_empty_folder(self):
+        api = FakeBooksAPI([self.library])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(books.ensure_books_library(self.root, api, manage_ownership=False),
+                         "existing Books library preserved; missing folder restored")
+        self.assertTrue(self.path.is_dir())
+        self.assertEqual(self.path.stat().st_mode & 0o7777, 0o2775)
+        self.assertEqual([call[0] for call in api.calls], ["GET"])
+        self.assertEqual(books.ensure_books_library(self.root, api, manage_ownership=False),
+                         "existing Books library preserved")
+
+    def test_malformed_api_response_fails_closed_before_folder_creation(self):
+        for listing in (None, {}, [42], [None], ["Audiobooks"]):
+            with self.subTest(listing=listing):
+                def bad_listing(method, path, payload=None, expected=(200,)):
+                    return listing
+                with self.assertRaisesRegex(books.BooksError, "Malformed"):
+                    books.ensure_books_library(self.root, bad_listing, manage_ownership=False)
+                self.assertFalse(self.path.exists())
+
+    def test_post_create_listing_must_be_valid(self):
+        class FailingReadback:
+            calls = 0
+            def __call__(self, method, path, payload=None, expected=(200,)):
+                if method == "GET":
+                    self.calls += 1
+                    return [] if self.calls == 1 else None
+                return None
+        with self.assertRaisesRegex(books.BooksError, "Malformed"):
+            books.ensure_books_library(self.root, FailingReadback(), manage_ownership=False)
+        self.assertTrue(self.path.is_dir())  # only additive empty folder; no deletion
+
     def test_collision_name_other_location_fails_without_filesystem_write(self):
         api = FakeBooksAPI([{"Name": "Audiobooks", "CollectionType": "books", "Locations": ["/other/books"]}])
         with self.assertRaisesRegex(books.BooksError, "differs"):
