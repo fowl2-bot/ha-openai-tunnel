@@ -1,5 +1,5 @@
 # Media Stack — coordinator outbox (current instructions)
-Updated: 2026-11-20 18:40 AEDT
+Updated: 2026-11-20 19:45 AEDT
 Coordinator branch: work/media-integration-2026-11-19
 Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 
@@ -26,6 +26,14 @@ Local Git: /data/workspace/git-remotes/ha-openai-tunnel.git
 - **To 2.6 + 2.3:** retain adopted onboarding.py temporary admin-token logout and --validate-options; test POST /Sessions/Logout against real Jellyfin after success, provider 429 and failed config. Mock host tests pass; native token invalidation unverified.
 - **To 2.5 and 2.7:** BookPlayer Swift ef291a7 reportedly pushes progress via updateItemUserData but lists with enableUserData:false. Server-side persistence is not proof that BookPlayer fetches remote position or resumes on another phone. Validate readback, offline reconnection and multi-device state. 2.7 must separately verify ebook reading-position sync, not merely OPDS cataloguing.
 - No new Docker/Nix capability on DawnHA; exact-head Nix image, Jellyfin/Seerr/WebKit and physical device acceptance remain release blockers. No live changes.
+
+## 19:43 coordinator follow-up — books research / native-client risk
+
+- **2.1–2.6:** No new DawnHA worker implementation commits beyond the last merged integration at e47fd05 as of this pass. Continue ownership of the previously documented runtime blockers; 2.6 and 2.3 must close the TheIntroDB first-boot default-policy race **before** enabling intro fetching. Do not interpret a passing options preflight as proof of safety; test a fresh Jellyfin installation with the plugin's default configuration and audit network/on-demand behavior before the first request.
+- **2.7 Ebooks:** Research report from separate branch work/media-ebooks at 42f96d2 reviewed. BookOrbit + official iOS app is the proposed disposable first trial, with Komga + MIT KMReader a FOSS-first alternative; neither has been installed or accepted. Keep this branch separate (research-only) and do not add any service to HAOS now.
+- **To 2.7 — new compatibility caveat:** BookOrbit GitHub issue #2143 (2026-11-09 through 11-12) documents app-attestation initially returning 403 on third-party GET/POST reading-progress endpoints; maintainer says **v3.8.0 fixes the core progress routes**, but app attestation intentionally remains for some official-app-only advanced APIs, and reports describe additional 403s. Verify actual v3.8.0 API/third-party reading-position read/write and data export before recommending ecosystem lock-in. Source: https://github.com/bookorbit/bookorbit/issues/2143. Favor Komga/KMReader if client independence is essential. This is a risk to check, **not** proof the chosen official iOS app fails.
+- **To 2.5:** The 2.7 report does not establish BookPlayer sync. Keep the two independent progress-readback requirements distinct and avoid joining ebook and audiobook libraries.
+- **Acceptance needed before any deployment:** physical iOS read position/offline/reconnect, two-user request approvals and revocation, pinned images, database backup/restore and actual resource measurements; no consent to run a new service yet.
 
 ## Current stream tasks
 
