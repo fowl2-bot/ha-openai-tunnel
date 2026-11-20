@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-from urllib.parse import quote
 
 OPEN_SUBTITLES_GUID = '4b9ed42f-5185-48b5-9803-6ff2989014c4'
 INTRODB_GUID = 'c9e41b95-63e4-45e2-9db6-b83df21ae5e7'
@@ -168,6 +167,19 @@ class Jellyfin:
         if not isinstance(user, dict) or not isinstance(value(user, 'Policy'), dict) or value(value(user, 'Policy'), 'IsAdministrator') is not True:
             raise OnboardingError('Jellyfin provisioning account lacks administrator permissions')
 
+    def logout(self):
+        """Revoke the temporary admin token, including after failed preflights.
+
+        Jellyfin 12 implements POST /Sessions/Logout using the session
+        manager's Logout(token); merely discarding the token leaves a live
+        administrator session on the server.
+        """
+        if self.token is not None:
+            try:
+                self.request('POST', '/Sessions/Logout', expected=(204,))
+            finally:
+                self.token = None
+
 
 def library_map(client):
     records = client.request('GET', '/Library/VirtualFolders')
@@ -320,8 +332,15 @@ def main():
         if not 16 <= len(secret) <= 512:
             raise OnboardingError('invalid local Jellyfin admin credentials')
         client = Jellyfin(args.port, secret)
-        client.authenticate()
-        print(json.dumps(configure(client, choices, apply=args.apply), sort_keys=True))
+        try:
+            client.authenticate()
+            result = configure(client, choices, apply=args.apply)
+        finally:
+            # The admin token is never persisted. Revoke it server-side even
+            # if validation, plugin setup or library changes fail. A logout
+            # failure is an error: the server might still hold a valid token.
+            client.logout()
+        print(json.dumps(result, sort_keys=True))
         return 0
     except (OnboardingError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         # Secret values can only arrive from a user-provided file. Never echo

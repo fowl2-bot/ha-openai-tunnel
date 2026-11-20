@@ -230,3 +230,26 @@ configuration, sidecar checks and restart tests. The packaging workstream
 still needs to add an allowlisted TheIntroDB artifact and invoke this script
 from the preview's root-only provisioner; this branch deliberately does not
 claim the six-app install path is already integrated.
+
+### Temporary Jellyfin administrator session lifecycle (2026-11-20)
+
+The provisioning helper creates a transient Jellyfin administrator token through
+`/Users/AuthenticateByName` because these backend endpoints require elevation.
+It now revokes that token using Jellyfin 12's authenticated
+`POST /Sessions/Logout` **even if** provider login validation, plugin state or
+library updates fail. Jellyfin 12's SessionController passes the caller's token
+to `SessionManager.Logout()`. A rejected logout fails the helper rather than
+claiming an administrator token was revoked; the token is still cleared in
+process memory. The endpoint and mock contract are covered by the four new
+regression tests, including the actual `main()` success and HTTP 429 paths.
+
+**2.6 adoption:** the preview branch has its own `--validate-options`
+preflight additions to `onboarding.py`; retain those when backporting the
+`Jellyfin.logout()` method and `main()` `try/finally` session cleanup. Rerun
+real disposable Jellyfin and full preview CI when Docker/Nix are available.
+Host-only mocks do not prove real Jellyfin token revocation. Also validate
+whether TheIntroDB can act on a fresh plugin install *before* the post-start
+whitelist is applied: its upstream default config has empty library filters
+and enables on-demand fetching. The preboot option check by itself may not
+close that interval. Do not assume the runtime startup is fail-closed without
+an exact-head test or explicit pre-start policy enforcement.
