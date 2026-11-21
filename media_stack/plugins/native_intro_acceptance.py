@@ -56,7 +56,8 @@ def boot(name):
     log_file=ROOT/f'{name}.stdout.log'
     ready=False
     with open(log_file,'wb') as f:
-        p=subprocess.Popen(args,env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+        p=subprocess.Popen(args,env=env,stdout=f,stderr=subprocess.STDOUT,
+                           cwd=ROOT,start_new_session=True)
         try:
             start=time.monotonic()
             http_failures=0

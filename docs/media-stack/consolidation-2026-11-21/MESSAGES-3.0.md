@@ -21,3 +21,12 @@ continue 3.1 identity/Seerr/JE/Reco+ acceptance independently and coordinate
 promotion by explicit reviewed branch SHAs only. 3.2 remains deferred pending
 an approved full preview and physical client permission. No release or live
 HAOS changes authorized.
+
+Supplement to coordinator: SOURCE-safe TheIntroDB 3.0 at `74d520c` now has
+an additional **real Jellyfin 12.4 Media Segment Scan** negative control on
+synthetic film: empty, malformed and partially valid library IDs with
+on-demand/anonymous-usage flags forced true, DEBUG logs confirming actual
+plugin provider invocation, 3/3 scan `Completed`, 0 unscoped segments,
+network egress impossible. `native_intro_segment_probe.py` and
+`THEINTRODB-SAFETY.md` contain reproduction. Please review ISSUE-12
+first-load safety separately from still-blocked feature-complete release.

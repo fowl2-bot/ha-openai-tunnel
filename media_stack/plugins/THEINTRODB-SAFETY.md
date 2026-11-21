@@ -126,15 +126,62 @@ unshare -Urn python3 media_stack/plugins/native_intro_acceptance.py native
 python3 media_stack/plugins/native_intro_acceptance.py verify
 ```
 
+## Native controlled Media Segment Scan — actual provider path
+
+A second reproducible acceptance script, `native_intro_segment_probe.py`,
+exercises the **real** media segment provider API, not just configuration
+loads. It creates a synthetic four-second MP4 in private scratch with the
+verified offline Jellyfin FFmpeg (fixture SHA256
+`63b843509861764de0f3de6fa2f5dfe69f03d40238f74fcb4aba60a044e0d933`),
+then creates a disposable Jellyfin admin (random secret, scratch `0600`,
+never printed or committed), completes first-run setup, creates one movie
+library and indexes an identifiable real Movie. The admin logs out via
+`POST /Sessions/Logout` after each test. No household files or secrets.
+
+**2026-11-22 reproducible exact test:** the four phases `bootstrap`,
+`empty`, `invalid`, and `partial` all passed using the pinned native Jellyfin
+12.4 and source-patched TheIntroDB 1.3.1.0. The film had Jellyfin item ID
+`4223fb6523cb488a357be80d8e5f1ca2`. Before *each* of three invalid
+scans, the persisted TheIntroDB XML was deliberately set to
+`EnableOnDemandFetch=true`, `EnableAnonymousUsageReporting=true`, and a
+nonempty show filter; `SelectedLibraryIds` was respectively empty,
+`not-a-guid`, and `valid-guid,not-a-guid`. Authenticated plugin configuration
+confirmed all invalid inputs persisted. The script made a real API
+`POST /ScheduledTasks/Running/{id}` (204), polled native **Media Segment Scan**
+to `Completed`, and verified `/MediaSegments/{itemId}` returned HTTP 200
+with **zero segments**. Jellyfin DEBUG logs verified that its real
+`TheIntroDbSegmentProvider.GetMediaSegments` method was invoked with that
+exact item ID each time. Source MP4 SHA256 unchanged and managed plugin
+verified afterward. The user+network namespace blocked all outbound packets
+in every run. This exercises and falsifies an actually invoked scan path;
+it does not require pretending a plugin-only unit test is a native scan.
+
+To reproduce after staging the plugin with `native_intro_acceptance.py setup`,
+use the **same scratch environment variables** shown above, and a fresh
+`native-intro-*` fixture. Run:
+
+```sh
+unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py bootstrap
+for scope in empty invalid partial; do
+  unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py "$scope"
+done
+python3 media_stack/plugins/native_intro_acceptance.py verify
+```
+
+The scanner's safe negative output is **not** a positive, nonempty skip-intro
+segment. That requires a validated library GUID, actual provider metadata,
+and observing attempted egress to the legitimate backend with explicit test
+permission; keep the remaining release gate open.
+
 ## Remaining release gates — NOT approved for release
 
-- Capture a **real seeded, identified episode** with valid selected library
-  GUID and nonempty `/MediaSegments/{itemId}` from TheIntroDB after an
-  explicitly controlled scanner request; verify **zero attempted** unscoped
-  external fetches on actual item events and scans using an observing egress
-  proxy or network trace, including error/429/restore/upgrade paths. A
-  no-network namespace proves no successful outbound requests, not that
-  all application-layer attempts are absent.
+- Capture an **authorized seeded, metadata-identified episode** with a valid
+  selected library GUID and **nonempty** `/MediaSegments/{itemId}` from the
+  real backend after a controlled scan. Observe attempted network calls
+  (not just impossible successful egress) on on-demand item events,
+  429/error, upgrade/restore and valid/invalid scopes with a recording
+  proxy or trace. The three invalid native scanner paths above pass, but
+  the namespace alone is not proof of zero attempted DNS/API calls.
 - Run the entire exact-head Nix/HAOS **six-service** isolated image with
   Seerr, JE JSON/no-JS, Reco+ controlled candidate, first HTTP, restart,
   rollback, backup, full scoped subtitles, SSO rights, and WebKit. The

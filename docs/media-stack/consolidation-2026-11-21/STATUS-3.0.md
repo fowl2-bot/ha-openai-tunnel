@@ -93,3 +93,28 @@ Reproduce artifacts/procedures: `media_stack/plugins/THEINTRODB-SAFETY.md`;
 new source-level/package/runtime test harnesses are on this owned branch.
 Transient server/FFmpeg/private apt libraries and native run logs are scratch
 outside Git. Preserve full resource safety and ownership with 3.1.
+
+### Follow-up: actual native scanner with synthetic media (2026-11-22)
+
+Committed core safety checkpoint: `74d520c31d54ef377f6aeaa772250aa2638a6877`.
+Added reusable `media_stack/plugins/native_intro_segment_probe.py`, run on
+same disposable portable Jellyfin 12.4/FFmpeg in `unshare -Urn`. Synthetic
+four-second MP4 SHA256 `63b843509861764de0f3de6fa2f5dfe69f03d40238f74fcb4aba60a044e0d933`;
+one movie library and Jellyfin item `4223fb6523cb488a357be80d8e5f1ca2`.
+Native first-run wizard and per-test admin auth via private random scratch
+password; every session logged out. Bootstrap plus **three real native Media
+Segment Scan executions**: empty/invalid/mixed partially valid persisted
+library GUIDs, both unsafe toggles explicitly true, show-only filter nonempty.
+All three `POST /ScheduledTasks/Running/{taskId}` returned 204; task result
+`Completed`; `/MediaSegments/{itemId}` returned HTTP 200 with zero segments;
+DEBUG log proved `TheIntroDbSegmentProvider.GetMediaSegments` ran for the
+actual item. No synthetic source mutation, no external namespace route,
+no orphan native processes or repo-scope ASP.NET keys, plugin integrity
+verified after scans. Core patch and ZIP hashes unchanged.
+
+This now supplies **real exercised native provider negative acceptance** for
+ISSUE-12, not only startup or unit tests. Do not interpret it as a positive
+online segment, zero *attempted* DNS on every possible code path, full
+six-service startup or release approval. Remains mandatory: real valid-GUID
+online segment with controlled observing egress, exact-head Nix stack,
+JE/Reco+/Seerr identity, browser and approved physical clients.

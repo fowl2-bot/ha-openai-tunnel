@@ -31,3 +31,11 @@ requests are pending. A Jellyfin portable binary outside the Nix image does
 not pass six-service Nix, JE/Reco+, WebKit, Seerr rights, or device gates.
 Release remains blocked until every row above has its own exact-head and
 user-approved evidence. No change to required features.
+
+Additional ISSUE-12 native negative scanner (2026-11-22): a synthetic movie
+was indexed in real Jellyfin 12.4; the Media Segment Scan task was manually
+started and confirmed `Completed` in **three** malformed whitelist cases,
+with native TheIntroDB provider DEBUG invocation and 0 unscoped segments.
+See `media_stack/plugins/THEINTRODB-SAFETY.md`. This strengthens the
+first-load safety gate but does not complete valid online segment, attempted
+egress observation, or full-stack release gates. **STOP-SHIP unchanged.**
