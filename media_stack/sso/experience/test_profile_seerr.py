@@ -96,6 +96,8 @@ class ProfileSyncTests(unittest.TestCase):
             seerr.accounts[UID_A]['permissions'] = 32  # explicit human grant after import
             second = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         self.assertEqual(second['imported_with_no_permissions'], 0)
+        self.assertEqual(second['preexisting_nonzero_permissions'], 1)
+        self.assertTrue(second['manual_review_required'])
         self.assertEqual(seerr.accounts[UID_A]['permissions'], 32)
         self.assertEqual(sum(method == 'POST' for method, _ in seerr.operations), 1)
 
@@ -113,6 +115,28 @@ class ProfileSyncTests(unittest.TestCase):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         # Detection is not rollback: never promote this disposable helper.
         self.assertEqual(len(seerr.accounts), 2)
+
+    def test_raced_privileged_import_cannot_launder_rights_on_retry(self):
+        seerr = FakeSeerr()
+        original = seerr.call
+        def permissions_changed_before_post(method, path, data=None):
+            if method == 'POST' and path == '/user/import-from-jellyfin':
+                seerr.default = 32
+            return original(method, path, data)
+        seerr.call = permissions_changed_before_post
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'request permissions'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        # A failed POST is not a rollback. Any later read must surface the
+        # unexpectedly privileged accounts for manual review, without writes.
+        self.assertEqual(len(seerr.accounts), 2)
+        self.assertTrue(all(v['permissions'] == 32 for v in seerr.accounts.values()))
+        before = list(seerr.operations)
+        review = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr)
+        self.assertEqual(review['linked'], 2)
+        self.assertEqual(review['preexisting_nonzero_permissions'], 2)
+        self.assertTrue(review['manual_review_required'])
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations[len(before):]))
 
     def test_duplicate_import_response_rejected(self):
         seerr = FakeSeerr()
@@ -135,6 +159,8 @@ class ProfileSyncTests(unittest.TestCase):
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
             result = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         self.assertEqual(result['linked'], 2)
+        self.assertEqual(result['preexisting_nonzero_permissions'], 1)
+        self.assertTrue(result['manual_review_required'])
         self.assertFalse(any(path == '/settings/main' for _, path in seerr.operations))
         self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 

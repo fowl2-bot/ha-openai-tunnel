@@ -28,6 +28,12 @@ class WebIdentityTests(unittest.TestCase):
                     '/jellyfin/Items?UserId=' + A + '&UserId=' + B,
                     '/jellyfin/Users/%25' + '2f' + B,
                     '/jellyfin/%252fUsers%252f' + B,
+                    '/jellyfin/%2555sers/' + B,
+                    '/jellyfin/Users/../Users/' + B,
+                    '/jellyfin/Users/%2e%2e/Users/' + B,
+                    '/jellyfin/Users/a/../../Users/' + B,
+                    '/jellyfin//Users/' + B,
+                    '/jellyfin/Users%5c' + B,
                     'http://elsewhere/jellyfin/Users/' + A,
                     '/other/Users/' + A):
             with self.subTest(uri=uri):

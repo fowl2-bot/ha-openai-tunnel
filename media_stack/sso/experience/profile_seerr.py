@@ -165,6 +165,12 @@ def link_profiles(raw, *, jellyfin, seerr, apply=False):
             raise ExperienceError('Managed Jellyfin user identity or policy changed')
 
     current = _records(seerr)
+    # A previous partial/raced import may have left unexpected privileges.
+    # Never mistake 'already exists' for proof of an authorized human grant.
+    # The root-owned operator must review nonzero existing rights; this helper
+    # preserves them rather than automatically revoking legitimate grants.
+    existing_nonzero = sum(uid in current and current[uid]['permissions'] != 0
+                           for uid, _ in profiles)
     missing = [uid for uid, _ in profiles if uid not in current]
     if missing:
         settings = seerr.call('GET', '/settings/main')
@@ -201,7 +207,9 @@ def link_profiles(raw, *, jellyfin, seerr, apply=False):
             raise ExperienceError('Seerr import was not persisted with zero permissions')
     return {'managed': len(profiles), 'linked': len(profiles) - len(missing),
             'awaiting_link': 0 if apply else len(missing),
-            'imported_with_no_permissions': len(missing) if apply else 0}
+            'imported_with_no_permissions': len(missing) if apply else 0,
+            'preexisting_nonzero_permissions': existing_nonzero,
+            'manual_review_required': existing_nonzero > 0}
 
 
 def main():

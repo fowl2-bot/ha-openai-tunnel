@@ -682,11 +682,16 @@ def _assert_web_request_identity(uri, user_id):
     parsed = urlsplit(uri)
     if parsed.scheme or parsed.netloc or not parsed.path.startswith('/jellyfin/'):
         raise ValueError('Unexpected proxied Jellyfin path')
-    # Reject double-encoded route delimiters: upstream and Jellyfin may
-    # decode at different stages, turning an apparently inert path into /Users.
-    if re.search(r'%25(?:2f|5c)', parsed.path, re.IGNORECASE):
-        raise ValueError('Ambiguous encoded Jellyfin request path')
     path = unquote(parsed.path, errors='strict')
+    # nginx routes using its canonical $uri, while auth_request sees the raw
+    # $request_uri. Both MUST resolve to the same user selector: nginx may
+    # compress //, resolve /../ and decode %XX before forwarding to Jellyfin.
+    # Preserve legitimate one-time-encoded literal '%' in item names (e.g.
+    # /Items/123%25), but reject a second decoding layer such as %2555sers.
+    if (('\\' in path) or '//' in path or
+            any(segment in ('.', '..') for segment in path.split('/')) or
+            re.search(r'%[0-9a-f]{2}', path, re.IGNORECASE)):
+        raise ValueError('Ambiguous Jellyfin request path normalization')
     segments = path.split('/')
     # On /Users routes, avoid path decoders disagreeing about double-encoded
     # aliases; elsewhere ordinary Jellyfin media names may contain '%' safely.
