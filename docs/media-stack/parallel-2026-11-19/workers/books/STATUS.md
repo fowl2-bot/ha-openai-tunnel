@@ -1,11 +1,7 @@
-# Media Stack 2.5 — current status
-Updated: 2026-11-20 18:02 AEDT
-Branch: `work/media-books`; remote: `dawnha` (`/data/workspace/git-remotes/ha-openai-tunnel.git`)
+# Media Stack 2.5 — FINAL FROZEN STATUS
+Updated: 2026-11-21 AEDT
+Own branch: `work/media-books`; push remote: `dawnha`; final handoff file: `docs/media-stack/parallel-2026-11-19/workers/books/FINAL-HANDOFF-2026-11-21.md`.
 
-- Prior tested preview BookPlayer/Books work through `5640c41` is already an ancestor of the coordinator integration branch. Existing validation: pinned disposable Jellyfin 12.4 Quick Connect, M4B/MP3 chapters/authenticated downloads, two individual profiles and distinct progress surviving full server restart, plus packaged six-service SSO image and simulated WebKit (historical CI before GitHub suspension).
-- Current host-only regression: 71 media-stack tests + 6 books contract tests PASS; Bash syntax and whitespace checks PASS. No Nix, Docker, ffmpeg or physical iOS runtime on DawnHA. No new actual HAOS/Jellyfin/iPhone runtime test claimed.
-- This update fixes the previously unhandled exact-match library / deleted-empty-folder case: recreate only the missing persistent `audiobooks/` directory, preserving Jellyfin mapping without modifying media or triggering a scan. Both first and follow-up Jellyfin virtual-folder responses are validated; malformed listings fail closed. Added three regression tests.
-- Upstream BookPlayer inspected at `ef291a7` (2026-11-13): Jellyfin listing calls request `enableUserData: false`; progress writes use `updateItemUserData`. **No proof the iOS app reads Jellyfin progress back**. Server-side per-user persistence is not evidence of BookPlayer cross-device resume. Multi-MP3 grouping, actual offline playback, iPhone/CarPlay/Watch remain unverified.
-- No live HAOS/iOS changes, no release, no GitHub Actions. Existing draft PR links are historical; local Git only.
+Implementation complete and already present in coordinator integration through source SHA `4876d16c40b172ef527d3a4b032a2d7768c92370`. Host-only tests on 2026-11-21: 71 media-stack + 6 BookPlayer PASS, Bash syntax and whitespace PASS. Historical real pinned Jellyfin 12.4 and packaged SSO Docker/Nix/WebKit green at `5640c41` (GitHub runs `44455492164`, `44455492265`), not rerun on current Docker/Nix-less DawnHA worker. No physical BookPlayer/CarPlay/Watch tests; no evidence iOS BookPlayer pulls external Jellyfin progress. No live changes.
 
-Next: Coordinator reviews the narrow Books follow-up, integrates on `work/media-integration-2026-11-19` if desired and runs local regression suites. Physical iOS and full isolated Jellyfin/Nix/Docker acceptance remain separate release gates.
+Coordinator's 2026-11-21 instruction: write final handoff, push then **freeze**. Successor `3.2 Client Acceptance` **deferred**; 3.0 provides runnable preview/3.1 identity later. Rhizome registry has **no original 2.5 worker ID or registered 3.2 successor**; ready jobs belong to other roles. No Rhizome claim/lease/checkpoint handle, new automation or background process. Current HEAD after this final handoff commit is recoverable from `dawnha/work/media-books`.
