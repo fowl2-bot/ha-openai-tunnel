@@ -1,10 +1,14 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-21 11:43 AEDT
+Updated: 2026-11-21 12:03 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
-Shared Rhizome production queue is **not yet provisioned**. This is a
-Git-only recovery checkpoint; it is NOT an enrollment, claimed job,
-disposable-database write or new worker schedule.
+Shared Rhizome production queue is **operational** at
+/data/workspace/meta-orchestrator with separate durable state at
+/data/workspace/meta-orchestrator-state. Read ENROLLMENT.md, README.md
+and config/workers.json on 2026-11-21. Exact registered worker ID
+media-stack-2.0-coordinator matches this chat and owned branch.
+This is an owner acknowledgment and Git checkpoint, NOT a claim,
+a new queue, a scheduled process or an authorization transfer.
 
 ## Identity and exclusive ownership
 
@@ -34,8 +38,9 @@ disposable-database write or new worker schedule.
   reconcile and report documented ownership transitions, answer
   coordinator history questions. No new feature development.
 - **Schedule:** no recurring task or background process assigned to
-  this chat. No automation changed or created. No Rhizome queue
-  server/client started. The Dev Shell shell lacks ps/pgrep, so a
+  this chat. No automation changed or created. No Rhizome daemon
+  or long-running worker client started. The workq.py CLI was invoked
+  for read-only registry/queue/context inspection. The Dev Shell shell lacks ps/pgrep, so a
   complete process census was not possible; none were launched by
   this checkpoint operation.
 
@@ -155,3 +160,32 @@ orchestrator should deduplicate against already-owned successor work.
   any new SHA/risks and report to the 3.x successor **without
   modifying its branch**. Otherwise stand down; 3.0/3.1 run the
   feature-complete work and own ongoing scheduling.
+
+## Rhizome production queue check — 2026-11-21 12:03 AEDT
+
+- Identity: media-stack-2.0-coordinator (registry
+  state prepared-handoff-only, existing branch/role unchanged).
+- Ready-only jobs inspected. **No job with this owner's label is
+  ready.** Media ISSUE-12 is exclusively 3.0 release, ISSUE-14 is
+  exclusively 3.1 identity; do not take their jobs.
+- This owner's matching **ISSUE-11**, "Media Stack: reconcile six
+  retiring worker handoffs", is currently **open**, is_claimable
+  false; no active lease, context or prior attempt. No claim
+  attempted, no status altered. Await issue promotion by queue owner
+  after the explicit Git handoff dependency is fulfilled or otherwise
+  authorized; do not self-promote.
+- Original worker refs still have **no six FINAL-HANDOFF-2026-11-21.md**
+  files at their expected own-branch paths (experience, profiles,
+  subtitles, tizen, books, plugin-runtime). No independent retirement
+  verified; neither successor branch was modified.
+- Exact current pre-checkpoint HEAD:
+  4c1bc972bdc5d652cde97a5109116ce9682f7e55.
+  This addendum will be committed/pushed only on the owned legacy
+  coordinator branch, whose new commit SHA is the recovery target.
+- Suitable future work when ISSUE-11 is claimable: verify each
+  original branch and exact final SHA; read actual handoff contents
+  for previously hidden risks; report status to the 3.0/3.1 owners.
+  Acceptance: six verified handoffs or an explicit missing list,
+  with no Git merge, live HAOS, TV/iOS change or release.
+- No new processes, automations or schedules were created; no
+  heavy builds or device operations. Git remains technical authority.
