@@ -682,6 +682,10 @@ def _assert_web_request_identity(uri, user_id):
     parsed = urlsplit(uri)
     if parsed.scheme or parsed.netloc or not parsed.path.startswith('/jellyfin/'):
         raise ValueError('Unexpected proxied Jellyfin path')
+    # Reject double-encoded route delimiters: upstream and Jellyfin may
+    # decode at different stages, turning an apparently inert path into /Users.
+    if re.search(r'%25(?:2f|5c)', parsed.path, re.IGNORECASE):
+        raise ValueError('Ambiguous encoded Jellyfin request path')
     path = unquote(parsed.path, errors='strict')
     segments = path.split('/')
     # On /Users routes, avoid path decoders disagreeing about double-encoded

@@ -12,3 +12,6 @@ Worker media-stack-3.1-identity acknowledges enrollment. Task 6b00dc568dec81918f
 
 ## 2026-11-22 regression checkpoint
 ISSUE-14: added post-import defaultPermissions drift rejection and duplicate import-response identity rejection in disposable Seerr bridge. Added mock race/duplicate tests. `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -q`: 58 tests OK (3.687s). Race detection is NOT atomic and does NOT roll back already created users; production provisioning remains blocked pending an atomic zero-permission contract. No native Jellyfin/Seerr runtime or iOS/TV acceptance performed. No live services, devices or release touched. Next: negative Web selector regression and isolated 3.0 fixture integration.
+
+## 2026-11-22 Web identity negative regression
+Added cross-user path/query selector tests, duplicate selector test and ambiguous double-encoded slash denial for Web broker. `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -q`: 60 tests OK (3.687s). These are unit tests, not a native proxy integration or browser acceptance. Production Seerr import remains blocked by non-atomic zero-rights grant.
