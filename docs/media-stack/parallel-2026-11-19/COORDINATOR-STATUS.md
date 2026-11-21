@@ -1,6 +1,6 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-21 12:03 AEDT
+Updated: 2026-11-21 12:32 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
 Shared Rhizome production queue is **operational** at
 /data/workspace/meta-orchestrator with separate durable state at
@@ -189,3 +189,35 @@ orchestrator should deduplicate against already-owned successor work.
   with no Git merge, live HAOS, TV/iOS change or release.
 - No new processes, automations or schedules were created; no
   heavy builds or device operations. Git remains technical authority.
+
+## Historical reference-only wake decision — 2026-11-21 12:32 AEDT
+
+- Read /data/workspace/meta-orchestrator/docs/WAKE-REGISTRATION.md
+  and docs/REFERENCE-THREADS.md. This **legacy retiring 2.0
+  coordinator is historical/reference-only**, not an active
+  worker eligible for a wake handle. The source registry already
+  marks media-stack-2.0-coordinator as prepared-handoff-only.
+- **No tools/wakeq.py request, permit, attach or finish calls; no
+  ChatGPT automation, schedule or Rhizome claim.** Do not silently
+  transition to 3.0 or 3.1. Historical thread registration in
+  config/reference_threads.json is solely the Rhizome coordinator's
+  responsibility, not a permission to edit that registry here.
+- Reference checkpoint source: ha-openai-tunnel Git branch
+  work/media-integration-2026-11-19 at pre-update HEAD
+  facc65a4fdc0f8dcd55dd0f6ae30093dda246fa3.
+  The final pushed commit containing this addendum is the exact
+  current recovery ref; verify with git rev-parse HEAD.
+- Preserved prior context: 2.1–2.6 branch integration complete;
+  251 prior host tests PASS and audited JE/Reco+ offline artifacts;
+  feature-complete preview is required before deployment;
+  TheIntroDB first-load safety and full real-service/device tests
+  remain outstanding for successors. Six final worker handoff
+  files were absent at last verification; ISSUE-11 remains OPEN
+  but **must not be claimed from this historical thread**.
+- Future idea only: verify frozen 2.x handoff SHA/content and
+  report surprises to 3.0/3.1 **only when explicitly resumed**.
+  No new implementation, worker heartbeat, budget, follow-up task,
+  or schedule. Preserve branches, worktrees and Git authority.
+- Running processes: none launched or maintained by this session.
+  No live HAOS, TV, iOS, root ports, external origin or release
+  changes. Reply in this original chat when manually invoked.
