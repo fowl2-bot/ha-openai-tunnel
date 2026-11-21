@@ -11,3 +11,7 @@
 **Safety:** No TV, Developer Mode, package signing, sideloading, HAOS changes or 8096 exposure. Client-signature trust, bundled Web JS provenance and physical acceptance unknown. No active worker processes started or schedules modified.
 
 **State:** Do not continue feature work or claim other workers' jobs; keep branch/worktree/history frozen and hand over to 3.2 when explicitly activated.
+
+## Rhizome historical reference checkpoint (2026-11-21)
+
+This conversation is a **retired 2.4 Tizen worker, reference-only**. It is not listed as an active identity in `config/workers.json`; no wake registration, automation, Rhizome claim, or future work is appropriate. Keep the 2.4 branch frozen after this archival metadata update. Refer to the complete final handoff and deferred Media Stack 3.2 Client Acceptance plan above. Previous verified final handoff HEAD: `b565baaab56fa6cc52cd0f9f422778a006823aa7`; host tests and artifact hashes remain documented there and were not rerun in this archival turn. The meta-orchestrator coordinator alone may add a checked reference to `config/reference_threads.json`.
