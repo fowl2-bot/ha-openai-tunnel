@@ -1,6 +1,6 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-21 12:32 AEDT
+Updated: 2026-11-21 15:38 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
 Shared Rhizome production queue is **operational** at
 /data/workspace/meta-orchestrator with separate durable state at
@@ -221,3 +221,47 @@ orchestrator should deduplicate against already-owned successor work.
 - Running processes: none launched or maintained by this session.
   No live HAOS, TV, iOS, root ports, external origin or release
   changes. Reply in this original chat when manually invoked.
+
+## Final handoff discovery and next-move plan — 2026-11-21 15:38 AEDT
+
+- This historical 2.0 coordinator performed a read-only Git/Rhizome
+  review when asked to PLAN next steps. The six previously missing
+  original worker FINAL-HANDOFF-2026-11-21.md files **ARE NOW ALL
+  PRESENT** in their own pushed branch refs. Exact observed final
+  branch heads:
+  - 2.1 experience b25e0dc (work/media-experience);
+  - 2.2 profiles e72d543 (work/media-profiles);
+  - 2.3 subtitles 7f074d8 (work/media-subtitles);
+  - 2.4 Tizen c7dbc0b (work/media-tizen);
+  - 2.5 audiobooks 571ead5 (work/media-books);
+  - 2.6 plugin runtime 8164493 (work/media-plugin-runtime).
+  Presence verified by git cat-file -e and final handoff content
+  sampled via git show; this is NOT successor acceptance/merge.
+- Successor 3.0 work/media-3.0-release remains b914469
+  and 3.1 work/media-3.1-identity remains 65fb196,
+  with their older STATUS files still saying final handoffs are
+  missing. Their owners must now fetch/acknowledge/reconcile handoffs
+  and update own STATUS. No edits to successor branches here.
+- Rhizome ISSUE-11 remains open, not claimable. ISSUE-12
+  (TheIntroDB fail-closed boot) ready and owned exclusively by 3.0;
+  ISSUE-14 (identity/Seerr) ready and owned exclusively by 3.1;
+  ISSUE-13 isolated runtime runner open, not claimable.
+  No attempts/leases taken from this historical chat.
+- Proposed execution order: (1) 3.0+3.1 integrate handoff
+  knowledge; (2) 3.0 fix pre-first-load TheIntroDB policy and
+  validate negative tests while safely establishing isolated
+  Docker/Nix-capable runner (e.g., inspect Laptop WSL without
+  altering live HAOS); (3) 3.1 validate per-user Jellyfin Web
+  session/link/unlink/native token survival and Seerr zero-default
+  rights; (4) 3.0 test six-service exact-head build, genuine
+  plugins/intro/subtitles, startup/restart/rollback/backup;
+  (5) activate 3.2 client acceptance only with working preview,
+  explicit user approval for Q70A TV and iOS testing;
+  (6) release decision only when all required gates pass.
+- User decision remains feature-complete preview before any live
+  deployment. Ebooks 2.7 stays parked and unrelated. No device
+  changes, schedules, builds, release, branch merges or new queue
+  jobs were undertaken by this reference-only session.
+- This is a recovery checkpoint, not ownership transfer or
+  activation. The future historical entry belongs to the
+  meta-orchestrator coordinator.
