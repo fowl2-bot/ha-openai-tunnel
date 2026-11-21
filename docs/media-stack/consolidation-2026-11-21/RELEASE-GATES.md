@@ -18,3 +18,16 @@ actual Jellyfin, WebKit, iOS or TV tests.
 | Release decision | User + 3.0 | All required gates verified and explicit approval |
 
 Ebooks 2.7 excluded.
+
+## 2026-11-22 interim evidence (3.0, not release approval)
+
+ISSUE-12 native TheIntroDB source-hardening: **source build + 101 xUnit PASS;
+real portable Jellyfin 12.4 first boot and five restart scenarios 6/6 HTTP
+200 and plugin loaded; isolated network namespace guaranteed zero external
+egress; source/installer/audit pins verified**. See `media_stack/plugins/THEINTRODB-SAFETY.md`
+for hashes, tests and caveats. **TheIntroDB gate is not fully complete**:
+real identified-media segment generation and observing attempted outbound
+requests are pending. A Jellyfin portable binary outside the Nix image does
+not pass six-service Nix, JE/Reco+, WebKit, Seerr rights, or device gates.
+Release remains blocked until every row above has its own exact-head and
+user-approved evidence. No change to required features.

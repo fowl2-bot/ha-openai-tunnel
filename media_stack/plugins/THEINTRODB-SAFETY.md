@@ -1,0 +1,144 @@
+# TheIntroDB 1.3.1.0 — reviewed fail-closed preview build
+
+**Only for isolated preview testing.** No HAOS rollout, origin push, release or
+native claim is authorized by this package. The upstream plugin is GPL-3.0;
+retain upstream attribution and source/patch availability if distributing.
+
+| Input / output | Exact identity |
+| --- | --- |
+| Upstream source | `TheIntroDB/jellyfin-plugin` tag `v1.3.1.0`, commit `59b2e5aad727cb89ce95ca44e68827c5c246bd2b` |
+| Upstream release ZIP | SHA256 `db9d6b4e9ccfe8fb5a3fcc9c0ad29648366d9ab7e4e5c4f94cab7623674f78cb` |
+| Local source patch | `theintrodb-safety.patch`, SHA256 `81add33dc1881113158bd26804bc0089a1a158546b384b4b5355aa97011e7710` |
+| Source-built DLL | SHA256 `346f8063085bc1732066dc683e476bbd223af3e1c4e68ee88155bfd0003dac7a` |
+| Pinned runtime ZIP | `vendor/theintrodb-safe-1.3.1.0.zip`, SHA256 `b50fe4192ca63a25f3f062b4e5373cbedc3892d339c5966ff441403e5c2df369` |
+
+## Why a source change is required
+
+Unmodified upstream has `EnableOnDemandFetch=true` and
+`EnableAnonymousUsageReporting=true` at first plugin load, and interprets
+empty `SelectedLibraryIds` plus empty show filters as all libraries.
+Supervisor library-name validation happens **before** Jellyfin starts but
+actual library GUID configuration happens **after** startup. Delaying the
+admin API call cannot close that race.
+
+The patch sets both defaults to false, rejects empty/partially malformed
+library GUID sets for on-demand, provider and reporting paths, and never lets a
+show-only filter override a library whitelist. **No remote lookup is authorized
+until Jellyfin saves a valid explicit selected-library GUID.** The opt-in
+onboarding continues to force on-demand and reporting OFF, then explicitly
+assigns GUIDs for the configured library names. Manual selected-library
+Media Segment Scan is still required for segment generation; no automatic
+whole-server scan is scheduled by the installer.
+
+The runtime installer accepts only the reviewed variant and exact pinned
+source patch/bundle digests **plus** a nonempty, unique `intro_libraries`
+Supervisor-name allowlist. Missing/malformed names fail before filesystem
+mutation. User-installed/unmanaged TheIntroDB copies are rejected even if the
+managed plugin was not selected, preventing a bypass at Jellyfin load.
+Plugin SHA and source attestation are checked by `release_audit.py`.
+
+## Rebuild and independent verification
+
+Use an isolated source checkout and trusted .NET 10 SDK; never overwrite
+another worker's build cache or Jellyfin data directory:
+
+```sh
+git clone --depth 1 --branch v1.3.1.0 https://github.com/TheIntroDB/jellyfin-plugin.git intro-src
+cd intro-src
+test "$(git rev-parse HEAD)" = 59b2e5aad727cb89ce95ca44e68827c5c246bd2b
+git apply /path/to/media_stack/plugins/theintrodb-safety.patch
+# Supply a trusted .NET 10 SDK and package cache. On DawnHA's minimal
+# container, use DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1.
+dotnet test TheIntroDB.Tests/TheIntroDB.Tests.csproj -c Release \
+  -p:Version=1.3.1.0 -p:AssemblyVersion=1.3.1.0 -p:FileVersion=1.3.1.0
+python3 /path/to/media_stack/plugins/package_theintrodb.py \
+  /path/to/verified-upstream-release.zip \
+  TheIntroDB/bin/Release/net10.0/TheIntroDB.dll \
+  /path/to/media_stack/plugins/vendor/theintrodb-safe-1.3.1.0.zip
+```
+
+Actual DawnHA source check: .NET SDK `10.0.404`, xUnit **101/101 PASS**
+with analyzers enabled and the version flags above. `test_intro_preboot.py`
+covers installer initial plan/apply/verify, repeated valid apply, invalid
+restart options with unchanged bytes, unreviewed upstream artifact rejection,
+and unmanaged plugin collision. Tests use disposable temporary data only.
+`local-ci.sh`, `local-plugin-ci.sh` and `release_audit.py` are separate host
+regression gates.
+
+## Completed isolated native Jellyfin 12.4 acceptance
+
+The initial lack of Nix and Docker was bypassed **for Jellyfin only** using
+Jellyfin's official portable Linux server archive and official portable
+Jellyfin FFmpeg in a disposable, unprivileged user+network namespace
+(`unshare -Urn`). No local/HAOS host ports were exposed. Every Jellyfin
+process and file was confined to a uniquely named throwaway fixture under
+`/data/workspace/.media-30-native`. Scratch dependencies were extracted to
+private paths with `dpkg-deb -x` (fontconfig, freetype, libpng, ICU, etc.);
+**no system packages were installed**. No household media or credentials.
+
+Pinned exact inputs, collected from official downloads:
+
+- Jellyfin `12.4.0` self-contained `jellyfin_12.4-amd64.tar.xz` SHA256
+  `29831bfda5699018d1d3058085c6b837fb31da34b5eab3c98259aa12da80375f`.
+- `jellyfin-ffmpeg_8.1.3-2_portable_linux64-gpl.tar.xz` SHA256
+  `1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6`
+  (matched the publisher's GitHub release checksum).
+- Compiled TheIntroDB DLL and plugin ZIP match the source-review SHA256 pins
+  above. Runtime manifest/server ABI `12.4.0.0` verified before and after.
+
+**Run on 2026-11-22 AEDT:** The production-independent
+`media_stack/plugins/native_intro_acceptance.py` harness ran a fresh native
+first boot, clean restart, invalid-config restarts with (1) empty library IDs,
+(2) arbitrary invalid ID, and (3) valid+invalid mixed IDs, then a restored
+valid-default restart. All **six** starts returned HTTP 200 at
+`/System/Info/Public`, reported Jellyfin version `12.4.0`, logged
+`Loaded plugin: TheIntroDB 1.3.1.0` and `Startup complete`, and shut down
+cleanly. Persisted `TheIntroDB.xml` after first boot had empty whitelist,
+`EnableOnDemandFetch=false`, `EnableAnonymousUsageReporting=false`. On the
+three malformed cases both flags were explicitly forced to `true` before
+restart and the malformed IDs were retained: the **source guard** is what
+must deny lookups; these cases verify load/startup resilience, **not a real
+API request from a seeded media item**. Restoring defaults survived a final
+restart. Offline managed-plugin `plan/apply/verify` passed before native
+startup and `verify` passed afterward. All test data were disposable.
+
+Network evidence: the harness raised the isolated loopback interface and
+verified a connect to `1.1.1.1:53` failed with `ENETUNREACH` **before**
+starting the server. Therefore no external packets could leave any of those
+native runs. A separate diagnostic `strace -f -e connect` observed **zero
+non-loopback connect syscalls**, but that traced attempt was slower and did
+not pass HTTP readiness; do not count it among the six accepted starts.
+The zero-egress namespace is NOT proof that plugin code never attempted a
+DNS lookup or that a real authorized media scan was performed; the source
+patch/101 xUnit tests are the companion fail-closed evidence.
+
+Reproduce against a **new** unique isolated scratch fixture, after unpacking
+both official archives and their required userspace shared libraries into
+private scratch paths (the script never installs packages or downloads):
+
+```sh
+export MEDIA_STACK_NATIVE_INTRO_FIXTURE=/data/workspace/.media-30-native/native-intro-unique-test
+export MEDIA_STACK_NATIVE_JELLYFIN=/data/workspace/.media-30-native/distribution/jellyfin/jellyfin
+export MEDIA_STACK_NATIVE_FFMPEG=/data/workspace/.media-30-native/ffmpeg/ffmpeg
+export MEDIA_STACK_NATIVE_LIBS=/data/workspace/.media-30-native/libs/usr/lib/x86_64-linux-gnu
+python3 media_stack/plugins/native_intro_acceptance.py setup
+unshare -Urn python3 media_stack/plugins/native_intro_acceptance.py native
+python3 media_stack/plugins/native_intro_acceptance.py verify
+```
+
+## Remaining release gates — NOT approved for release
+
+- Capture a **real seeded, identified episode** with valid selected library
+  GUID and nonempty `/MediaSegments/{itemId}` from TheIntroDB after an
+  explicitly controlled scanner request; verify **zero attempted** unscoped
+  external fetches on actual item events and scans using an observing egress
+  proxy or network trace, including error/429/restore/upgrade paths. A
+  no-network namespace proves no successful outbound requests, not that
+  all application-layer attempts are absent.
+- Run the entire exact-head Nix/HAOS **six-service** isolated image with
+  Seerr, JE JSON/no-JS, Reco+ controlled candidate, first HTTP, restart,
+  rollback, backup, full scoped subtitles, SSO rights, and WebKit. The
+  portable server runner is **not** the Nix image and has no Docker/Nix.
+- Obtain user approval before physical Tizen or iOS tests. Preserve the
+  feature-complete preview requirements in `RELEASE-GATES.md`; no release,
+  branch merge, origin push or live HAOS changes are authorized.

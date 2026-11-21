@@ -30,3 +30,66 @@ Next: source-level reviewed safe pre-load configuration or plugin patch,
 then actual isolated Jellyfin first boot/restart and invalid-whitelist
 network-negative tests; adapt existing Docker smoke's currently unsafe
 TheIntroDB success expectation only after safe activation is proven.
+
+## 2026-11-22 AEDT — ISSUE-12 source fix and isolated native acceptance
+
+**Owner** `media-stack-3.0-release`, same branch `work/media-3.0-release`,
+starting from `a3ba11f4b543afe7960d33f9e04cdf37c8f617bf`. Recovered Git,
+Rhizome `ISSUE-12`, 2.1–2.6 FINAL predecessor handoffs and mandatory release
+gates. This turn's provenance was recorded as **manual (self-reported)**.
+Reconciled: original worktree was clean, no other in-flight owner/OS process,
+ISSUE-12 unleased, then atomically claimed ISSUE-12 on same owner identity.
+No other branches, schedule, HAOS app or devices changed.
+
+**Implementation:** TheIntroDB `v1.3.1.0` upstream source commit
+`59b2e5aad727cb89ce95ca44e68827c5c246bd2b` source-reviewed patch
+`media_stack/plugins/theintrodb-safety.patch` SHA256
+`81add33dc1881113158bd26804bc0089a1a158546b384b4b5355aa97011e7710`.
+The patch makes empty/malformed/mixed library GUID whitelists fail closed in
+segment-provider, on-demand event and analytics paths; show-only lists cannot
+bypass library scope; default on-demand and telemetry are OFF. DLL built
+with .NET SDK 10.0.404 and analyzers enabled, SHA256
+`346f8063085bc1732066dc683e476bbd223af3e1c4e68ee88155bfd0003dac7a`;
+**101/101 xUnit passed**. Runtime ZIP, locally deterministic and locked
+in `manifest.json`/Nix and release audit: SHA256
+`b50fe4192ca63a25f3f062b4e5373cbedc3892d339c5966ff441403e5c2df369`.
+Plugin installer only accepts exact safe source+bundle pins and explicit
+Supervisor library names, rejects unmanaged upstream copy (even when disabled)
+and invalid options before filesystem mutation. `test_intro_preboot.py` four
+negative/offline lifecycle tests PASS. Latest `bash media_stack/local-ci.sh`:
+**255 host tests PASS** (137 core, 56 experience, 6 books, 35 subtitles,
+21 Tizen). `bash media_stack/local-plugin-ci.sh` PASS (137 core, 56
+experience, 35 subtitles); `python3 media_stack/plugins/release_audit.py`
+PASS for JE, Reco+ and TheIntroDB; `git diff --check` PASS.
+
+**Actual native (not mocked):** Jellyfin `12.4.0` standalone portable archive
+SHA256 `29831bfda5699018d1d3058085c6b837fb31da34b5eab3c98259aa12da80375f`,
+Jellyfin FFmpeg `8.1.3-2` portable SHA256
+`1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6`.
+Isolated scratch `/data/workspace/.media-30-native`, private dependency
+extraction (no system package installs), user+network namespace `unshare -Urn`.
+`media_stack/plugins/native_intro_acceptance.py` reproduces six genuine
+Jellyfin startup/restarts: fresh, clean restart, malformed empty/invalid/
+partially valid persisted library scopes with both unsafe toggles forced true,
+and restoration. **6/6 HTTP 200**, native `Loaded plugin: TheIntroDB 1.3.1.0`,
+`Startup complete`, process orderly exit. Persisted XML first boot has
+`SelectedLibraryIds` empty and both `EnableOnDemandFetch` and
+`EnableAnonymousUsageReporting` false. Managed plugin `apply/verify` before,
+`verify` after. Network namespace test confirmed `ENETUNREACH` for external
+IPv4; no outbound packets can leave fixture. Supplementary strace startup had
+0 nonloopback connect syscalls but timed out on HTTP and is not counted among
+the accepted six. No actual seeded item, download, segment or scan was run.
+
+**Boundary:** This proves native process loading, first-boot defaults,
+malformed-config survival, source-enforced guards and physically isolated
+network egress. It does **not** prove zero *attempted* remote calls during a
+real media event, legitimate nonempty segment generation, exact-head Nix image
+closure, Seerr, JE/Reco+, WebKit, or hardware clients. **Feature-complete
+preview release remains STOP-SHIP**, no deploy, no origin push. No live HAOS,
+no shared hardware, no schedules changed. Keep ISSUE-12 open for actual
+observing-proxy/event tests and exact-head Nix six-service acceptance.
+
+Reproduce artifacts/procedures: `media_stack/plugins/THEINTRODB-SAFETY.md`;
+new source-level/package/runtime test harnesses are on this owned branch.
+Transient server/FFmpeg/private apt libraries and native run logs are scratch
+outside Git. Preserve full resource safety and ownership with 3.1.

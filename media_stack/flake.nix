@@ -83,6 +83,8 @@
           plugins = map (plugin: plugin // {
             archive = if plugin.slug == "jellyfin-enhanced" then
               "${./plugins/vendor/je-server-only-12.16.0.0.zip}"
+            else if plugin.slug == "theintrodb" then
+              "${./plugins/vendor/theintrodb-safe-1.3.1.0.zip}"
             else "${pkgs.fetchurl { inherit (plugin) url; sha256 = plugin.sha256; }}";
           }) pluginDefinitions.plugins;
         }));
