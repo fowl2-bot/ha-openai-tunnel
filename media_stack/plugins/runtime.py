@@ -106,6 +106,12 @@ def enabled(path: Path, known):
         raise PluginError('Supervisor plugins option must be a list of names')
     if len(set(requested)) != len(requested) or not set(requested) <= set(known):
         raise PluginError('Unknown or duplicated Jellyfin plugin option')
+    # Upstream 1.3.1.0 defaults to unrestricted on-demand fetching.
+    # Post-start onboarding is too late: Jellyfin loads plugins first.
+    # Do not install or verify this plugin until a reviewed pre-load
+    # configuration/source fix is proven safe on first boot and restart.
+    if 'theintrodb' in requested:
+        raise PluginError('TheIntroDB disabled: unsafe unrestricted first-load defaults')
     return sorted(requested)
 
 

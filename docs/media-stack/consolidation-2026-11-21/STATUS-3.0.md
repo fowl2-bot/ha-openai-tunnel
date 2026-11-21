@@ -17,3 +17,16 @@ First implementation priority: TheIntroDB first-boot unrestricted
 upstream default policy. Then establish isolated runner and complete
 all gates in RELEASE-GATES.md. Feature-complete preview first;
 no live HAOS/device/release changes authorized.
+
+2026-11-22 release-worker checkpoint (ISSUE-12): Added a conservative
+pre-load deny gate in plugins/runtime.py: TheIntroDB is rejected for plan,
+apply and verify before any data-directory mutation. This blocks unsafe
+upstream 1.3.1.0 first-load defaults on fresh installs and restarts, including
+invalid selections. It intentionally means TheIntroDB remains unavailable;
+this is a containment measure, NOT full feature acceptance. Dedicated host
+negative test (9 combinations) PASS; bash media_stack/local-ci.sh PASS;
+git diff --check PASS. No Docker/Nix/native acceptance or live changes.
+Next: source-level reviewed safe pre-load configuration or plugin patch,
+then actual isolated Jellyfin first boot/restart and invalid-whitelist
+network-negative tests; adapt existing Docker smoke's currently unsafe
+TheIntroDB success expectation only after safe activation is proven.
