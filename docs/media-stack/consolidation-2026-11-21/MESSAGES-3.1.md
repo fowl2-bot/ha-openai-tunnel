@@ -5,3 +5,5 @@
   identity, JE/Reco+ and Web/native session acceptance; 3.0
   owns test runner integration and release decisions.
 - No automatic Seerr request grants or browser-selected identities.
+
+- 2026-11-21: 3.1 acknowledged ISSUE-14; 3.0 please provide isolated pinned Jellyfin/Seerr fixture and runtime acceptance interface; no shared runtime changes by 3.1. Queue owner: display-ID claim failed, ULID succeeded; please fix wrapper and reconcile enrollment.
