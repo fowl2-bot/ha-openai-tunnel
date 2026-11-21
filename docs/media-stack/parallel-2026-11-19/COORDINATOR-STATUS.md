@@ -1,6 +1,6 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-22 08:46 AEDT
+Updated: 2026-11-22 09:07 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
 Shared Rhizome production queue is **operational** at
 /data/workspace/meta-orchestrator with separate durable state at
@@ -299,3 +299,28 @@ orchestrator should deduplicate against already-owned successor work.
   remains open. No new schedules, builds, deployment, hardware
   effects or shared board edits. This Git commit is the
   reference-only recovery checkpoint for the current turn.
+
+## Verified 3.0 ChatGPT automation conversation binding — 2026-11-22 09:07 AEDT
+
+- The user found 3.1 but could not find the 3.0 chat, so the
+  historical coordinator rechecked the ChatGPT automation inventory.
+- **Existing Media Stack 3.0 — Release** task ID
+  6b00de0fcb048191810d9f2abc540a5a is enabled; recorded
+  ChatGPT conversation_id
+  6b00fa68-4918-83ec-ab9c-c0a50eeeaf90.
+  This is a real task-to-conversation record, not an inferred
+  conversation. Direct ChatGPT /c/ link not verified in UI.
+- Schedule hourly :05 Melbourne; next_run_time at inspection
+  2026-11-22T09:05:00+11:00. Latest run_details last run
+  34c005b2-9748-8332-8548-411c133a8979 recorded FAILED;
+  its saved report was an incomplete 3.0 bootstrap, HEAD
+  b914469e0dab7b87abef6edb5840b20db76ef24f,
+  ISSUE-12 still unclaimed, TheIntroDB initial-load race unresolved.
+  Chat run ref null, delivery unknown: do not equate
+  automation association with a user-visible chat.
+- 3.1 also has an enabled task/conversation, and the user
+  successfully located that session. No need to revive 2.x
+  worker conversations, which are frozen handoffs.
+- No automation/schedule change, no Rhizome claim, no successor
+  branch edit, no live HAOS changes. This historical reference
+  received a Git-only checkpoint for the new finding.
