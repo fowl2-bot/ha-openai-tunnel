@@ -1,6 +1,6 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-21 15:38 AEDT
+Updated: 2026-11-22 08:46 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
 Shared Rhizome production queue is **operational** at
 /data/workspace/meta-orchestrator with separate durable state at
@@ -265,3 +265,37 @@ orchestrator should deduplicate against already-owned successor work.
 - This is a recovery checkpoint, not ownership transfer or
   activation. The future historical entry belongs to the
   meta-orchestrator coordinator.
+
+## Chat-session visibility correction — 2026-11-22 08:46 AEDT
+
+- User reports no visible ChatGPT 3.0 or 3.1 conversations. Earlier
+  legacy coordinator advice incorrectly equated prepared Git
+  worktrees/branches with created ChatGPT conversations.
+  **Git branches cannot themselves open a user-visible chat**;
+  this historic 2.0 session has no chat-creation action.
+- 3.0 work/media-3.0-release remote HEAD remains
+  b914469e0dab7b87abef6edb5840b20db76ef24f;
+  STATUS 10:39 AEDT 2026-11-21, initial 251 host tests and
+  offline plugin audit only. No observed 3.0 follow-up.
+- 3.1 work/media-3.1-identity remote HEAD now
+  44992ea05a1517a1895d645ca55b59cbba19c63a.
+  Its STATUS records a one-off bootstrap task
+  6b00dc568dec81918f472b67e4cfc305,
+  acknowledged ISSUE-14 and reviewed final 2.1/2.2 handoffs;
+  56 offline/mock experience tests PASS. It states
+  **chat ID not observable**; this does not confirm the user
+  has an accessible persistent ChatGPT conversation.
+- All six old worker FINAL-HANDOFF files exist on original
+  branch refs as of 2026-11-21. 3.0 still needs to review
+  2.3/2.6 handoffs, fix the TheIntroDB first-load safety
+  issue (ISSUE-12 ready, owned by 3.0), and arrange isolated
+  native runtime verification. 3.1 needs real two-user
+  identity/Seerr work without overlapping 3.0 ownership.
+- Next: user opens a normal new ChatGPT conversation for 3.0
+  and optionally 3.1, then supplies the existing branch and
+  HANDOFF-3.x.md instructions. Do not create new automation,
+  infer a chat ID, or impersonate 3.0/3.1 from historical 2.0.
+- No active Rhizome issue/attempt held by this session; ISSUE-11
+  remains open. No new schedules, builds, deployment, hardware
+  effects or shared board edits. This Git commit is the
+  reference-only recovery checkpoint for the current turn.
