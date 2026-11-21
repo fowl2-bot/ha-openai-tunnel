@@ -1,6 +1,6 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-22 09:07 AEDT
+Updated: 2026-11-22 09:14 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
 Shared Rhizome production queue is **operational** at
 /data/workspace/meta-orchestrator with separate durable state at
@@ -324,3 +324,19 @@ orchestrator should deduplicate against already-owned successor work.
 - No automation/schedule change, no Rhizome claim, no successor
   branch edit, no live HAOS changes. This historical reference
   received a Git-only checkpoint for the new finding.
+
+## ChatGPT task-to-chat deep-link note — 2026-11-22 09:14 AEDT
+
+- User confirmed the direct ChatGPT /c/ URL based on an actual
+  task conversation_id opens the 3.0 associated chat, although
+  it is not present in normal chat history/search and contains
+  little narrative context. Task ID != conversation ID.
+- Detailed method and limits are in docs/media-stack/
+  consolidation-2026-11-21/CHATGPT-TASK-CONVERSATION-LINKS.md.
+- 3.0 task is currently paused; latest execution was recorded
+  failed but Git confirms new 3.0 source commit
+  a3ba11f4b543afe7960d33f9e04cdf37c8f617bf.
+- 3.0 contains a fail-closed first-start TheIntroDB activation
+  gate; safe functioning intro skipping is not yet accepted.
+- This historical 2.0 session has not changed schedules,
+  Rhizome claims, successors or deployed services.
