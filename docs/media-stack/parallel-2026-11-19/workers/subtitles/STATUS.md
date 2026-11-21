@@ -1,7 +1,10 @@
-# Media Stack 2.3 — subtitles / intros / metadata
-Updated: 2026-11-20 18:15 AEDT
-Branch: work/media-subtitles (DawnHA local Git)
-State: Opt-in Jellyfin 12.4 onboarding remains available; 2.6 has adopted it into the SSO preview and coordinator has integrated 2.6. Current 2.3 improvement: explicit temporary administrator session revocation on all onboarding exits.
-Tests: `python3 -m unittest discover -s media_stack/experiments/subtitles -p 'test_*.py' -q` — 34 PASS; `bash -n media_stack/experiments/subtitles/docker-smoke.sh` PASS. Host-only (no Docker/Nix on DawnHA).
-Evidence: previously green disposable Jellyfin CI 44457097804 predates this security change; no new GitHub Actions available.
-Remaining: have 2.6 adopt cleanup without losing `--validate-options`, verify real Jellyfin logout, startup whitelist race, exact-head combined Nix/Docker/Jellyfin/WebKit. OpenSubtitles downloads need a real test account; no nonempty native media segments or Tizen/iPhone skip UX verified. No live changes.
+# Media Stack 2.3 — FINAL FROZEN STATUS (2026-11-21 AEDT)
+
+**Owner:** legacy Media Stack 2.3; branch `work/media-subtitles`, remote `dawnha`.
+**Successor:** Media Stack 3.0 Release & Integration (`work/media-3.0-release`).
+**Final source HEAD before handoff:** `3747882f9111558fb23ad1e6c7c7727241faed3d`.
+**Final document:** `docs/media-stack/parallel-2026-11-19/workers/subtitles/FINAL-HANDOFF-2026-11-21.md` (commit SHA obtained by `git rev-parse HEAD` after push).
+
+Test evidence on original branch: 34/34 host Python tests PASS, `bash -n media_stack/experiments/subtitles/docker-smoke.sh` PASS. Archived real Jellyfin CI `44457097804` PASS at prior SHA; no Docker/Nix/full runtime test available now. 2.6/3.0 carry integrated onboarding with `--validate-options`; latest 2.3 source adds temporary admin token logout not yet integrated/verified natively. TheIntroDB first-start default unscoped fetch race blocks release (`ISSUE-12` belongs to 3.0).
+
+**Rhizome identity mismatch:** 2.3 is **not in** `config/workers.json`; do not claim `ISSUE-12` as `media-stack-3.0-release` or `media-stack-2.0-coordinator`. No lease claimed. Coordinator requested this final handoff and retirement. **Branch frozen after this final commit; no new implementation, release, live HAOS, device, origin or automation changes.**
