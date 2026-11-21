@@ -99,6 +99,34 @@ class ProfileSyncTests(unittest.TestCase):
         self.assertEqual(seerr.accounts[UID_A]['permissions'], 32)
         self.assertEqual(sum(method == 'POST' for method, _ in seerr.operations), 1)
 
+    def test_default_permission_changes_during_import_fail_closed(self):
+        seerr = FakeSeerr()
+        original = seerr.call
+        def raced(method, path, data=None):
+            result = original(method, path, data)
+            if method == 'POST':
+                seerr.default = 32
+            return result
+        seerr.call = raced
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'changed during import'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        # Detection is not rollback: never promote this disposable helper.
+        self.assertEqual(len(seerr.accounts), 2)
+
+    def test_duplicate_import_response_rejected(self):
+        seerr = FakeSeerr()
+        original = seerr.call
+        def duplicated(method, path, data=None):
+            result = original(method, path, data)
+            if method == 'POST':
+                return [result[0], result[0]]
+            return result
+        seerr.call = duplicated
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'unauthorized'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+
     def test_existing_seerr_identity_works_with_nonzero_default_without_writing(self):
         seerr = FakeSeerr(default=32, accounts={
             UID_A: {'id': 7, 'jellyfinUserId': UID_A, 'permissions': 32},
