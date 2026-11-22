@@ -125,3 +125,21 @@ existing GitHub-hosted Nix/Docker test workflow instead of installing
 builders on DawnHA or disrupting CatPlay WSL, only after user approves
 a test-only ref push/CI invocation and actual runner resources. No test
 runner admitted, installed or started by this review.
+
+## 22 November 2026 — Seerr pinned-source fail-closed correction (ISSUE-52)
+
+3.1's official Seerr v3.5.2 source inspection **disproved**
+our earlier zero-rights local-create candidate. POST /user
+ignores request permissions:0 and saves mutable global
+settings.main.defaultPermissions. The candidate was removed in
+3.1 9158ddcbfc3d2050dbb0060ed361a60ccc7aa0f6; 285 host
+tests PASS but NO real Seerr/nginx acceptance. ISSUE-14 remains
+with 3.1. Keep Seerr browser 503 and reject both automatic import
+and local creation without audited atomic/per-user zero rights or
+an external, exclusive, verified admin maintenance boundary.
+Exclusive zero-default fixture provisioning is TEST-ONLY.
+The historical runner feasibility is corrected in
+RUNNER-FEASIBILITY-2026-11-22.md. ISSUE-20 and ISSUE-43
+remain in REVIEW until an authorised independent security reviewer,
+not this coordinator's self-granted chat identity, evaluates them.
+No release, CI run, host package installs or specialist branch edits.

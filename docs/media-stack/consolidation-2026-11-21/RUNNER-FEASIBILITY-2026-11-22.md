@@ -43,12 +43,39 @@ Exact branch, Nix flake.lock, JE/Reco+/TheIntroDB SHA, subtitles,
 Seerr rights, HA Web SSO, two-user cross-access, restart/rollback
 and backup/restore are separately mandatory.
 
-Seerr is still unsafe to enable: ISSUE-14 has offline candidate
-zero-rights account creation + owner-Quick Connect linking; exact
-pinned Seerr 3.5.2 API behaviour, local login disable, per-person
-cookies/CSRF and no default import/grant still require genuine tests.
-The Seerr browser route intentionally returns 503 pending acceptance.
-Do not promote or un-fail-close it based on synthetic/mock tests.
+**CRITICAL SOURCE-VERIFIED CORRECTION, 2026-11-22 22:05 AEDT.**
+The earlier ISSUE-14 local-account workaround was **rejected**.
+3.1 verified official Seerr **v3.5.2** source archive SHA256
+d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
+Source server/routes/user/index.ts POST /user ignores supplied
+permissions:0 and instead saves the current mutable global
+settings.main.defaultPermissions. Subsequent GET/PUT validation cannot
+undo transient over-privilege. Automatic Jellyfin user import/login
+is likewise unsafe if account creation inherits mutable defaults.
+3.1 **deleted** its unwired candidate and misleading tests at
+work/media-3.1-identity SHA
+9158ddcbfc3d2050dbb0060ed361a60ccc7aa0f6;
+285 host-only tests pass. See docs/media-stack/ISSUE-21-SEERR-ATOMIC.md
+on that branch for exact route evidence.
+
+**Production requirement:** either a reviewed source patch/atomic creation
+API that commits zero rights before the user/session becomes observable,
+with concurrency/partial-failure tests, OR explicitly exclusive trusted
+administrative pre-provisioning with independently verified user IDs/rights.
+Never rely on a POST body permissions:0, temporary global-default
+change without external writer exclusion, subsequent PUT, or the auth
+response as proof of zero-rights onboarding.
+
+**Disposable test-only feasibility:** an isolated single-writer Seerr
+fixture could set defaultPermissions=0 before fresh account creation,
+verify both actual persisted accounts have zero rights, disable automatic
+new-user login, then link an existing user by Quick Connect (the source
+indicates that linking preserves rights). This does NOT establish safe
+multi-writer production onboarding, and the exact native Seerr 3.5.2
+Quick Connect/session/nginx behaviour still needs tests. Until then
+Seerr browser /seerr/* remains HTTP **503**; no shared admin cookies
+or rights-bearing account imports. The full feature-complete preview
+and release are STOP-SHIP.
 
 ## DawnHA host evidence (read-only, 22 Nov 2026 ~22:01 AEDT)
 
@@ -101,9 +128,14 @@ and might be insufficient to run the full stack alongside CatPlay.
    integration must use an isolated network and synthetic-only
    fixtures. Confirm no published host interfaces, no external
    application egress, no inherited HAOS credentials or mounts.
-5. First test exact Seerr 3.5.2 two-nonadmin pre-provisioned zero-rights
-   linking, duplicate/orphan/retry handling, identity cookie isolation,
-   local-login disable and CSRF. Then complete all six-service cold
+5. Before any Seerr linking, prove disposable TEST-ONLY exclusive
+   pre-provisioning with defaultPermissions=0 and independently read
+   back two distinct existing zero-rights users, no concurrent writers
+   or auto-create login. Never treat a supplied POST permissions:0 as
+   a security control. Verify source-pinned Seerr 3.5.2 linking,
+   duplicate/orphan/retry handling, identity cookie isolation, local
+   login disable and CSRF. Production still requires separately reviewed
+   atomic/exclusive account onboarding. Then complete six-service cold
    start/restart and persisted state, JE/Reco+/TheIntroDB/subtitles,
    media, browser WebKit, backup/restore and rollback acceptance.
    Full negative-security coverage is mandatory; no silent skips.
