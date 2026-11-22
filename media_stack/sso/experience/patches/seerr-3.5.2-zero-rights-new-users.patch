@@ -1,0 +1,58 @@
+--- a/server/routes/auth.ts
++++ b/server/routes/auth.ts
+@@ -195,7 +195,7 @@
+             plexUsername: account.username,
+             plexId: account.id,
+             plexToken: account.authToken,
+-            permissions: settings.main.defaultPermissions,
++            permissions: 0,
+             avatar: account.thumb,
+             userType: UserType.PLEX,
+           });
+@@ -495,7 +495,7 @@
+         jellyfinUsername: account.User.Name,
+         jellyfinUserId: account.User.Id,
+         jellyfinDeviceId: deviceId,
+-        permissions: settings.main.defaultPermissions,
++        permissions: 0,
+         userType:
+           settings.main.mediaServerType === MediaServerType.JELLYFIN
+             ? UserType.JELLYFIN
+@@ -812,7 +812,7 @@
+           jellyfinUsername: account.User.Name,
+           jellyfinUserId: account.User.Id,
+           jellyfinDeviceId: deviceId,
+-          permissions: settings.main.defaultPermissions,
++          permissions: 0,
+           userType: UserType.JELLYFIN,
+         });
+         user.avatar = getUserAvatarUrl(user);
+--- a/server/routes/user/index.ts
++++ b/server/routes/user/index.ts
+@@ -208,7 +208,7 @@
+         avatar: body.avatar ?? avatar,
+         username: body.username,
+         password: body.password,
+-        permissions: settings.main.defaultPermissions,
++        permissions: 0,
+         plexToken: '',
+         userType: UserType.LOCAL,
+       });
+@@ -729,7 +729,7 @@
+               const newUser = new User({
+                 plexUsername: account.username,
+                 email: account.email,
+-                permissions: settings.main.defaultPermissions,
++                permissions: 0,
+                 plexId: parseInt(account.id),
+                 plexToken: '',
+                 avatar: account.thumb,
+@@ -810,7 +810,7 @@
+               `BOT_seerr_${jellyfinUser?.Name ?? ''}`
+             ).toString('base64'),
+             email: jellyfinUser?.Name,
+-            permissions: settings.main.defaultPermissions,
++            permissions: 0,
+             avatar: `/avatarproxy/${jellyfinUser?.Id}`,
+             userType:
+               settings.main.mediaServerType === MediaServerType.JELLYFIN

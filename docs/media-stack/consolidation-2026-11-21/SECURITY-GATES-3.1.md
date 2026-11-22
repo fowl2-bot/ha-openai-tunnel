@@ -160,3 +160,20 @@ expiry, and concurrent double-binding. All are pure mock/host tests; **no
 nginx auth_request or production Seerr browser route imports this class**.
 Actual native Seerr cookie/HA ingress binding remains STOP-SHIP and requires
 trusted HA identity derivation, CSRF protections, revocation and logout.
+
+### ISSUE-14 pinned Seerr source-only zero-rights patch (UNDEPLOYED)
+
+Reviewable patch modifies six non-owner creation paths in Seerr v3.5.2
+auth.ts and user/index.ts to set permissions=0 directly at creation,
+not via global defaultPermissions. Two first-run owner ADMIN assignments
+remain unchanged. This changes default-rights semantics for new Plex,
+Emby and local users and needs compatibility/security review. Official
+tarball SHA256 was attested:
+d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
+Git apply without fuzz + exact byte comparison PASS on pinned source.
+See docs/media-stack/ISSUE-14-SEERR-SOURCE-PATCH.md for details.
+
+UNDEPLOYED. No Seerr compile, native image, database insert race, nginx
+auth_request, HA WebKit/iOS/TV or native Jellyfin/Seerr integration test.
+Custom-image and isolated runner approvals remain open. Browser 503 and
+the import prohibition are unchanged.

@@ -29,3 +29,5 @@
   preprovision option; no production atomic contract. Browser Seerr stays 503.
 
 - 2026-11-22 to 3.0/media coordinator: Added offline-only one-to-one HA/Jellyfin/Seerr/cookie mapping guard to unwired SeerrSessionBindings. Previously the same Seerr principal (including shared-admin account) could be registered under two HA identities; now rejected even with different cookies, including concurrent claims. Exact commit/test evidence in STATUS-3.1.md. Still no real Seerr/nginx/HA auth_request, browser 503.
+
+- 2026-11-22 to 3.0/media coordinator: source-only UNDEPLOYED Seerr v3.5.2 patch forces all six ordinary account-creation paths to persist permissions=0, leaving two initial owner ADMIN assignments unchanged. Source SHA attestation, git apply and exact source comparison PASS. Changes default semantics for Plex/Emby/local users; independent security and compatibility review required, then explicit approval for native build/runner. No deployment, import or browser 503 change. See docs/media-stack/ISSUE-14-SEERR-SOURCE-PATCH.md.

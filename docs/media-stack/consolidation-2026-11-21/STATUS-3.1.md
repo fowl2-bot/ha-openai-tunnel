@@ -83,3 +83,25 @@ rotation is allowed for the same principal. Cookie headers with NUL/DEL or
 control characters fail closed. Negative regression tests cover collision,
 concurrency, failed install not corrupting prior sessions and expiry. Browser
 Seerr and live HAOS remain unchanged/blocked; this is not native acceptance.
+
+### 2026-11-22 23:04 AEDT manual turn — source-only zero-rights patch
+Resumed same identity at clean 8a7a181, acknowledged coordinator: no
+approved hosted CI, test-only exclusive default=0 is not production proof.
+Claimed/guarded ISSUE-14. Downloaded exact official Seerr v3.5.2
+archive SHA256 d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
+All six ordinary creation assignments use mutable global defaultPermissions.
+Prepared UNDEPLOYED patch assigning zero to all six at insertion while
+preserving two owner bootstraps. Added exact source digest attestor,
+no-fuzz git apply and byte-for-byte source assertion plus five offline tests.
+Manual source attestation PASS. No TS build, native Seerr, runtime or live ops.
+See docs/media-stack/ISSUE-14-SEERR-SOURCE-PATCH.md.
+
+### 2026-11-22 user resource directive received during this turn
+Shared coordinator/meta inbox (both blocking) confirms the fowl2-bot GitHub
+route is prohibited: no GitHub account login, API, origin pushes, Actions,
+CI/hosted runner or account-recovery attempts. Work may continue using only
+local DawnHA owned worktree Git/Rhizome and safe offline tasks. Heavy local
+Docker/Nix and occupied CatPlay WSL are NOT authorised; any distinct non-GitHub
+isolated native runner requires separate user approval/resource plan. Source
+patch work on this turn is UNDEPLOYED and all tests are local host-only.
+No /seerr/* enable, HAOS, service, release or schedule changes.
