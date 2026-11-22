@@ -82,11 +82,32 @@ def prepare_existing_qc_session(ha_id, *, resolve_ha, jellyfin, seerr, authorize
     if not isinstance(response, tuple) or len(response) != 2:
         raise ExperienceError('Malformed Seerr Quick Connect authentication')
     returned, cookie = response
-    _verified_seerr_user(returned, uid=uid, seerr_id=record['id'])
     if not isinstance(cookie, str) or not COOKIE.fullmatch(cookie):
+        # Seerr may have minted an upstream session, but without a validated
+        # cookie it cannot be targeted for revocation. Never expose it.
         raise ExperienceError('Unsafe Seerr browser session cookie')
+    try:
+        return _verified_post_auth_session(ha_id, identity, uid, record,
+                                           returned, cookie, resolve_ha,
+                                           jellyfin, seerr)
+    except Exception:
+        # A session is already minted BEFORE the final principal and owner
+        # checks. A fail-closed response alone would leave that session alive.
+        # Logout MUST use the newly issued user cookie, never an admin key.
+        try:
+            if seerr.logout(cookie) is not True:
+                raise ExperienceError('Seerr session logout was not confirmed')
+        except Exception:
+            raise ExperienceError(
+                'Seerr rejected post-auth identity; session revocation unconfirmed') from None
+        raise
+
+
+def _verified_post_auth_session(ha_id, identity, uid, record, returned, cookie,
+                                resolve_ha, jellyfin, seerr):
+    _verified_seerr_user(returned, uid=uid, seerr_id=record['id'])
     _verified_seerr_user(seerr.whoami(cookie), uid=uid, seerr_id=record['id'])
-    # Postflight changes are detectable, not reversible: keep this UNWIRED.
+    # Postflight changes must lead to logout before exposing a cookie.
     _safe_settings(seerr)
     still = _records(seerr).get(uid)
     _verified_seerr_user(still, uid=uid, seerr_id=record['id'])

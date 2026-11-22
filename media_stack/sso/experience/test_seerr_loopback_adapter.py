@@ -41,11 +41,21 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
                 return self.reply(403, {})
             cookie = self.headers.get('Cookie')
             record = next((r for r in self.server.records
-                           if cookie == 'connect.sid=isolated-user-' + str(r['id']) + '-cookie'), None)
+                           if cookie == 'connect.sid=isolated-user-' + str(r['id']) + '-cookie'
+                           and cookie not in self.server.revoked), None)
             return self.reply(200, record) if record else self.reply(401, {})
         return self.reply(404, {})
 
     def do_POST(self):
+        if self.path == '/api/v1/auth/logout':
+            cookie = self.headers.get('Cookie')
+            if self.headers.get('X-Api-Key') or not cookie:
+                return self.reply(403, {})
+            if cookie not in ('connect.sid=isolated-user-17-cookie',
+                              'connect.sid=isolated-user-18-cookie'):
+                return self.reply(401, {})
+            self.server.revoked.add(cookie)
+            return self.reply(200, {'status': 'ok'})
         if self.headers.get('X-Api-Key') or self.headers.get('Cookie'):
             return self.reply(403, {})
         if self.path == '/api/v1/auth/jellyfin/quickconnect/initiate':
@@ -65,7 +75,10 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
             cookie = 'connect.sid=isolated-user-' + str(record['id']) + '-cookie'
             if self.server.corrupt_cookie:
                 cookie = 'connect.sid=bad; Domain=untrusted.example'
-            return self.reply(200, record, cookie=cookie)
+            response_user = record.copy()
+            if self.server.elevate_after_auth:
+                record['permissions'] = 2
+            return self.reply(200, response_user, cookie=cookie)
         self.server.mutations += 1
         return self.reply(404, {})
 
@@ -79,6 +92,8 @@ class LoopbackContractTests(unittest.TestCase):
         server.counter = 0
         server.mutations = 0
         server.corrupt_cookie = False
+        server.elevate_after_auth = False
+        server.revoked = set()
         self.server = server
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -135,6 +150,34 @@ class LoopbackContractTests(unittest.TestCase):
                 'ha-alice', resolve_ha=self.identify('ha-alice', A, 'Media Stack - Alice'),
                 jellyfin=self.jellyfin(A, 'Media Stack - Alice'),
                 seerr=self.adapter, authorize=self.authorize)
+
+    def test_postauth_rights_elevation_logs_out_real_loopback_session(self):
+        self.server.elevate_after_auth = True
+        with self.assertRaisesRegex(ExperienceError, 'rights mismatched'):
+            prepare_existing_qc_session(
+                'ha-alice', resolve_ha=self.identify('ha-alice', A, 'Media Stack - Alice'),
+                jellyfin=self.jellyfin(A, 'Media Stack - Alice'),
+                seerr=self.adapter, authorize=self.authorize)
+        cookie = 'connect.sid=isolated-user-17-cookie'
+        self.assertIn(cookie, self.server.revoked)
+        with self.assertRaisesRegex(ExperienceError, 'status'):
+            self.adapter.whoami(cookie)
+        self.assertEqual(self.server.mutations, 0)
+
+    def test_normal_loopback_logout_and_denied_admin_key(self):
+        outcome = prepare_existing_qc_session(
+            'ha-alice', resolve_ha=self.identify('ha-alice', A, 'Media Stack - Alice'),
+            jellyfin=self.jellyfin(A, 'Media Stack - Alice'),
+            seerr=self.adapter, authorize=self.authorize)
+        cookie = outcome['cookie']
+        self.assertTrue(self.adapter.logout(cookie))
+        self.assertIn(cookie, self.server.revoked)
+        with self.assertRaises(ExperienceError):
+            self.adapter.whoami(cookie)
+        with self.assertRaises(ExperienceError):
+            self.adapter._read('POST', '/auth/logout', actor='admin', cookie=cookie,
+                               payload={})
+        self.assertEqual(self.server.mutations, 0)
 
     def test_no_admin_mutation_api_and_no_remote_address(self):
         with self.assertRaisesRegex(ExperienceError, 'read-only'):

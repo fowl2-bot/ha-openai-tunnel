@@ -115,3 +115,14 @@ name/GUID/nonadmin/enabled policy rechecks after settings, Seerr roster and
 whoami; any owner transfer, rename, disable or privilege change fails
 before returning a cookie. Added three offline tests. No production Seerr
 browser or backend paths changed; source-only patch remains UNDEPLOYED.
+
+### 2026-11-22 — late upstream Seerr Quick Connect cookie cleanup
+Original chat resumed ISSUE-14 while peer independent ISSUE-62 review was
+in_progress. Did not change pending six-path v3.5.2 source-only patch.
+Fixed separate UNWIRED Quick Connect candidate to POST authenticated
+Seerr logout using validated, newly minted user cookie if any post-auth
+owner/rights/profile/settings check rejects. Added explicit unconfirmed
+revocation errors for logout failure or exception. Extended restricted
+loopback-only Seerr adapter and synthetic HTTP fixture to exercise logout,
+cookie revocation and inability to reuse revoked session. No browser or live
+Seerr change; source patch remains unbuilt and peer review pending.

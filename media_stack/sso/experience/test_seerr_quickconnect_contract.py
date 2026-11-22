@@ -17,6 +17,7 @@ def state(who='ha-alice', uid=ALICE, permissions=0):
     s.initiate.return_value = {'code': '123456', 'secret': 'a' * 32}
     s.authenticate.return_value = (record.copy(), 'connect.sid=private-native-seerr-session')
     s.whoami.return_value = record.copy()
+    s.logout.return_value = True
     resolve = Mock(return_value={'ha_id': who, 'id': uid, 'name': 'Media Stack - Alice'})
     jf = Mock(return_value={'Id': uid, 'Name': 'Media Stack - Alice',
                             'Policy': {'IsAdministrator': False, 'IsDisabled': False}})
@@ -122,12 +123,44 @@ class CandidateQuickConnectTests(unittest.TestCase):
                 self.invoke(s, resolve, jf, authorize)
             s.authenticate.assert_called_once()
 
+    def test_postauth_refusal_revokes_issued_cookie(self):
+        s, resolve, jf, authorize = state()
+        resolve.side_effect = [resolve.return_value,
+                               dict(resolve.return_value, ha_id='ha-bob')]
+        with self.assertRaisesRegex(ExperienceError, 'owner changed'):
+            self.invoke(s, resolve, jf, authorize)
+        s.logout.assert_called_once_with('connect.sid=private-native-seerr-session')
+
+    def test_postauth_privilege_drift_revokes_issued_cookie(self):
+        s, resolve, jf, authorize = state()
+        s.whoami.return_value['permissions'] = 2
+        with self.assertRaisesRegex(ExperienceError, 'principal or rights'):
+            self.invoke(s, resolve, jf, authorize)
+        s.logout.assert_called_once_with('connect.sid=private-native-seerr-session')
+
+    def test_postauth_failed_logout_is_explicitly_unconfirmed(self):
+        s, resolve, jf, authorize = state()
+        s.whoami.return_value['permissions'] = 2
+        s.logout.return_value = False
+        with self.assertRaisesRegex(ExperienceError, 'revocation unconfirmed'):
+            self.invoke(s, resolve, jf, authorize)
+        s.logout.assert_called_once()
+
+    def test_postauth_failed_logout_exception_is_explicitly_unconfirmed(self):
+        s, resolve, jf, authorize = state()
+        s.whoami.return_value['permissions'] = 2
+        s.logout.side_effect = OSError('private loopback unavailable')
+        with self.assertRaisesRegex(ExperienceError, 'revocation unconfirmed'):
+            self.invoke(s, resolve, jf, authorize)
+        s.logout.assert_called_once()
+
     def test_stable_recheck_retains_normal_user_cookie(self):
         s, resolve, jf, authorize = state()
         result = self.invoke(s, resolve, jf, authorize)
         self.assertEqual(result['cookie'], 'connect.sid=private-native-seerr-session')
         self.assertEqual(resolve.call_count, 2)
         self.assertEqual(jf.call_count, 2)
+        s.logout.assert_not_called()
 
     def test_settings_drift_detected_after_authenticate(self):
         s, resolve, jf, authorize = state()

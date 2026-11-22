@@ -17,6 +17,7 @@ QUICK = '/auth/jellyfin/quickconnect/'
 PATH_INITIATE = QUICK + 'initiate'
 PATH_AUTHENTICATE = QUICK + 'authenticate'
 PATH_ME = '/auth/me'
+PATH_LOGOUT = '/auth/logout'
 
 
 class LoopbackSeerr:
@@ -31,10 +32,11 @@ class LoopbackSeerr:
         self.port, self.key, self.timeout = port, api_key, timeout
 
     def _read(self, method, path, *, payload=None, actor=None, cookie=None):
-        if path not in ADMIN_READ | {PATH_INITIATE, PATH_AUTHENTICATE, PATH_ME}:
+        if path not in ADMIN_READ | {PATH_INITIATE, PATH_AUTHENTICATE,
+                                     PATH_ME, PATH_LOGOUT}:
             raise ExperienceError('Unexpected Seerr API endpoint')
         if ((path in ADMIN_READ) != (actor == 'admin') or
-                ((path == PATH_ME) != (cookie is not None)) or
+                ((path in {PATH_ME, PATH_LOGOUT}) != (cookie is not None)) or
                 (path not in ADMIN_READ and actor == 'admin')):
             raise ExperienceError('Invalid Seerr API actor')
         if method not in ('GET', 'POST') or (path in ADMIN_READ | {PATH_ME}) != (method == 'GET'):
@@ -96,3 +98,7 @@ class LoopbackSeerr:
 
     def whoami(self, cookie):
         return self._read('GET', PATH_ME, cookie=cookie)[0]
+
+    def logout(self, cookie):
+        response, _ = self._read('POST', PATH_LOGOUT, payload={}, cookie=cookie)
+        return response.get('status') == 'ok'

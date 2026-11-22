@@ -190,7 +190,30 @@ Jellyfin owner mapping and Jellyfin user state after the Seerr session identity,
 rights, current settings and roster are re-verified. Any owner, name, GUID,
 disabled/admin policy drift refuses returning the session cookie. Three
 additional offline tests cover transfers, privilege/disable/rename/UID
-changes and an unchanged normal user. This does **not** revoke a Seerr
-cookie already issued by upstream; production would need an actual
-upstream logout/invalidation step on failure and an independently reviewed
-per-request HA/nginx/Seerr session check. Browser /seerr/* remains HTTP 503.
+changes and an unchanged normal user. The later offline-only minted-session
+cleanup below now attempts upstream logout on post-auth rejection; its native
+revocation behavior still requires verification. Browser /seerr/* remains HTTP 503.
+
+### Seerr Quick Connect minted-session cleanup (UNWIRED, offline)
+
+The source-only Quick Connect candidate previously rejected late HA/Jellyfin
+owner changes but did not revoke a Seerr session already minted by the
+upstream /auth/jellyfin/quickconnect/authenticate call. It now treats the
+validated connect.sid as a cleanup capability: any failed *post-auth*
+principal/owner/rights/default-settings/roster check requires an authenticated
+POST /api/v1/auth/logout with that cookie before refusing. Failed or
+unconfirmed cleanup raises a distinct fail-closed error; it is never taken as
+a successful revocation. Normal accepted sessions are not logged out.
+
+The fixed-path loopback-only HTTP adapter supports this exact Seerr logout
+route with a user cookie, never an administrator key. A synthetic real
+127.0.0.1 HTTP test verifies that post-auth rights elevation causes logout
+and the old cookie is denied by subsequent /auth/me calls. Other offline
+tests cover HA-owner drift and failure/exception during logout, plus
+successful logout after stable authentication.
+
+Limits: the native Seerr v3.5.2 session destroy/cookie and end-to-end HA
+binding have **not** been exercised. If upstream issues a malformed or
+unavailable session cookie, it cannot safely be targeted for revocation:
+browser ingress remains 503, and full native failure-case tests are a
+release blocker. This candidate remains UNWIRED.
