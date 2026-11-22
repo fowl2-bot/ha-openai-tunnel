@@ -137,6 +137,53 @@ class SeerrCookieBoundaryTests(unittest.TestCase):
                            'seerr_user_id': 17, 'cookie': COOKIE_B})
         self.assertEqual(store._sessions['ha-bob'][2], 17)
 
+    def test_old_owner_failure_never_revokes_new_cookie_rotation(self):
+        store, resolve, whoami = fixture()
+        rotated = 'connect.sid=newly-rotated-alice-session'
+        def owner_switch_during_resolution(ha):
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': rotated})
+            return {'ha_id': 'ha-alice', 'id': B}
+        with self.assertRaisesRegex(ExperienceError, 'link changed'):
+            store.authorize('ha-alice', COOKIE_A,
+                            resolve_ha=owner_switch_during_resolution,
+                            whoami=whoami)
+        self.assertEqual(store._sessions['ha-alice'][0], store._digest(rotated))
+        self.assertEqual(store.authorize(
+            'ha-alice', rotated, resolve_ha=resolve,
+            whoami=lambda _: {'id': 17, 'jellyfinUserId': A,
+                              'permissions': HOUSEHOLD_PERMISSIONS}), rotated)
+
+    def test_old_invalid_whoami_never_revokes_new_verified_session(self):
+        store, resolve, whoami = fixture()
+        rotated = 'connect.sid=second-newly-rotated-alice-session'
+        def revoked_during_whoami(old):
+            self.assertEqual(old, COOKIE_A)
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': rotated})
+            return {'id': 17, 'jellyfinUserId': A, 'permissions': 2}
+        with self.assertRaisesRegex(ExperienceError, 'revoked'):
+            store.authorize('ha-alice', COOKIE_A,
+                            resolve_ha=resolve, whoami=revoked_during_whoami)
+        self.assertEqual(store._sessions['ha-alice'][0], store._digest(rotated))
+        self.assertEqual(store.authorize(
+            'ha-alice', rotated, resolve_ha=resolve,
+            whoami=lambda _: {'id': 17, 'jellyfinUserId': A,
+                              'permissions': HOUSEHOLD_PERMISSIONS}), rotated)
+
+    def test_old_success_response_cannot_survive_concurrent_cookie_rotation(self):
+        store, resolve, whoami = fixture()
+        rotated = 'connect.sid=third-newly-rotated-alice-session'
+        def replaced_during_whoami(old):
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': rotated})
+            return {'id': 17, 'jellyfinUserId': A,
+                    'permissions': HOUSEHOLD_PERMISSIONS}
+        with self.assertRaisesRegex(ExperienceError, 'changed during'):
+            store.authorize('ha-alice', COOKIE_A,
+                            resolve_ha=resolve, whoami=replaced_during_whoami)
+        self.assertEqual(store._sessions['ha-alice'][0], store._digest(rotated))
+
     def test_expiry_and_logout_drop_cookie_authorization(self):
         store, resolve, whoami = fixture()
         store.revoke('ha-alice')

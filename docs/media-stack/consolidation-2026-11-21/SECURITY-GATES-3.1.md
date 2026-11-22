@@ -48,3 +48,20 @@ admin-session leak remains the primary production security blocker.
 The 3.1 branch includes host-only identity, roster, Quick Connect,
 session/revocation and nginx fail-closed tests. Passing synthetic tests
 is not a Seerr 3.5.2 native or release acceptance.
+
+## Offline Seerr cookie rotation race fix (2026-11-23)
+
+The still-UNWIRED SeerrSessionBindings used to unconditionally revoke the
+HA user's binding after an in-flight HA owner or Seerr whoami failure. A
+newly installed, correctly verified session could be deleted by the stale
+request's failure, even though the new cookie was never itself rejected.
+The candidate now revokes **only if the exact old session tuple remains
+current** under the existing lock. Stale successful whoami responses
+continue to fail the second locked session comparison and cannot authorize
+a superseded cookie. Three negative host tests cover owner change,
+rights/whoami failure, and stale success during cookie rotation.
+
+This prevents accidental session destruction and stale-cookie return only
+in the pure offline candidate. It does **not** establish a production
+HA/nginx auth_request, native Seerr cookie rotation, CSRF, or the timing
+semantics of actual HA account revocation. Browser /seerr/* remains 503.

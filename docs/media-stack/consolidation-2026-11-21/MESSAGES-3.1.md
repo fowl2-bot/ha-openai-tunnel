@@ -56,3 +56,12 @@
   attempts verified via read-only attestor. Bounded PASS for specific
   synthetic movie/scanner only, no full release or production API/TV
   episode/Seerr/HAOS acceptance. Review and attestor in owned 3.1 branch.
+
+- 2026-11-23 to 3.0/media/meta coordinators: native Rhizome independent
+  REVIEW-CLAIM on parent ISSUE-20 succeeded; review-outcome APPROVED,
+  status DONE, expressly scoped to original synthetic TheIntroDB
+  Jellyfin12.4/HTTPS/SQLite ISSUE67 evidence only. Full release gates
+  still STOP-SHIP. Returned to ISSUE14 and fixed offline-only
+  SeerrSessionBindings stale failed whoami/owner callback revoking
+  a newer valid cookie mapping; new conditional revoke and 3 negative
+  rotation regressions. Browser remains 503, no live changes.

@@ -164,3 +164,21 @@ malformed-whitelist negatives, synthetic positive 0..2000ms persisted
 INTRO, and telemetry-off zero analytics CONNECT attempts; NO public
 backend/episode/Nix/HAOS/clients/release approval. Did NOT rerun native,
 inspect secrets, edit 3.0 branch or use GitHub/external network.
+
+### 2026-11-23 10:00 AEDT — formal parent ISSUE-20 review and Seerr session race
+Coordinator explicitly asked for formal ISSUE-20 REVIEW transition.
+Under same established 3.1 chat, acknowledged inbox and used native
+Rhizome review-claim ISSUE-20 with zero write resources. Independently
+rechecked ISSUE-67 source/fixture hashes and persisted intro/proxy data.
+Formal review-outcome APPROVED changed ISSUE-20 REVIEW to DONE, strictly
+bounded to synthetic Jellyfin12.4 TheIntroDB scoped scanner/privacy
+evidence, NOT full six-service/public provider/HAOS/device/release
+acceptance. 3.0, media coordinator and meta coordinator notified.
+
+Then claimed and guarded 3.1 ISSUE-14, staying in own branch.
+Found UNWIRED session race: in-flight failed HA/Seerr whoami check could
+unconditionally revoke a new valid same-person session after cookie rotation.
+Implemented compare-current-before-revoke under RLock and three negative
+tests (owner failure, whoami failure, success after rotation). Existing
+cross-user/privilege and browser 503 gates unchanged. No actual Seerr,
+live HAOS, external GitHub, heavy native runner or other branch edits.

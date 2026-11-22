@@ -74,6 +74,13 @@ class SeerrSessionBindings:
         with self._lock:
             self._sessions.pop(ha_id, None)
 
+    def _revoke_if_current(self, ha_id, session):
+        # An in-flight failed whoami/owner check for an OLD cookie must not
+        # delete a NEW verified session installed during that network call.
+        with self._lock:
+            if self._sessions.get(ha_id) == session:
+                self._sessions.pop(ha_id, None)
+
     def authorize(self, ha_id, browser_cookie, *, resolve_ha, whoami):
         """Return only the trusted Seerr cookie, never browser-supplied headers."""
         cookie = one_sid_cookie(browser_cookie)
@@ -87,14 +94,14 @@ class SeerrSessionBindings:
         identity = resolve_ha(ha_id)
         if (not isinstance(identity, dict) or identity.get('ha_id') != ha_id or
                 normalized_id(identity.get('id')) != uid):
-            self.revoke(ha_id)
+            self._revoke_if_current(ha_id, session)
             raise ExperienceError('Seerr session HA/Jellyfin link changed')
         # Real Seerr session must still belong to the same least-privileged
         # account; a rights elevation, logout or back-end session change fails.
         try:
             _verified_seerr_user(whoami(cookie), uid=uid, seerr_id=sid)
         except (ExperienceError, KeyError, TypeError, ValueError):
-            self.revoke(ha_id)
+            self._revoke_if_current(ha_id, session)
             raise ExperienceError('Seerr session principal or rights revoked') from None
         with self._lock:
             if self._sessions.get(ha_id) != session:
