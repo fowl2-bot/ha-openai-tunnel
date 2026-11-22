@@ -203,3 +203,34 @@ Coordinator also assigned independent offline Media 3.1 ISSUE-14 SSO/Seerr
 source review via READY ISSUE-36. After finishing ISSUE-35 this worker will
 claim ISSUE-36 separately without modifying 3.1 branch or live services.
 No release, shared media, HAOS, hardware, schedule changes or origin push.
+
+### ISSUE-38 native two-user Quick Connect and history acceptance — 2026-11-22 20:37 AEDT
+
+Recovered same chat/role at clean pushed 3.0 HEAD
+`deb3422cf9f38461f0a069f278aca8385dd79ea6`. ISSUE-12/20/35 remain
+REVIEW, ISSUE-13 OPEN, 3.1's ISSUE-14 READY (changes requested for Seerr
+shared-admin browser sessions), ISSUE-30 READY for independent 3.1 review.
+No 3.0 READY implementation, so bounded offline coordinator admission created
+ISSUE-38 with idempotency key
+`media-3.0-20261122-native-jellyfin-dual-session`. Claimed and guarded
+this **owned** 3.0 worktree; no changes to any peer checkout.
+
+Added `media_stack/plugins/native_jellyfin_dual_session.py`. **Native** Jellyfin
+12.4 + source-patched TheIntroDB, fresh disposable synthetic movie and two
+independent non-admin Jellyfin accounts, actual distinct Quick Connect
+initiate/authorize/redeem. Both `/Users/Me` identities matched own users and
+both tokens differed. Actual native favourite and played-history writes were
+per-user isolated; foreign user read and favourite write both **403**.
+`/Sessions/Logout` revoked only A bearer (**401**) while B stayed authorized.
+An entirely new Jellyfin startup then returned the exact A favourite/played
+state and B's absence of those marks; no bearer persisted to disk. Synthetic
+media SHA256 unchanged, plugin attestation passed, outgoing network route
+blocked under `unshare -Urn`, no live HAOS, shared libraries, release,
+3.1 Seerr branch, TV/iOS, public network, schedules or production users.
+
+Fixture `/data/workspace/.media-30-native/native-intro-issue38-dual-session5`;
+repro and explicit STOP-SHIP limitations in
+`media_stack/NATIVE-TWO-USER-ACCEPTANCE.md`. Earlier first-run fixture
+needed stable listener readiness; a distinct fixture verified error-response
+HTML handling. Clean actual native run succeeds. Webkit, Web SSO and Seerr
+are **not** thereby approved; Seerr browser still uses shared admin.

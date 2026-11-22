@@ -68,3 +68,19 @@ No external network route, analytics disabled, no live deployment. Detailed
 repro steps and boundaries in `media_stack/plugins/THEINTRODB-SAFETY.md`.
 Remaining full-service, real-metadata, on-demand events and physical clients
 still **STOP-SHIP**.
+
+## ISSUE-38 isolated actual native two-user Jellyfin smoke — 2026-11-22
+
+Source-pinned real portable Jellyfin **12.4** in private `unshare -Urn`
+fixture: 2 distinct non-admin users signed in through independent actual
+Quick Connect native flows, checked their `/Users/Me` identities, favourites
+and played history remained isolated, foreign read and foreign favourite
+write were rejected **403**, logging out A invalidated its old token **401**
+while B remained authorized, and both users' user data persisted correctly
+across a fresh Jellyfin restart. Native plugin attestation and network
+isolation passed. Reproducible script + exact endpoints/limitations:
+`media_stack/NATIVE-TWO-USER-ACCEPTANCE.md`.
+
+This is **not** HA Web SSO/nginx/Seerr, real client UI, or six-service Nix
+acceptance; independent 3.1 review found its Seerr shared-admin browser
+login violates per-household identity. **STOP-SHIP unchanged.**
