@@ -117,3 +117,11 @@ finish issue and turn before ending. Send addressed mail; messages
 do not wake sleeping chats. Never create automations without explicit
 authority. Preserve this file and the original coordinator STATUS
 as Git recovery evidence; avoid repetitive no-change commits.
+
+## 22 November 2026 — isolated runner feasibility (ISSUE-50)
+
+See RUNNER-FEASIBILITY-2026-11-22.md in this directory. Reuse the
+existing GitHub-hosted Nix/Docker test workflow instead of installing
+builders on DawnHA or disrupting CatPlay WSL, only after user approves
+a test-only ref push/CI invocation and actual runner resources. No test
+runner admitted, installed or started by this review.
