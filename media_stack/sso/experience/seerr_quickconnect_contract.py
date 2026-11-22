@@ -16,7 +16,7 @@ from profile_seerr import _records, normalized_id
 # especially ADMIN (2) and user/request management, require separate review.
 ACCEPTED_PERMISSIONS = (0, 32)
 CODE = re.compile(r'^[1-9][0-9]{5}$')
-SECRET = re.compile(r'^[a-zA-Z0-9+/=_-]{12,512}$')
+SECRET = re.compile(r'^[A-Fa-f0-9]{8,128}$')
 COOKIE = re.compile(r'^connect\.sid=[A-Za-z0-9%+/_=~.-]{12,4096}$')
 
 

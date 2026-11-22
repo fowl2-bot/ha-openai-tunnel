@@ -14,7 +14,7 @@ def state(who='ha-alice', uid=ALICE, permissions=0):
     s = Mock()
     s.settings.return_value = {'newPlexLogin': False, 'defaultPermissions': 0}
     s.call.return_value = {'results': [record], 'pageInfo': {'results': 1, 'pages': 1}}
-    s.initiate.return_value = {'code': '123456', 'secret': 'strong-private-seerr-secret'}
+    s.initiate.return_value = {'code': '123456', 'secret': 'a' * 32}
     s.authenticate.return_value = (record.copy(), 'connect.sid=private-native-seerr-session')
     s.whoami.return_value = record.copy()
     resolve = Mock(return_value={'ha_id': who, 'id': uid, 'name': 'Media Stack - Alice'})
@@ -34,7 +34,7 @@ class CandidateQuickConnectTests(unittest.TestCase):
         result = self.invoke(s, resolve, jf, authorize)
         self.assertEqual((result['ha_id'], result['seerr_user_id']), ('ha-alice', 17))
         authorize.assert_called_once_with('123456', ALICE)
-        s.authenticate.assert_called_once_with('strong-private-seerr-secret')
+        s.authenticate.assert_called_once_with('a' * 32)
         s.whoami.assert_called_once_with('connect.sid=private-native-seerr-session')
         self.assertFalse(any(c.args[0] != 'GET' for c in s.call.call_args_list))
         self.assertNotIn('admin', repr(result).lower())
@@ -100,6 +100,16 @@ class CandidateQuickConnectTests(unittest.TestCase):
                                   {'newPlexLogin':True, 'defaultPermissions':0}]
         with self.assertRaisesRegex(ExperienceError, 'account-creation'):
             self.invoke(s, resolve, jf, authorize)
+
+    def test_rejects_non_hex_and_oversized_upstream_challenges(self):
+        for secret in ('abcd-1234', 'base64/secret', 'a' * 129, 'ABCDEF0'):
+            with self.subTest(secret=secret):
+                s, resolve, jf, authorize = state()
+                s.initiate.return_value['secret'] = secret
+                with self.assertRaisesRegex(ExperienceError, 'Malformed'):
+                    self.invoke(s, resolve, jf, authorize)
+                authorize.assert_not_called()
+                s.authenticate.assert_not_called()
 
     def test_explicit_request_right_32_allowed_nonadmin(self):
         s, resolve, jf, authorize = state(permissions=32)

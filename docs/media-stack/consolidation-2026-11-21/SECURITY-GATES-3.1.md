@@ -76,3 +76,29 @@ strip *all* client-supplied authentication/identity headers, stale cookies and
 unsafe methods, including direct Seerr login API paths; validate Seerr
 request/approval/revocation semantics with two users and physical/browser
 clients. There is no release permission; **503 remains the executable policy**.
+
+### 2026-11-22 further offline Seerr HTTP contract validation
+
+The publicly indexed Seerr develop auth router (server/routes/auth.ts) defines
+Quick Connect secret as an 8–128-character **hexadecimal** string. Corrected
+the unwired candidate from permissive arbitrary strings and added malformed/
+oversized secret regressions. Source:
+https://github.com/seerr-team/seerr/blob/develop/server/routes/auth.ts
+The exact v3.5.2 tag was not independently fetched; the GitHub connector
+returned HTTP 403 at the time of inspection. Do not treat the develop source
+as exact-v3.5.2 attestation.
+
+Added seerr_loopback_adapter.py, an **unwired** fixed-path 127.0.0.1-only
+HTTP adapter: admin-key GETs for settings and user roster; public POST
+initiate/authenticate; cookie-only GET authenticated identity. It never
+follows redirects, sends browser credentials or permits account mutations.
+The synthetic ThreadingHTTPServer acceptance test exercises real loopback
+HTTP for Alice and Bob, distinct session cookies, permission refusal,
+malformed Set-Cookie, admin mutation refusal and strict port validation.
+Four new tests pass. This is **not a running native Seerr 3.5.2**,
+nor native Jellyfin challenge approval, ingress nginx or browser acceptance.
+
+The production Seerr browser broker and ingress remain 503-only.
+Native two-user Jellyfin/Seerr/nginx acceptance, first-login auto-create
+race, per-request session authorization, real Seerr response fields and
+logout remain mandatory STOP-SHIP gates.

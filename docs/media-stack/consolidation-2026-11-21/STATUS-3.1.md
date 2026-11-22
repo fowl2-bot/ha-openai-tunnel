@@ -25,3 +25,14 @@ Task-linked chat identity was recovered from current registry; 3.0 peer independ
 
 ### Additional offline SSO candidate (not activated)
 Reviewed upstream Seerr 3.5 Quick Connect endpoints and discovered an existing-user passwordless route. Implemented purely offline `seerr_quickconnect_contract.py` and `seerr_session_binding.py` candidates with 14 tests: 8 principal/permission/challenge/auto-create-denial cases and 6 per-request cookie→HA binding cases. No production path imports these modules; browser ingress remains 503. Recheck exact pinned Seerr 3.5.2 semantics and build native Jellyfin/Seerr/nginx fixture before enabling. See SECURITY-GATES-3.1.md.
+
+### 2026-11-22 original-chat manual resumption: offline Seerr HTTP candidate
+Resumed same task-linked original 3.1 chat, re-read Rhizome ISSUE-14 and
+clean branch c37d79b, claimed READY work with chat-bound turn and guarded
+owned worktree; no pending inbox. Audited publicly indexed Seerr Quick
+Connect schema: secret requires 8–128 hex chars, fixed candidate and tested
+invalid values. Added entirely offline fixed-path loopback HTTP adapter
+and synthetic two-user native-API-shape tests, exercising real isolated
+HTTP requests to ephemeral 127.0.0.1 port. Four new transport tests pass.
+No real Seerr/Jellyfin/nginx/browser runtime; Docker/Node unavailable.
+Browser Seerr remains 503; see SECURITY-GATES-3.1.md.
