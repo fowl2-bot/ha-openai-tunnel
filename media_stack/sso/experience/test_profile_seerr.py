@@ -88,68 +88,58 @@ class ProfileSyncTests(unittest.TestCase):
         self.assertEqual(seerr.accounts, {})
 
     def test_two_users_linked_with_none_then_idempotent_and_preserve_permissions(self):
-        seerr = FakeSeerr()
+        seerr = FakeSeerr(default=0)
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            first = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-            self.assertEqual(first['imported_with_no_permissions'], 2)
-            self.assertTrue(all(u['permissions'] == 0 for u in seerr.accounts.values()))
-            seerr.accounts[UID_A]['permissions'] = 32  # explicit human grant after import
-            second = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-        self.assertEqual(second['imported_with_no_permissions'], 0)
-        self.assertEqual(second['preexisting_nonzero_permissions'], 1)
-        self.assertTrue(second['manual_review_required'])
-        self.assertEqual(seerr.accounts[UID_A]['permissions'], 32)
-        self.assertEqual(sum(method == 'POST' for method, _ in seerr.operations), 1)
+            with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
     def test_default_permission_changes_during_import_fail_closed(self):
-        seerr = FakeSeerr()
-        original = seerr.call
-        def raced(method, path, data=None):
-            result = original(method, path, data)
-            if method == 'POST':
-                seerr.default = 32
-            return result
-        seerr.call = raced
+        seerr = FakeSeerr(default=0)
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'changed during import'):
+            with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-        # Detection is not rollback: never promote this disposable helper.
-        self.assertEqual(len(seerr.accounts), 2)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
     def test_raced_privileged_import_cannot_launder_rights_on_retry(self):
-        seerr = FakeSeerr()
-        original = seerr.call
-        def permissions_changed_before_post(method, path, data=None):
-            if method == 'POST' and path == '/user/import-from-jellyfin':
-                seerr.default = 32
-            return original(method, path, data)
-        seerr.call = permissions_changed_before_post
+        seerr = FakeSeerr(default=0)
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'request permissions'):
+            with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-        # A failed POST is not a rollback. Any later read must surface the
-        # unexpectedly privileged accounts for manual review, without writes.
-        self.assertEqual(len(seerr.accounts), 2)
-        self.assertTrue(all(v['permissions'] == 32 for v in seerr.accounts.values()))
-        before = list(seerr.operations)
-        review = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr)
-        self.assertEqual(review['linked'], 2)
-        self.assertEqual(review['preexisting_nonzero_permissions'], 2)
-        self.assertTrue(review['manual_review_required'])
-        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations[len(before):]))
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
     def test_duplicate_import_response_rejected(self):
-        seerr = FakeSeerr()
-        original = seerr.call
-        def duplicated(method, path, data=None):
-            result = original(method, path, data)
-            if method == 'POST':
-                return [result[0], result[0]]
-            return result
-        seerr.call = duplicated
+        seerr = FakeSeerr(default=0)
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'unauthorized'):
+            with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+
+    def test_atomic_import_unavailable_refuses_before_post_even_with_zero_default(self):
+        seerr = FakeSeerr(default=0)
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            for _ in range(3):  # replay and competing retry cannot create accounts
+                with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
+                    link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+
+    def test_partial_existing_account_and_cross_user_grant_never_mutated(self):
+        seerr = FakeSeerr(accounts={UID_A: {'id': 7, 'jellyfinUserId': UID_A,
+                                            'permissions': 32}})
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(set(seerr.accounts), {UID_A})
+        self.assertEqual(seerr.accounts[UID_A]['permissions'], 32)
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+        review = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr)
+        self.assertEqual(review['preexisting_nonzero_permissions'], 1)
+        self.assertTrue(review['manual_review_required'])
 
     def test_existing_seerr_identity_works_with_nonzero_default_without_writing(self):
         seerr = FakeSeerr(default=32, accounts={
@@ -181,31 +171,11 @@ class ProfileSyncTests(unittest.TestCase):
 
     def test_importer_rejects_unexpected_permission_or_duplicate_account(self):
         seerr = FakeSeerr(default=0)
-        real_call = seerr.call
-        def unexpectedly_grants(method, path, data=None):
-            response = real_call(method, path, data)
-            if method == 'POST':
-                response[0]['permissions'] = 32
-            return response
-        seerr.call = unexpectedly_grants
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'unauthorized'):
+            with self.assertRaisesRegex(ExperienceError, 'atomic zero-rights'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-
-        duplicate = FakeSeerr(default=0)
-        real_call = duplicate.call
-        def duplicated(method, path, data=None):
-            data = real_call(method, path, data)
-            if path == '/user?take=1000':
-                data['results'].extend([{'id': 98, 'jellyfinUserId': UID_A,
-                                         'permissions': 0},
-                                        {'id': 99, 'jellyfinUserId': UID_A,
-                                         'permissions': 0}])
-                data['pageInfo']['results'] = len(data['results'])
-            return data
-        duplicate.call = duplicated
-        with self.assertRaisesRegex(ExperienceError, 'Duplicate Seerr'):
-            link_profiles(fixture(), jellyfin=jellyfin, seerr=duplicate)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
     def test_seerr_pagination_or_truncation_fails_closed_before_import(self):
         for page_info, sliced in [

@@ -182,32 +182,18 @@ def link_profiles(raw, *, jellyfin, seerr, apply=False):
                 settings['defaultPermissions'] != 0):
             raise ExperienceError('Seerr default permissions must be NONE before new imports')
     if apply and missing:
-        created = seerr.call('POST', '/user/import-from-jellyfin',
-                             {'jellyfinUserIds': missing})
-        if not isinstance(created, list) or len(created) != len(missing):
-            raise ExperienceError('Seerr imported an unexpected number of profiles')
-        imported_ids = set()
-        for user in created:
-            if not isinstance(user, dict):
-                raise ExperienceError('Seerr imported an unauthorized account')
-            imported_uid = normalized_id(user.get('jellyfinUserId'))
-            if (imported_uid not in missing or imported_uid in imported_ids or
-                    type(user.get('permissions')) is not int or user['permissions'] != 0):
-                raise ExperienceError('Seerr imported an unauthorized account or gave it request permissions')
-            imported_ids.add(imported_uid)
-        # A concurrent administrator may change the import default after the
-        # preflight read. This cannot make import atomic, but detects drift.
-        settings_after = seerr.call('GET', '/settings/main')
-        if (not isinstance(settings_after, dict) or
-                type(settings_after.get('defaultPermissions')) is not int or
-                settings_after['defaultPermissions'] != 0):
-            raise ExperienceError('Seerr default permissions changed during import')
-        current = _records(seerr)
-        if any(uid not in current or current[uid]['permissions'] != 0 for uid in missing):
-            raise ExperienceError('Seerr import was not persisted with zero permissions')
+        # Seerr 3.5 import-from-jellyfin has no documented atomic
+        # per-account zero-rights override or compare-and-swap on defaults.
+        # Checking defaults before/after POST cannot prevent transient grants:
+        # an administrator can change them between the GET and POST, and a
+        # failed response cannot roll back an account already persisted.
+        # Refuse *before* any account creation, including disposable fixtures.
+        raise ExperienceError(
+            'Seerr import has no verified atomic zero-rights contract; '
+            'manual operator provisioning and permission review required')
     return {'managed': len(profiles), 'linked': len(profiles) - len(missing),
-            'awaiting_link': 0 if apply else len(missing),
-            'imported_with_no_permissions': len(missing) if apply else 0,
+            'awaiting_link': len(missing),
+            'imported_with_no_permissions': 0,
             'preexisting_nonzero_permissions': existing_nonzero,
             'manual_review_required': existing_nonzero > 0}
 
