@@ -1,3 +1,20 @@
+# Media Stack 3.x coordinator — current role notice
+
+Updated: 2026-11-22 21:28 AEDT
+
+**Current identity:** media-stack-3-coordinator (approved user-directed
+role transfer from historical 2.0). This original conversation owns
+work/media-integration-2026-11-19 only. Rhizome local chat alias:
+local-self-3c4fb4ed8403426d99af37552fefcc27. No automation.
+Active recovery and exact handoff/gate inventory: see
+docs/media-stack/consolidation-2026-11-21/COORDINATOR-3.md.
+Legacy 2.0 coordinator is now historical/no writable worktree;
+3.0 owns release, 3.1 owns identity, 3.x coordination lives here.
+
+---
+
+## Prior 2.0 historical checkpoint (superseded for current ownership)
+
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
 Updated: 2026-11-22 19:29 AEDT
