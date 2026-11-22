@@ -1,6 +1,6 @@
 # Media Stack 2.0 coordinator — Rhizome enrollment recovery checkpoint
 
-Updated: 2026-11-22 09:14 AEDT
+Updated: 2026-11-22 19:29 AEDT
 State: **Legacy coordinator / handoff steward (inactive feature worker)**.
 Shared Rhizome production queue is **operational** at
 /data/workspace/meta-orchestrator with separate durable state at
@@ -340,3 +340,26 @@ orchestrator should deduplicate against already-owned successor work.
   gate; safe functioning intro skipping is not yet accepted.
 - This historical 2.0 session has not changed schedules,
   Rhizome claims, successors or deployed services.
+
+## Reference-only progress check — 2026-11-22 19:29 AEDT
+
+- This historical 2.0 thread checked latest DawnHA Git and RZ
+  and did not claim jobs, create/modify schedules, or write to
+  any successor branch or coordination board.
+- Active 3.0 branch work/media-3.0-release at 7d6f85824441dcfdb10f36178b247288f25d4962.
+  ISSUE-12 review; genuine native isolated Jellyfin 12.4 portable
+  startup and 3 negative scoped scanner runs accepted (no actual
+  positive nonempty intro segment yet). ISSUE-20 ready after an
+  interrupted, clean, pushed valid-GUID scope fixture preparation;
+  next: valid synthetic native scan and controlled observing proxy.
+- Active 3.1 branch work/media-3.1-identity at 77641a2
+  (Fail closed before non-atomic Seerr user imports). ISSUE-14
+  review; ISSUE-21 done, pre-write Seerr import refusal
+  committed and offline tested. Production cross-user/native
+  Jellyfin/Seerr/WebKit acceptance still not done.
+- Full six-service Nix release, positive intro and real client
+  acceptance remain stop-ship gates; user requires
+  feature-complete preview before deployment.
+- ISSUE-11 remains open and unclaimed by this historical thread.
+  Retiring 2.x final handoffs remain preserved in their own
+  historical Git branches. No live HAOS, phones, TV, or release.
