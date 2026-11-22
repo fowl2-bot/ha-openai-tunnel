@@ -36,3 +36,14 @@ and synthetic two-user native-API-shape tests, exercising real isolated
 HTTP requests to ephemeral 127.0.0.1 port. Four new transport tests pass.
 No real Seerr/Jellyfin/nginx/browser runtime; Docker/Node unavailable.
 Browser Seerr remains 503; see SECURITY-GATES-3.1.md.
+
+
+### 2026-11-22 21:38 AEDT native script fail-closed update
+Resumed original 3.1 chat, latest owned Git and Rhizome ISSUE-14 after 3.0
+ISSUE-43 message. Changed stale real_seerr.py native test from forbidden
+auto-import to strict read-only pre-provisioned two-user zero-rights check:
+newPlexLogin=false, default NONE, managed Jellyfin identity/policy and
+unprivileged Seerr roster. Removed even empty-body import endpoint POST.
+Added adversarial offline negative tests. A fresh disposable Docker Seerr
+fixture intentionally fails until users have been independently provisioned.
+No native acceptance claimed, no live changes, browser still 503.

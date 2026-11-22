@@ -102,3 +102,23 @@ The production Seerr browser broker and ingress remain 503-only.
 Native two-user Jellyfin/Seerr/nginx acceptance, first-login auto-create
 race, per-request session authorization, real Seerr response fields and
 logout remain mandatory STOP-SHIP gates.
+
+
+### Native Seerr runner safety reconciliation (2026-11-22)
+
+3.0 native JE review found a stale assumption in real_seerr.py: it expected
+the now-forbidden link_profiles(..., apply=True) call to import household
+accounts. The script now requires two independently pre-provisioned, exactly
+Jellyfin-linked Seerr users at permissions=0 before any rights mutation.
+It checks newPlexLogin=false and defaultPermissions=0, performs only GET
+calls while verifying existing accounts, and refuses missing, duplicate,
+mislinked, elevated or corrupt accounts. Even a deliberately empty POST
+to /user/import-from-jellyfin has been removed.
+
+After preflight, the disposable runner may grant synthetic requester rights
+32 and revoke to 0, strictly as a permission/revocation test. Existing
+empty Docker Seerr fixture now intentionally FAILS the prerequisite: this
+is a known blocker, not evidence of passed native acceptance. A verified
+trusted pre-provisioning fixture or proven atomic creation contract is
+required; never restore risky global-default import simply to pass CI.
+Offline adversarial tests cover the prerequisite. Browser /seerr/* still 503.

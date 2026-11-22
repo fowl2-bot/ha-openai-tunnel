@@ -4,7 +4,9 @@
 Disposable-only: two synthetic non-admin Jellyfin users, the official Seerr
 container in Jellyfin's network namespace, and TMDB title 603 (The Matrix).
 No Sonarr/Radarr endpoints or releases are used by this test. Never point it at
-HAOS; the script configures new Seerr Jellyfin users and creates a request.
+HAOS. It NEVER imports/creates Seerr users: a trusted disposable fixture
+operator must separately pre-provision existing users with zero rights first.
+It can test an explicit request grant/revoke only after this baseline passes.
 """
 import http.client
 import json
@@ -18,7 +20,7 @@ from urllib.parse import urlsplit
 from je_seerr import ExperienceError, configure, login_admin, private_secret, json_request, HTTP
 from probe import check, api as jellyfin_api
 from preboot import preboot, verify
-from profile_seerr import SeerrAPI, private_json, link_profiles
+from profile_seerr import SeerrAPI, private_json, link_profiles, _records, normalized_id
 
 JF = 'http://127.0.0.1:18096'
 SEERR = 'http://127.0.0.1:15055'
@@ -58,6 +60,39 @@ def require(code, expected, message):
     if code not in expected:
         # Response bodies and headers may include secrets. Never dump them.
         raise ExperienceError(f'{message}: real Seerr HTTP {code}')
+
+
+def existing_zero_rights_profiles(raw_profiles, *, jellyfin, seerr,
+                                  allowed_id, denied_id):
+    """Verify both manually provisioned native users BEFORE ANY rights writes.
+
+    This gate deliberately invokes link_profiles in read-only mode and never
+    calls /user/import-from-jellyfin, even for an isolated CI fixture. The
+    operator must separately establish identities and zero rights without
+    relying on Seerr's globally changeable import default.
+    """
+    ids = [normalized_id(allowed_id), normalized_id(denied_id)]
+    if ids[0] == ids[1]:
+        raise ExperienceError('Duplicate native Jellyfin household users')
+    status = link_profiles(raw_profiles, jellyfin=jellyfin, seerr=seerr,
+                           apply=False)
+    if (status['managed'] != 2 or status['linked'] != 2 or
+            status['awaiting_link'] != 0 or
+            status['preexisting_nonzero_permissions'] != 0):
+        raise ExperienceError(
+            'Two pre-provisioned Seerr identities at NONE required; '
+            'automatic imports and temporary grants are forbidden')
+    settings = seerr.call('GET', '/settings/main')
+    if (not isinstance(settings, dict) or
+            settings.get('newPlexLogin') is not False or
+            type(settings.get('defaultPermissions')) is not int or
+            settings['defaultPermissions'] != 0):
+        raise ExperienceError('Seerr auto-login creation must be disabled and default NONE')
+    records = _records(seerr)
+    if any(uid not in records or records[uid]['permissions'] != 0
+           for uid in ids):
+        raise ExperienceError('Pre-provisioned Seerr user rights changed during verification')
+    return records[ids[0]], records[ids[1]]
 
 
 def main(root):
@@ -102,30 +137,19 @@ def main(root):
     code, _, _ = request('POST', '/settings/initialize', key=key)
     require(code, (200,), 'Seerr first-run completion')
 
-    # Avoid Seerr's default REQUEST=32 import privilege leak. Start all
-    # household profiles at NONE; explicit admin approval happens afterward.
+    # Set a fail-closed initial setting only; NEVER import missing accounts.
+    # A trusted fixture administrator must pre-provision two existing Seerr
+    # accounts with exactly NONE rights, then rerun this test.
     code, _, _ = request('POST', '/settings/main', key=key,
-                         data={'defaultPermissions': 0})
-    require(code, (200,), 'Seerr initial no-request-permission policy')
+                         data={'defaultPermissions': 0, 'newPlexLogin': False})
+    require(code, (200,), 'Seerr initial no-request-permission/no-new-login policy')
     admin_token = login_admin(JF, admin_password)
     raw_profiles = private_json(root / 'ci-managed-profiles.json')
-    users = [allowed_id.replace('-', ''), denied_id.replace('-', '')]
     api = SeerrAPI(SEERR, key)
-    profile_status = link_profiles(raw_profiles,
-                                   jellyfin=lambda uid: json_request(JF + '/Users/' + uid, admin_token),
-                                   seerr=api, apply=True)
-    if profile_status['imported_with_no_permissions'] != 2:
-        raise ExperienceError('Seerr did not import two managed profiles at NONE permission')
-    code, found, _ = request('GET', '/user?take=1000', key=key)
-    require(code, (200,), 'Seerr user lookup')
-    records = {}
-    for item in found.get('results', []):
-        if isinstance(item, dict) and item.get('jellyfinUserId'):
-            records[item['jellyfinUserId'].replace('-', '').lower()] = item
-    if not all(user.lower() in records for user in users):
-        raise ExperienceError('Seerr did not persist both Jellyfin-linked users')
-    allowed = records[users[0].lower()]
-    denied = records[users[1].lower()]
+    allowed, denied = existing_zero_rights_profiles(
+        raw_profiles,
+        jellyfin=lambda uid: json_request(JF + '/Users/' + uid, admin_token),
+        seerr=api, allowed_id=allowed_id, denied_id=denied_id)
     for user, permissions in ((allowed, 32), (denied, 0)):
         code, _, _ = request('PUT', f"/user/{user['id']}", key=key,
                              data={'permissions': permissions})
@@ -134,23 +158,24 @@ def main(root):
     require(code, (200,), 'Seerr effective caller identity')
     if denied_identity.get('id') != denied['id'] or denied_identity.get('permissions') != 0:
         raise ExperienceError('Seerr does not scope the global key by X-Api-User')
-    code, _, _ = request('POST', '/user/import-from-jellyfin', key=key,
-                         user=denied['id'], data={'jellyfinUserIds': []})
-    if code != 403:
-        raise ExperienceError('Seerr non-admin could import users with an effective user header')
+    # No POST to /user/import-from-jellyfin is ever attempted by this runner,
+    # including empty payloads. Native permission boundaries are tested using
+    # an authenticated non-admin's actual forbidden /request operation.
     # The actual Seerr backend must refuse denied requests even with a valid
     # global API key; X-Api-User changes the effective principal.
     body = {'mediaType': 'movie', 'mediaId': 603}
     code, _, _ = request('POST', '/request', key=key, user=denied['id'], data=body)
     if code != 403:
         raise ExperienceError(f'Real Seerr denied user made request: HTTP {code}')
-    print('Seerr 3.5.2 native first-run auth, API key security, user linkage and permissions passed', flush=True)
+    print('Seerr 3.5.2 native auth, pre-provisioned identity, API key and permission gates passed', flush=True)
 
     repeat = link_profiles(raw_profiles,
                            jellyfin=lambda uid: json_request(JF + '/Users/' + uid, admin_token),
-                           seerr=api, apply=True)
-    if repeat['imported_with_no_permissions'] or repeat['linked'] != 2:
-        raise ExperienceError('Seerr profile import not idempotent')
+                           seerr=api, apply=False)
+    if (repeat['imported_with_no_permissions'] or repeat['linked'] != 2 or
+            repeat['awaiting_link'] != 0 or
+            repeat['preexisting_nonzero_permissions'] != 1):
+        raise ExperienceError('Seerr profile read-only reconciliation changed after explicit grant')
     result = configure(JF, admin_token, 'http://127.0.0.1:5055', key, apply=True)
     if result['web_injection']:
         raise ExperienceError('JE script injection became enabled after configuring real Seerr')
@@ -187,7 +212,7 @@ def main(root):
         raise ExperienceError(f'JE permitted media request after Seerr permission revocation: HTTP {status}')
     code, _, _ = request('GET', '/auth/me', key=key, user=allowed['id'])
     require(code, (200,), 'Seerr revoked user remains a valid profile identity')
-    print('Real Seerr 3.5.2 + JE 12.16 real profile import, revocation and request/status passed', flush=True)
+    print('Real Seerr 3.5.2 + JE 12.16 pre-provisioned profile, revocation and request/status passed', flush=True)
 
 
 if __name__ == '__main__':
