@@ -1,3 +1,5 @@
+**CURRENT NO-GITHUB RULE (2026-11-22):** User confirmed dead GitHub account. No authentication, recovery, API, Actions, GitHub/origin push or hosted CI. Use DawnHA Git/Rhizome only; see current RUNNER-FEASIBILITY-2026-11-22.md and COORDINATOR-3.md. Historical CI proposals are superseded.
+
 # Media Stack 3.x coordinator — current role notice
 
 Updated: 2026-11-22 21:28 AEDT

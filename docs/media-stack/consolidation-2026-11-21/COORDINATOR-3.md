@@ -118,14 +118,6 @@ do not wake sleeping chats. Never create automations without explicit
 authority. Preserve this file and the original coordinator STATUS
 as Git recovery evidence; avoid repetitive no-change commits.
 
-## 22 November 2026 — isolated runner feasibility (ISSUE-50)
-
-See RUNNER-FEASIBILITY-2026-11-22.md in this directory. Reuse the
-existing GitHub-hosted Nix/Docker test workflow instead of installing
-builders on DawnHA or disrupting CatPlay WSL, only after user approves
-a test-only ref push/CI invocation and actual runner resources. No test
-runner admitted, installed or started by this review.
-
 ## 22 November 2026 — Seerr pinned-source fail-closed correction (ISSUE-52)
 
 3.1's official Seerr v3.5.2 source inspection **disproved**
@@ -144,16 +136,20 @@ remain in REVIEW until an authorised independent security reviewer,
 not this coordinator's self-granted chat identity, evaluates them.
 No release, CI run, host package installs or specialist branch edits.
 
+## 22 November 2026 — user explicitly forbids GitHub (ISSUE-58)
 
-## 22 November 2026 — hosted CI access not admitted
-
-A read-only DawnHA gh auth status for the fowl2-bot profile
-returns HTTP 403 with an invalid token and "account suspended"
-response. This means the existing GitHub-hosted test workflow
-cannot currently be invoked using these credentials; no attempt
-to push or dispatch was made. The proposed exact non-main
-test-only command and default-branch publish trigger analysis
-are in RUNNER-FEASIBILITY-2026-11-22.md and require restored
-authorized access plus separate user approval. This is not
-an assertion about other GitHub accounts. All live/CI/release
-and resource constraints remain in force.
+User confirms the GitHub account is dead and orders: do not attempt it.
+**No gh/GitHub API/login/recovery, origin pushes, Actions, hosted CI,
+or GitHub publishing for Media Stack.** This supersedes old ISSUE-50
+GitHub runner proposals; earlier procedural commands are historical
+Git only, not to be run. Use DawnHA bare Git remote/RZ and current
+safe native Jellyfin tests. Full Seerr/nginx/Nix six-service runner
+remains unavailable and requires separate user/host/resource approval
+on a non-GitHub disposable host. WSL is still occupied by CatPlay,
+and heavy installs/builds on DawnHA are not approved.
+See RUNNER-FEASIBILITY-2026-11-22.md for the updated concise policy.
+ISSUE-43 independent review requested retained redacted native
+HTTP A/B 403 receipts; 3.0 owns the evidence rerun and issue.
+ISSUE-14 3.1-owned, still offline and browser HTTP 503.
+ISSUE-20 security review requires established independent reviewer.
+No live HAOS/device/release/schedule changes authorized by this note.
