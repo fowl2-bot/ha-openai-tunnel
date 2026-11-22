@@ -72,3 +72,14 @@ not grant rights, so may be used after separately trusted provisioning.
 No current production per-user zero-rights atomic create API is established.
 The built-in native runner and Seerr browser 503 remain untouched. Source
 was read in a temporary owned-worktree directory and discarded afterward.
+
+### 2026-11-22 — Seerr session one-to-one binding fix
+Original 3.1 chat/worker resumed clean 9158ddc and Rhizome ISSUE-14; no pending
+coordinator messages at start. Hardened unwired SeerrSessionBindings against
+the same Seerr cookie, same Jellyfin UID or same Seerr user ID being bound to
+two HA identities (including concurrent installs with a lock). HA accounts
+changing Jellyfin/Seerr principal now require explicit revoke; existing session
+rotation is allowed for the same principal. Cookie headers with NUL/DEL or
+control characters fail closed. Negative regression tests cover collision,
+concurrency, failed install not corrupting prior sessions and expiry. Browser
+Seerr and live HAOS remain unchanged/blocked; this is not native acceptance.

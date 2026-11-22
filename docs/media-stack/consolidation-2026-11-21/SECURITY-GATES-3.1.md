@@ -141,3 +141,22 @@ without two independently verified zero-rights users; no Seerr browser or
 native release acceptance was obtained. Native test-only *exclusive fixture*
 preprovisioning is possible to investigate but should not be described as
 source-level atomicity, nor enabled for shared or production Seerr.
+
+### Seerr cookie-to-HA binding invariants tightened (offline)
+
+The still-UNWIRED SeerrSessionBindings candidate now refuses any attempt to
+reuse the same Seerr cookie, Jellyfin account ID OR Seerr user ID for two
+different HA identities. This protects the original shared-admin regression
+even if a future session supplier erroneously delivers distinct cookies for
+the same privileged Seerr account. Explicit revocation is required before
+switching a given HA identity to another Jellyfin or Seerr account. The
+binding retains HA-safe same-principal cookie renewal, expiry and revocation.
+Incoming Cookie headers containing NUL, DEL or other control characters fail
+closed; only the one verified connect.sid cookie is ever returned.
+
+Added offline tests for duplicate principals, same cookie across two HA users,
+same-account rotation, cross-account switch, rejected-collision preservation,
+expiry, and concurrent double-binding. All are pure mock/host tests; **no
+nginx auth_request or production Seerr browser route imports this class**.
+Actual native Seerr cookie/HA ingress binding remains STOP-SHIP and requires
+trusted HA identity derivation, CSRF protections, revocation and logout.

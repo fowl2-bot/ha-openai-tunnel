@@ -20,7 +20,7 @@ from seerr_quickconnect_contract import COOKIE, _verified_seerr_user
 
 def one_sid_cookie(header):
     if not isinstance(header, str) or not header or len(header) > 8192 or any(
-            c in header for c in '\r\n\\'):
+            ord(c) < 32 or ord(c) == 127 or c == '\\' for c in header):
         raise ExperienceError('Missing or unsafe Seerr browser cookie')
     cookies = [part.strip() for part in header.split(';')]
     matches = [part for part in cookies if part.startswith('connect.sid=')]
@@ -54,9 +54,21 @@ class SeerrSessionBindings:
                 type(seerr_id) is not int or seerr_id <= 0 or
                 not isinstance(cookie, str) or not COOKIE.fullmatch(cookie)):
             raise ExperienceError('Invalid Seerr/HA session binding')
+        digest = self._digest(cookie)
         with self._lock:
-            self._sessions[ha_id] = (self._digest(cookie), uid, seerr_id,
-                                     time.monotonic() + self._ttl)
+            now = time.monotonic()
+            # A Seerr principal/cookie must NEVER be associated with two HA
+            # identities, even if both have distinct Seerr session cookies.
+            # This protects against reintroducing the shared-admin bridge.
+            for owner, (existing, linked_uid, linked_sid, expiry) in self._sessions.items():
+                if expiry <= now:
+                    continue
+                if owner != ha_id and (hmac.compare_digest(digest, existing) or
+                                       linked_sid == seerr_id or linked_uid == uid):
+                    raise ExperienceError('Seerr principal already bound to another HA user')
+                if owner == ha_id and (linked_sid != seerr_id or linked_uid != uid):
+                    raise ExperienceError('Seerr account switch requires explicit revocation')
+            self._sessions[ha_id] = (digest, uid, seerr_id, now + self._ttl)
 
     def revoke(self, ha_id):
         with self._lock:

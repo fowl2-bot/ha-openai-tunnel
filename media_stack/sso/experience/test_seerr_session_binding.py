@@ -1,5 +1,7 @@
 """Offline Seerr cookie/HA-user binding tests; no native Seerr is contacted."""
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 from je_seerr import ExperienceError
@@ -41,7 +43,8 @@ class SeerrCookieBoundaryTests(unittest.TestCase):
     def test_missing_duplicate_or_injected_session_cookie_refused(self):
         for cookie in ('', 'other=x', COOKIE_A + '; ' + COOKIE_B,
                        COOKIE_A + '; connect.sid=attack-token',
-                       COOKIE_A + '\r\nInjected: x', COOKIE_A + '\\evil', COOKIE_A + '❄'):
+                       COOKIE_A + '\r\nInjected: x', COOKIE_A + '\\evil', COOKIE_A + '❄',
+                       COOKIE_A + '\x00', COOKIE_A + '\tOther=x', COOKIE_A + '\x7f'):
             with self.subTest(cookie=cookie):
                 with self.assertRaises(ExperienceError):
                     one_sid_cookie(cookie)
@@ -65,6 +68,73 @@ class SeerrCookieBoundaryTests(unittest.TestCase):
                                     whoami=Mock(return_value=changed))
                 with self.assertRaises(ExperienceError):
                     store.authorize('ha-alice', COOKIE_A, resolve_ha=resolve, whoami=whoami)
+
+    def test_no_shared_principal_or_cookie_can_bind_two_ha_accounts(self):
+        for candidate in (
+                {'ha_id': 'ha-bob', 'jellyfin_user_id': B, 'seerr_user_id': 18,
+                 'cookie': COOKIE_A},
+                {'ha_id': 'ha-bob', 'jellyfin_user_id': B, 'seerr_user_id': 17,
+                 'cookie': COOKIE_B},
+                {'ha_id': 'ha-bob', 'jellyfin_user_id': A, 'seerr_user_id': 18,
+                 'cookie': COOKIE_B}):
+            store = SeerrSessionBindings(ttl=300)
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': COOKIE_A})
+            with self.subTest(candidate=candidate), self.assertRaisesRegex(
+                    ExperienceError, 'another HA'):
+                store.install(candidate)
+
+    def test_same_ha_switch_requires_revocation_but_same_principal_can_rotate(self):
+        store, resolve, whoami = fixture()
+        with self.assertRaisesRegex(ExperienceError, 'explicit revocation'):
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': B,
+                           'seerr_user_id': 18, 'cookie': COOKIE_A})
+        store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                       'seerr_user_id': 17, 'cookie': 'connect.sid=rotated-alice-private-cookie'})
+        with self.assertRaisesRegex(ExperienceError, 'No current'):
+            store.authorize('ha-alice', COOKIE_A, resolve_ha=resolve, whoami=whoami)
+        store.revoke('ha-alice')
+        store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                       'seerr_user_id': 17, 'cookie': COOKIE_A})
+        self.assertEqual(store.authorize('ha-alice', COOKIE_A,
+                                         resolve_ha=resolve, whoami=whoami), COOKIE_A)
+
+    def test_rejected_collision_does_not_corrupt_previous_session(self):
+        store, resolve, whoami = fixture()
+        with self.assertRaisesRegex(ExperienceError, 'another HA'):
+            store.install({'ha_id': 'ha-charlie', 'jellyfin_user_id': A,
+                           'seerr_user_id': 19, 'cookie': COOKIE_B})
+        self.assertEqual(store.authorize('ha-alice', COOKIE_A,
+                                         resolve_ha=resolve, whoami=whoami), COOKIE_A)
+        self.assertEqual(store.authorize('ha-bob', COOKIE_B,
+                                         resolve_ha=resolve, whoami=whoami), COOKIE_B)
+
+    def test_competing_ha_binds_have_only_one_winner(self):
+        store = SeerrSessionBindings(ttl=300)
+        barrier = Barrier(2)
+        def bind(ha, cookie):
+            barrier.wait(timeout=2)
+            try:
+                store.install({'ha_id': ha, 'jellyfin_user_id': A,
+                               'seerr_user_id': 17, 'cookie': cookie})
+                return True
+            except ExperienceError:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left = pool.submit(bind, 'ha-alice', COOKIE_A)
+            right = pool.submit(bind, 'ha-bob', COOKIE_B)
+            self.assertEqual([left.result(), right.result()].count(True), 1)
+        self.assertEqual(len(store._sessions), 1)
+
+    def test_expired_binding_no_longer_claims_owner_identity(self):
+        store = SeerrSessionBindings(ttl=1)
+        with patch('seerr_session_binding.time.monotonic', return_value=100):
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': COOKIE_A})
+        with patch('seerr_session_binding.time.monotonic', return_value=102):
+            store.install({'ha_id': 'ha-bob', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': COOKIE_B})
+        self.assertEqual(store._sessions['ha-bob'][2], 17)
 
     def test_expiry_and_logout_drop_cookie_authorization(self):
         store, resolve, whoami = fixture()

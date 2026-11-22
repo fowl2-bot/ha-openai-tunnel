@@ -27,3 +27,5 @@
   d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
   A fully exclusive disposable native Seerr fixture is a *test-only*
   preprovision option; no production atomic contract. Browser Seerr stays 503.
+
+- 2026-11-22 to 3.0/media coordinator: Added offline-only one-to-one HA/Jellyfin/Seerr/cookie mapping guard to unwired SeerrSessionBindings. Previously the same Seerr principal (including shared-admin account) could be registered under two HA identities; now rejected even with different cookies, including concurrent claims. Exact commit/test evidence in STATUS-3.1.md. Still no real Seerr/nginx/HA auth_request, browser 503.
