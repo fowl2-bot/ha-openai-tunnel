@@ -56,3 +56,15 @@ These satisfy a narrow negative + positive **synthetic controlled backend**
 acceptance, not actual public provider metadata, on-demand/error/restore
 coverage, independent review of ISSUE-12, native Seerr/JE/Reco+/SSO or
 exact-head six-service Nix image. **All unverified rows remain STOP-SHIP.**
+
+## ISSUE-35 verified native 429/503/restart preservation — 2026-11-22
+
+Actual isolated Jellyfin 12.4 with TheIntroDB source-patched plugin and a
+sealed localhost-only TLS backend: 200 seed persisted a synthetic 0–2000ms
+intro; real native Media Segment Scan after 429 with Retry-After 60 and 503
+both retained the *same exact SQLite ID, provider, timestamps and type*.
+A separate clean Jellyfin restart served the unchanged persisted segment.
+No external network route, analytics disabled, no live deployment. Detailed
+repro steps and boundaries in `media_stack/plugins/THEINTRODB-SAFETY.md`.
+Remaining full-service, real-metadata, on-demand events and physical clients
+still **STOP-SHIP**.

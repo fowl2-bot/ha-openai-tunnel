@@ -231,6 +231,52 @@ Positive scans insert a real segment; rerunning a test in the same fixture
 would violate its deliberately empty baseline. Never reuse household media,
 real credentials or internet for these probes.
 
+## ISSUE-35: native HTTP 429/503, persisted segment, clean restart
+
+On 2026-11-22 AEDT the exact source-pinned Jellyfin 12.4 process and safe
+TheIntroDB 1.3.1.0 bundle were tested again inside `unshare -Urn`. A **fresh
+private fixture** first bootstrapped the real Jellyfin admin and a synthetic
+TMDB-identified four-second movie; a sealed loopback HTTPS 200 mock seeded
+one native Jellyfin intro segment spanning 0–2000 ms. Source movie SHA256
+`63b843509861764de0f3de6fa2f5dfe69f03d40238f74fcb4aba60a044e0d933`.
+
+The subsequent **independent Jellyfin process restarts** modified the
+scratch-only persisted plugin configuration to set
+`IgnoreMediaWithExistingSegments=false` (otherwise a pre-existing segment
+could trivially skip the native plugin fetch). With on-demand and analytics
+both OFF, the actual Jellyfin Media Segment Scan task returned `Completed`:
+
+| Scenario | Sealed proxy evidence | Native Jellyfin outcome |
+| --- | --- | --- |
+| `valid-rate-mock` | Exactly one scoped HTTPS GET, response **429**, `Retry-After: 60` | Rate-limit log confirms backoff; original Intro retained |
+| `valid-error-mock` | Exactly one scoped HTTPS GET, response **503** | Error log confirms transient failure; original Intro retained |
+| `valid-restart` | No metadata proxy or manual scan; fresh server boot | Original Intro retained, HTTP API serving it |
+
+The native SQLite `MediaSegments` row's **ID, provider ID, type, start and
+end** stayed identical from the 200 seed through both HTTP failures and
+restart; timestamps were `StartTicks=0`, `EndTicks=20,000,000`, `Type=5`.
+The harness verifies full row equality after each phase, not just a count.
+Admin token logout and plugin pre/post attestation succeeded. External IPv4
+was unreachable; no household credentials/media or live services were used.
+The proxy refused and logged Jellyfin's unrelated update checks.
+
+Repeat with a brand-new `MEDIA_STACK_NATIVE_INTRO_FIXTURE` path (never reuse a
+positive fixture for the earlier empty-baseline cases), and the three pinned
+Jellyfin/FFmpeg/private-library paths above:
+
+```sh
+python3 media_stack/plugins/native_intro_acceptance.py setup
+unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py bootstrap
+for scenario in valid-private-mock valid-rate-mock valid-error-mock valid-restart; do
+  unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py "$scenario"
+done
+python3 media_stack/plugins/native_intro_acceptance.py verify
+```
+
+This is a native **synthetic backend** test, not a production TheIntroDB API
+request, TV episode or complete Jellyfin/Seerr/Nix integration. These tested
+error and restart paths now have falsifiable evidence; others remain blocked.
+
 ## Remaining release gates — NOT approved for release
 
 - Extend the **positive synthetic-movie native proxy** acceptance to a real

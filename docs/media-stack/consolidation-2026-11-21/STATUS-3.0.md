@@ -172,3 +172,34 @@ real TV episode, on-demand event, 429 or restore coverage. No Docker/Nix
 full-head runner verified; all feature-complete preview requirements remain
 STOP-SHIP. No HAOS, TV/iOS, shared storage, release, origin push or schedule
 changes. Existing 3.1 work remains separately owned.
+
+
+### ISSUE-35 offline HTTP error and persistence — 2026-11-22 20:27 AEDT
+
+Manual poke resumed clean `48d20c763bcd3b2b2a57619ad2f07c5ec492fa7e`;
+coordinator assigned independent 3.1 review of ISSUE-12 via ISSUE-30;
+ISSUE-12 and ISSUE-20 correctly kept REVIEW. No current 3.0 READY task,
+so bounded `coord_pass.py --offline` created ISSUE-35 with stable idempotency
+key `media-3.0-20261122-native-http-restart`. This chat verified itself,
+claimed and guarded the owned 3.0 worktree, never edited other branches.
+
+Added 429 and 503 response modes to the non-forwarding sealed TLS observer,
+verified exactly one scoped metadata CONNECT/GET in each mode and no analytics.
+The native scanner's `valid-rate-mock` and `valid-error-mock` modes force
+`IgnoreMediaWithExistingSegments=false` to *actually exercise* the fetch/error
+path with a preexisting segment. New scratch Jellyfin 12.4 fixture
+`/data/workspace/.media-30-native/native-intro-issue35-http-fail-repro2`:
+200 synthetic seed -> 429 rate-limit -> 503 transient error -> clean boot;
+all **PASS**, scheduler `Completed` and the exact SQLite intro row ID,
+provider ID, start `0`, end `20,000,000` ticks, type `5` identical at every
+step. Separate native log evidence explicitly says `preserving existing
+segments` for both 429 and 503. No outside route; plugin integrity attested
+post-run; media unchanged, native process terminated and test admin logged out.
+A disposable first attempt revealed a fixture-only missing `phase` closure;
+fixed and reran a brand-new fixture successfully. No production code changed.
+See `media_stack/plugins/THEINTRODB-SAFETY.md` for reproducible commands.
+
+Coordinator also assigned independent offline Media 3.1 ISSUE-14 SSO/Seerr
+source review via READY ISSUE-36. After finishing ISSUE-35 this worker will
+claim ISSUE-36 separately without modifying 3.1 branch or live services.
+No release, shared media, HAOS, hardware, schedule changes or origin push.

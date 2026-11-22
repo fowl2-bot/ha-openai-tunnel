@@ -30,8 +30,9 @@ def _read_headers(sock):
 
 class MockTheIntroDbProxy:
     def __init__(self, root, phase):
-        if phase not in ('valid-mock', 'valid-private-mock', 'empty-mock', 'invalid-mock', 'partial-mock'):
+        if phase not in ('valid-mock', 'valid-private-mock', 'empty-mock', 'invalid-mock', 'partial-mock', 'valid-rate-mock', 'valid-error-mock'):
             raise ValueError('mock mode requires recognized phase')
+        self.phase = phase
         self.directory = pathlib.Path(root) / ('mock-api-tls-' + phase)
         self.server = None
         self.thread = None
@@ -62,6 +63,7 @@ class MockTheIntroDbProxy:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=str(crt), keyfile=str(leaf))
         events = self.events
+        phase = self.phase
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
@@ -78,15 +80,21 @@ class MockTheIntroDbProxy:
                         if not line.startswith('GET /v4/media?') or 'tmdb_id=99887766' not in line:
                             secured.sendall(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
                             return
-                        body = json.dumps({
-                            'type': 'movie', 'tvdb_id': None,
-                            'intro': [{'start_ms': 0, 'end_ms': 2000}],
-                            'recap': [], 'credits': [], 'preview': [],
-                        }).encode()
-                        secured.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n'
-                                        + f'Content-Length: {len(body)}\r\n'.encode()
+                        if phase == 'valid-rate-mock':
+                            status, body, extra = '429 Too Many Requests', b'{"error":"rate limited"}', b'Retry-After: 60\r\n'
+                        elif phase == 'valid-error-mock':
+                            status, body, extra = '503 Service Unavailable', b'{"error":"temporary failure"}', b''
+                        else:
+                            status, extra = '200 OK', b''
+                            body = json.dumps({
+                                'type': 'movie', 'tvdb_id': None,
+                                'intro': [{'start_ms': 0, 'end_ms': 2000}],
+                                'recap': [], 'credits': [], 'preview': [],
+                            }).encode()
+                        secured.sendall(f'HTTP/1.1 {status}\r\nContent-Type: application/json\r\n'.encode()
+                                        + extra + f'Content-Length: {len(body)}\r\n'.encode()
                                         + b'Connection: close\r\n\r\n' + body)
-                        events.append('response:200')
+                        events.append('response:' + status.split(' ', 1)[0])
                 except (OSError, ValueError, ssl.SSLError) as exc:
                     events.append('error:' + type(exc).__name__ + ':' + str(exc)[:160])
 
@@ -135,3 +143,16 @@ class MockTheIntroDbProxy:
         if any(e.startswith('tls:') or e == 'response:200' for e in self.events):
             raise AssertionError('invalid whitelist reached mock media response: ' + repr(self.events))
         print('MOCK_INVALID_SCOPE_NO_THEINTRODB_CONNECT', len(self.events), flush=True)
+
+    def assert_failure_response(self, expected_code):
+        if expected_code not in (429, 503):
+            raise AssertionError('unknown test status')
+        if self.events.count('response:' + str(expected_code)) != 1:
+            raise AssertionError('mock did not respond with exactly expected status: ' + repr(self.events))
+        if self.events.count('connect:CONNECT api.theintrodb.org:443 HTTP/1.1') != 1:
+            raise AssertionError('expected one scoped metadata CONNECT: ' + repr(self.events))
+        if len([e for e in self.events if e.startswith('tls:GET /v4/media?')]) != 1:
+            raise AssertionError('expected one scoped metadata GET: ' + repr(self.events))
+        if any('analytics.theintrodb.org:443' in e or e.startswith('error:') for e in self.events):
+            raise AssertionError('failure-path leaked analytics or proxy error: ' + repr(self.events))
+        print('MOCK_EXPECTED_FAILURE', expected_code, flush=True)
