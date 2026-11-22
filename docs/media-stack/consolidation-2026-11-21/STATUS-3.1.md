@@ -47,3 +47,16 @@ unprivileged Seerr roster. Removed even empty-body import endpoint POST.
 Added adversarial offline negative tests. A fresh disposable Docker Seerr
 fixture intentionally fails until users have been independently provisioned.
 No native acceptance claimed, no live changes, browser still 503.
+
+### 2026-11-22 — Seerr local-create/link alternative investigated
+Reviewed public Seerr API: explicit permissions=0 on POST /user (local
+account) and separately owner-authenticated Jellyfin Quick Connect link.
+Built UNWIRED offline-only seerr_local_link_candidate.py and nine
+adversarial tests for deterministic synthetic identities, strict
+zero-rights creation, owner-bound linking, logout, replay/orphan-denial,
+settings drift and rejection of privilege elevation. Unlike the
+global-default import endpoint, this suggests a potential atomically
+specified zero-rights user creation, but pinned native Seerr 3.5.2 must
+prove that explicit permissions=0 is enforced on insert and linking
+does not alter rights. Test mocks are not such proof. Native runner,
+browser 503 and no-auto-import gate remain unchanged.

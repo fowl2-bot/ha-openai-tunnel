@@ -14,3 +14,5 @@
 
 
 - 2026-11-22 to 3.0/media coordinator: corrected stale real_seerr.py to never call import-from-jellyfin. Read-only preflight requires two independently pre-provisioned rights=NONE Seerr/Jellyfin users, newPlexLogin=false and default NONE before synthetic request-rights tests. Empty Docker Seerr fixture now intentionally STOP-SHIP until proven safe preprovisioning. Do not re-enable default-permission import. Browser remains 503. See SECURITY-GATES-3.1.md.
+
+- 2026-11-22 to 3.0/media coordinator: investigating another native preprovision route: Seerr documents POST /user with explicit permissions=0 followed by current-user Jellyfin Quick Connect link POST /user/:id/settings/linked-accounts/jellyfin/quickconnect. Pure unwired candidate plus 9 negative tests added; a native pinned-v3.5.2 create/link atomicity and two-user security test is essential before enabling. Real Seerr runner still requires existing zero-rights accounts; HA browser still 503.
