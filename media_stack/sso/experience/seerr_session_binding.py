@@ -77,8 +77,10 @@ class SeerrSessionBindings:
     def _revoke_if_current(self, ha_id, session):
         # An in-flight failed whoami/owner check for an OLD cookie must not
         # delete a NEW verified session installed during that network call.
+        # Compare TUPLE OBJECT identity, not value equality: a same-cookie
+        # reinstall in the same monotonic tick has identical tuple fields.
         with self._lock:
-            if self._sessions.get(ha_id) == session:
+            if self._sessions.get(ha_id) is session:
                 self._sessions.pop(ha_id, None)
 
     def authorize(self, ha_id, browser_cookie, *, resolve_ha, whoami):
@@ -104,6 +106,13 @@ class SeerrSessionBindings:
             self._revoke_if_current(ha_id, session)
             raise ExperienceError('Seerr session principal or rights revoked') from None
         with self._lock:
-            if self._sessions.get(ha_id) != session:
+            # Same-cookie reinstall in the same tick is a NEW installation
+            # even when all tuple fields (including expiry) are identical.
+            if self._sessions.get(ha_id) is not session:
                 raise ExperienceError('Seerr session changed during authorisation')
+            # Back-end whoami and HA owner callbacks may take the session
+            # across its TTL. Never authorize based solely on entry-time TTL.
+            if time.monotonic() >= session[3]:
+                self._sessions.pop(ha_id, None)
+                raise ExperienceError('Seerr session expired during authorisation')
         return cookie

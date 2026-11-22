@@ -184,6 +184,80 @@ class SeerrCookieBoundaryTests(unittest.TestCase):
                             resolve_ha=resolve, whoami=replaced_during_whoami)
         self.assertEqual(store._sessions['ha-alice'][0], store._digest(rotated))
 
+    def test_same_cookie_same_tick_stale_failure_cannot_delete_reinstalled_binding(self):
+        store = SeerrSessionBindings(ttl=300)
+        def valid():
+            return {'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                    'seerr_user_id': 17, 'cookie': COOKIE_A}
+        with patch('seerr_session_binding.time.monotonic', return_value=100):
+            store.install(valid())
+            original = store._sessions['ha-alice']
+            def same_cookie_reinstall(_):
+                store.install(valid())
+                replacement = store._sessions['ha-alice']
+                self.assertIsNot(replacement, original)
+                self.assertEqual(replacement, original)
+                return {'ha_id': 'ha-alice', 'id': B}
+            with self.assertRaisesRegex(ExperienceError, 'link changed'):
+                store.authorize('ha-alice', COOKIE_A, resolve_ha=same_cookie_reinstall,
+                                whoami=lambda _: None)
+            self.assertIn('ha-alice', store._sessions)
+            self.assertIsNot(store._sessions['ha-alice'], original)
+            self.assertEqual(store.authorize(
+                'ha-alice', COOKIE_A,
+                resolve_ha=lambda _: {'ha_id': 'ha-alice', 'id': A},
+                whoami=lambda _: {'id': 17, 'jellyfinUserId': A,
+                                  'permissions': HOUSEHOLD_PERMISSIONS}), COOKIE_A)
+
+    def test_same_cookie_same_tick_old_success_does_not_authorize_reinstalled_binding(self):
+        store = SeerrSessionBindings(ttl=300)
+        verified = {'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                    'seerr_user_id': 17, 'cookie': COOKIE_A}
+        with patch('seerr_session_binding.time.monotonic', return_value=100):
+            store.install(verified)
+            original = store._sessions['ha-alice']
+            def reinstall_on_valid_whoami(_):
+                store.install(verified)
+                self.assertIsNot(store._sessions['ha-alice'], original)
+                self.assertEqual(store._sessions['ha-alice'], original)
+                return {'id': 17, 'jellyfinUserId': A,
+                        'permissions': HOUSEHOLD_PERMISSIONS}
+            with self.assertRaisesRegex(ExperienceError, 'changed during'):
+                store.authorize(
+                    'ha-alice', COOKIE_A,
+                    resolve_ha=lambda _: {'ha_id': 'ha-alice', 'id': A},
+                    whoami=reinstall_on_valid_whoami)
+            self.assertIn('ha-alice', store._sessions)
+
+    def test_ttl_expiring_inside_whoami_denies_and_drops_binding(self):
+        store = SeerrSessionBindings(ttl=1)
+        with patch('seerr_session_binding.time.monotonic', return_value=100) as clock:
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': COOKIE_A})
+            def slow_whoami(_):
+                clock.return_value = 102
+                return {'id': 17, 'jellyfinUserId': A,
+                        'permissions': HOUSEHOLD_PERMISSIONS}
+            with self.assertRaisesRegex(ExperienceError, 'expired during'):
+                store.authorize('ha-alice', COOKIE_A,
+                                resolve_ha=lambda _: {'ha_id': 'ha-alice', 'id': A},
+                                whoami=slow_whoami)
+            self.assertNotIn('ha-alice', store._sessions)
+
+    def test_ttl_expiring_inside_ha_resolution_denies_after_valid_whoami(self):
+        store = SeerrSessionBindings(ttl=1)
+        with patch('seerr_session_binding.time.monotonic', return_value=100) as clock:
+            store.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                           'seerr_user_id': 17, 'cookie': COOKIE_A})
+            def slow_ha(_):
+                clock.return_value = 102
+                return {'ha_id': 'ha-alice', 'id': A}
+            with self.assertRaisesRegex(ExperienceError, 'expired during'):
+                store.authorize('ha-alice', COOKIE_A, resolve_ha=slow_ha,
+                                whoami=lambda _: {'id': 17, 'jellyfinUserId': A,
+                                                  'permissions': HOUSEHOLD_PERMISSIONS})
+            self.assertNotIn('ha-alice', store._sessions)
+
     def test_expiry_and_logout_drop_cookie_authorization(self):
         store, resolve, whoami = fixture()
         store.revoke('ha-alice')

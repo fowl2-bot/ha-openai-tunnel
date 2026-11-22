@@ -81,3 +81,22 @@ This prevents accidental session destruction and stale-cookie return only
 in the pure offline candidate. It does **not** establish a production
 HA/nginx auth_request, native Seerr cookie rotation, CSRF, or the timing
 semantics of actual HA account revocation. Browser /seerr/* remains 503.
+
+## ISSUE-110 independent review corrections (2026-11-23)
+
+Independent 3.0 read-only source review at fbef597 requested two changes
+in the UNWIRED SeerrSessionBindings: (1) a same-cookie reinstall within
+one monotonic tick yields a fresh tuple object with identical values;
+tuple equality could cause stale failed authorization to revoke the new
+binding, or stale successful authorization to accept an old installation
+(ABA). Both post-whoami checks now compare the exact in-memory tuple
+OBJECT identity under the lock. (2) expiration used to be checked only
+before potentially slow HA owner/whoami callbacks; a session may expire
+while they run. The final locked authorization now rechecks monotonic
+expiry and revokes an expired *still-current* binding before refusal.
+
+Four deterministic tests freeze/advance monotonic time for same-cookie
+same-tick stale failure and stale success, expiry inside HA owner lookup
+and expiry inside Seerr whoami. They pass offline; this is not native
+Seerr cookie expiration or production HA/nginx/CSRF acceptance.
+An independent rereview is required; browser HTTP 503 remains unchanged.

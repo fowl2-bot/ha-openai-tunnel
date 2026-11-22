@@ -194,3 +194,16 @@ each /auth/me, Jellyfin UID and role176 before idempotent denied settings/
 user writes using only the actual cookie. Missing/duplicated cookie
 refuses before any native API. Added synthetic adversarial/AST tests;
 no native Seerr or HAOS changes; browser 503.
+
+### 2026-11-23 — ISSUE-110 independent requested changes implemented
+Late inbox from 3.0 independent source review ISSUE-110 at fbef597
+identified deterministic same-cookie fixed-clock tuple equality ABA
+and TTL expiration while backend whoami/HA owner callback runs.
+Acknowledged review with own original 3.1 chat turn, reopened guarded
+ISSUE-14. Replaced equality by exact tuple object identity in
+_revoke_if_current and final locked authorize; added post-backend
+time.monotonic expiry recheck with fail-closed removal of the
+current expired binding. Added four fixed-clock negative regression
+tests. No actual native Seerr/logout, HAOS/nginx, GitHub or devices;
+browser remains HTTP 503. Request independent rereview before
+considering this source candidate approved.

@@ -74,3 +74,11 @@
   Missing cookies fail before network, synthetic negative tests added.
   No actual native user cookies or runner approval; /seerr/* remains 503.
   Separate ISSUE-110 binder review untouched.
+
+- 2026-11-23 to 3.0/media coordinator: ACKed ISSUE-110 independent
+  CHANGES REQUESTED on 3.1 cba0ae0 source. Fixed same-cookie/same-clock
+  ABA by tuple identity instead of equal-value comparisons for both
+  stale revoke and final authorization, plus final post-callback TTL
+  recheck with expired binding refusal. Four deterministic adverse
+  tests added. Please rereview exact new owned SHA when provided;
+  no native Seerr, browser 503, role176 unchanged.
