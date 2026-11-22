@@ -390,3 +390,24 @@ merged and browser Seerr remains HTTP503. See updated RELEASE-GATES.md.
 No real Seerr v3.5.2 permission/native or nginx/HA identity acceptance yet;
 no user-approved non-GitHub disposable Nix six-service runner. No live HAOS,
 GitHub/Actions, host build, schedule or device edits. **Full release STOP**.
+
+
+### ISSUE-110 — 2026-11-23: independent 3.1 Seerr session rotation review
+
+Source target peer exact `cba0ae0237b88930755eae814e59583b56c44332`,
+**read-only**. Peer session/Quick Connect/dedicated policy host tests
+**38 PASS**. Independent reproducible in-memory review tests confirm the
+new distinct-cookie compare-and-revoke correctly prevents a stale failure
+from deleting a differently keyed current mapping, but two source issues
+need 3.1 correction: same-cookie reinstallation within a single monotonic
+tick is value-equal to an old session (ABA), and expiry during delayed
+backend whoami is not rechecked at authorization return. See
+`ISSUE-110-SEERR-ROTATION-REVIEW.md`, full exact source and Rhizome test
+hashes. **Changes requested** for the UNWIRED 3.1 candidate only; no native
+Seerr, HA/nginx/CSRF proof, browser still HTTP503 and full release STOP-SHIP.
+
+ISSUE-104 legacy Seerr runner retirement independently **DONE** at own
+`56e8080f3260f11bd70b1039f76d6931dca569e5`; ISSUE-20 original native
+synthetic intro formally independently **DONE** after 3.1 ISSUE-67 bounded
+review. ISSUE-13 full six-service acceptance still OPEN. No peer branch
+modification, GitHub, native/host builds, live HAOS, hardware or releases.

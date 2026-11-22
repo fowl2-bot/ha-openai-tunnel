@@ -171,8 +171,27 @@ passes and an authorised independent reviewer accepts it. No hidden
 backdoor shared admin browser session or client-supplied X-Api-User.
 
 **ISSUE-67** independently reviewed original ISSUE-20 synthetic positive
-movie/media-segment and sealed network proxy results (3.1 SHA `b0162f1`),
-but original **ISSUE-20 remains REVIEW** pending formal disposition, and
-full six-service **ISSUE-13 OPEN**. Other approved native-only ISSUE-35/38/43
+movie/media-segment and sealed network proxy results (3.1 SHA `b0162f1`).
+Formal independent native **ISSUE-20 is DONE** for that bounded synthetic
+TheIntroDB scope only; public metadata, real episodes, clients, Seerr/SSO
+and full six-service **ISSUE-13 OPEN** remain unverified. Other approved native-only ISSUE-35/38/43
 remain separate narrow results. No live HAOS, banned GitHub fowl2-bot route,
 Actions, unapproved host builds/Nix, WebKit/iOS/TV, or release. **STOP-SHIP**.
+
+
+## 2026-11-23 independent Seerr session rotation review (ISSUE-110)
+
+Read-only independent source/test review of 3.1 unactivated source at exact
+`cba0ae0237b88930755eae814e59583b56c44332` confirmed 38/38 host
+session/QC/policy tests PASS. The new distinct-cookie `_revoke_if_current`
+logic protects a newer binding from a stale failed old request **when the
+stored values differ**. Independent adversarial in-memory reproductions
+found two remaining source-candidate bugs: same-cookie `install()` with
+identical expiry can create a **value-equal ABA generation** and let a stale
+request revoke/accept against the new install; expiration during delayed
+backend `whoami` is **not rechecked before forwarding** an already-expired
+cookie. Exact tests/lines/limits in `ISSUE-110-SEERR-ROTATION-REVIEW.md`.
+**CHANGES REQUESTED** to 3.1 for two source safeguards, not a claim of a
+real Seerr exploit or authorisation for live ingress. Browser stays 503,
+Seerr trusted household role176 unchanged, native/HA nginx/CSRF/Seerr
+acceptance and full release still **STOP-SHIP**.
