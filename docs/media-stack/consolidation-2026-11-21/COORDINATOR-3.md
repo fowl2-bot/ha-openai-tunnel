@@ -1,5 +1,37 @@
 # Media Stack 3.x — active coordinator recovery
 
+## CURRENT — 23 November 2026: approved household Seerr role and review routing
+
+**This is the operative policy; previous zero-rights research below is
+historical and superseded.** Owner-approved dedicated household Seerr
+uses the unmodified pinned 3.5.2 permission model. Each approved member
+has exactly REQUEST32 + AUTO_APPROVE128 + MANAGE_REQUESTS16 = **176**;
+ADMIN2 and MANAGE_USERS8 remain privileged (initial owner ADMIN).
+Disable newPlexLogin; use controlled, owner-approved HA/Jellyfin/Seerr
+enrolment, no guest auto-creation, no shared admin browser sessions.
+3.1 retired the six-site zero-rights source patch and verifier at exact
+local SHA 5dc43e1ab97e67bb988d75b8fedbeab8670387a9. The old
+source-only ISSUE-62 compatibility gate is not needed for the chosen
+standard Seerr build. Canonical 3.1 design:
+docs/media-stack/SEERR-HOUSEHOLD-PERMISSIONS.md.
+
+3.1 reports 307 host-only tests; patch-free per-user Quick Connect,
+roster and request policy are still UNWIRED. Native pinned Seerr 3.5.2
+permissions/autoapproval, trusted account creation, two distinct
+sessions, logout, CSRF, nginx and rollback are NOT proven; browser
+/seerr/* must stay 503 and full preview/release STOP-SHIP.
+3.0 ISSUE-43 independent native JE review DONE; ISSUE-20 positive
+intro remains REVIEW with separate RZ ISSUE-67 assigned to 3.1
+for a source-and-retained-artifact review (READY, unclaimed).
+ISSUE-13 Nix/six-service runner OPEN; no approved non-GitHub host.
+
+User forbids use of the dead GitHub account entirely: no GitHub auth,
+API, origin push, hosted CI, releases or recovery attempts.
+All Git coordination stays on the DawnHA remote/Rhizome.
+The coordinator does NOT edit specialist branches or activate Seerr.
+
+---
+
 Updated: 2026-11-22 21:28 AEDT
 Logical role: media-stack-3-coordinator
 Chat binding: local-self-3c4fb4ed8403426d99af37552fefcc27
@@ -118,23 +150,14 @@ do not wake sleeping chats. Never create automations without explicit
 authority. Preserve this file and the original coordinator STATUS
 as Git recovery evidence; avoid repetitive no-change commits.
 
-## 22 November 2026 — Seerr pinned-source fail-closed correction (ISSUE-52)
+## Historical Seerr zero-rights investigation (ISSUE-21/52/62)
 
-3.1's official Seerr v3.5.2 source inspection **disproved**
-our earlier zero-rights local-create candidate. POST /user
-ignores request permissions:0 and saves mutable global
-settings.main.defaultPermissions. The candidate was removed in
-3.1 9158ddcbfc3d2050dbb0060ed361a60ccc7aa0f6; 285 host
-tests PASS but NO real Seerr/nginx acceptance. ISSUE-14 remains
-with 3.1. Keep Seerr browser 503 and reject both automatic import
-and local creation without audited atomic/per-user zero rights or
-an external, exclusive, verified admin maintenance boundary.
-Exclusive zero-default fixture provisioning is TEST-ONLY.
-The historical runner feasibility is corrected in
-RUNNER-FEASIBILITY-2026-11-22.md. ISSUE-20 and ISSUE-43
-remain in REVIEW until an authorised independent security reviewer,
-not this coordinator's self-granted chat identity, evaluates them.
-No release, CI run, host package installs or specialist branch edits.
+Earlier source research proved that Seerr 3.5.2 POST /user ignores
+caller permissions:0 and uses mutable global defaultPermissions.
+A six-route zero-rights patch was proposed and reviewed source-only,
+but **retired** by the explicit household role-176 decision above.
+These historical issues are not current build gates; inspect Git if
+the previous security rationale is needed.
 
 ## 22 November 2026 — user explicitly forbids GitHub (ISSUE-58)
 

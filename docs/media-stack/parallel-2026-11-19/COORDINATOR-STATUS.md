@@ -1,3 +1,5 @@
+**CURRENT SEERR DESIGN (2026-11-23):** User approved standard Seerr household permission 176 (REQUEST32, AUTO_APPROVE128, MANAGE_REQUESTS16), not the old zero-rights source patch. 3.1 owns controlled enrolment/SSO and native testing; browser 503 and release STOP-SHIP. See COORDINATOR-3.md.
+
 **CURRENT NO-GITHUB RULE (2026-11-22):** User confirmed dead GitHub account. No authentication, recovery, API, Actions, GitHub/origin push or hosted CI. Use DawnHA Git/Rhizome only; see current RUNNER-FEASIBILITY-2026-11-22.md and COORDINATOR-3.md. Historical CI proposals are superseded.
 
 # Media Stack 3.x coordinator — current role notice

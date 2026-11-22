@@ -70,21 +70,48 @@ credential change or automation was authorized by this note.
 5. Never convert failed or skipped tests to green release evidence.
    Release remains STOP-SHIP until complete feature acceptance.
 
-## Seerr v3.5.2 security is an independent blocker
+## Current Seerr 3.5.2 household policy (approved design, 2026-11-23)
 
-3.1 source-verified that Seerr v3.5.2 POST /user discards a caller
-permissions:0 override, instead persisting mutable global
-settings.main.defaultPermissions. The unsafe local-create candidate
-was withdrawn on 3.1 Git 9158ddcbfc3d2050dbb0060ed361a60ccc7aa0f6.
-An exclusive zero-default **disposable test** fixture can be investigated
-only as test scaffolding, not as a production atomic creation contract.
-Production needs reviewed atomic zero-rights provisioning or a genuine
-externally exclusive, verified maintenance boundary with safe account
-and session isolation. The Seerr browser must stay HTTP 503, with
-automatic imports and shared-admin sessions disabled until proven safe.
+The owner chose **unmodified Seerr 3.5.2** for one dedicated trusted
+HA-household instance. Each approved household member has exactly
+REQUEST 32 | AUTO_APPROVE 128 | MANAGE_REQUESTS 16 = **176**.
+ADMIN 2 and MANAGE_USERS 8 remain privileged roles and are NOT
+included in the member mask. The initial owner retains ADMIN.
+This permits household members to approve/manage one another's
+requests and can trigger downloads; test resource implications.
 
-ISSUE-13 full preview runner stays OPEN. ISSUE-14 remains 3.1 owned.
-ISSUE-20 and ISSUE-43 require independent security review under RZ
-authority; coordinator self-grant must not bypass the review guard.
-No live HAOS, real credentials, production media, public ports, physical
-clients, external hosts or releases without separate explicit authority.
+The earlier custom six-creation-path zero-rights patch was **RETIRED**
+by 3.1 at exact local DawnHA Git
+5dc43e1ab97e67bb988d75b8fedbeab8670387a9.
+The source-only ISSUE-62 review is historical, not an outstanding
+custom-image compatibility/build requirement. The earlier v3.5.2
+finding (POST /user ignores caller-supplied permissions:0) remains
+historically true but does not require a new patch under the approved
+trusted household policy.
+
+**Safety conditions still apply:**
+- newPlexLogin=false; no automatic new Jellyfin/Seerr account
+  enrolment or permissions for guests and unidentified users.
+- defaultPermissions=176 only for this trusted dedicated instance,
+  not arbitrary existing/general Seerr installations.
+- Owner-approved exact HA -> managed non-admin Jellyfin GUID ->
+  Seerr principal mapping before browser access, with pre-existing
+  roster strictly validated. Unknown, duplicate, elevated or foreign
+  users must fail closed; no silent migration or rights repair.
+- Distinct user-level Quick Connect/session/cookie, no shared
+  administrator credentials, no client-selected user headers.
+- Real pinned Seerr 3.5.2 must prove exact bit semantics, actual
+  auto-approval/request management, no ADMIN/MANAGE_USERS leakage,
+  request-triggered download scope, concurrent enrolment, revocation,
+  logout, CSRF, nginx route normalization and browser session rules.
+- All current 3.1 auth and roster adaptations are **UNWIRED** and
+  host/offline tested only (307 reported tests at 5dc43e1).
+
+Canonical source: 3.1
+docs/media-stack/SEERR-HOUSEHOLD-PERMISSIONS.md.
+Browser /seerr/* remains 503, ISSUE-14 remains 3.1 owned.
+ISSUE-13 full stack runner OPEN; no non-GitHub native runner approved.
+ISSUE-67 independently reviews the separate 3.0 ISSUE-20
+intro/observing-proxy evidence; do not duplicate or self-approve.
+No GitHub access, live HAOS, occupied CatPlay WSL, heavy host
+installs, public ports, release or real media changes.
