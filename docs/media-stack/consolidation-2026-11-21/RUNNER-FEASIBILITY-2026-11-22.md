@@ -163,3 +163,62 @@ in REVIEW pending an authorised independent security/release reviewer;
 this coordinator's self-grant is not an approval bypass. Samsung
 Tizen/BookPlayer physical testing still needs explicit authorization.
 No changes to live HAOS, CatPlay resources, automation or releases.
+
+
+## Conditional test-only invocation and authentication blocker
+
+**NOT AUTHORIZED TO EXECUTE.** Read-only command on DawnHA
+(22 November 2026 ~22:41 AEDT) checked gh auth status for the current
+fowl2-bot CLI profile and returned HTTP 403, with a GitHub message
+"Sorry. Your account was suspended" and an invalid token notice.
+This is evidence that current DawnHA CLI credentials CANNOT invoke
+GitHub Actions or push an isolated test ref. It does not prove the
+status of other accounts or independently establish the cause.
+Do not print, copy, rotate or substitute credentials without
+separately approved access recovery. Do not assume Git origin can
+push merely because the local DawnHA Git remote is healthy.
+
+After account access has legitimately been restored, the user
+explicitly approves the test-only source push and run, and 3.0
+assembles/audits an exact source integration candidate, these
+commands describe a proposed non-main invocation (not executed):
+
+    # Only from the 3.0-authorized source checkout after exact SHAs audited
+    git push origin EXACT_REVIEWED_INTEGRATION_SHA:refs/heads/test/media-3-acceptance-20261122
+    gh workflow run media-stack.yml --repo fowl2-bot/ha-openai-tunnel --ref test/media-3-acceptance-20261122
+    gh run list --repo fowl2-bot/ha-openai-tunnel --workflow media-stack.yml --limit 5
+
+Replace EXACT_REVIEWED_INTEGRATION_SHA with an actual reviewed commit.
+Do NOT blindly substitute latest 3.0 HEAD: 3.1's security code is
+not yet integrated/accepted, and an old test ref may not contain
+the correct workflow version. Prefer an isolated reviewed integration
+branch that retains the test workflow exactly and has no secrets.
+
+Source-checked trigger reasoning at 3.0 165f749:
+- .github/workflows/media-stack.yml TEST job only runs on
+  pull_request or workflow_dispatch. Publishing job requires
+  workflow_run from "Validate and release HAOS apps" with a
+  successful original push to main; test-only workflow_dispatch
+  by itself should NOT meet that publish condition.
+- .github/workflows/release.yml main release is triggered by
+  push to main, and its release job requires push. No main push,
+  no merge, no tag, no production publishing. A standalone
+  test branch push without pull request should not trigger it.
+- .github/workflows/media-sso-preview.yml is explicitly
+  named "Publish experimental ... preview"; do NOT dispatch it.
+- Other workflows (e.g. media-tizen.yml) have branch/path
+  triggers: inspect ALL changed files/workflow triggers before
+  push, and do not assume non-main branches can run no CI.
+- The existing media stack workflow still has a warning-only
+  path that reports failing WebKit setup/SSO after conditional
+  steps. The proposed acceptance must verify those gates truly
+  PASS before treating a green aggregate job as release evidence.
+- GitHub Actions workflow_dispatch may require the workflow
+  to exist on the default branch. Check that and permissions
+  with legitimate read access; do not infer from local Git alone.
+
+**No attempted push or dispatch occurred.** Test-only reference and
+command are a reviewable plan, not an authorization or runnable
+guarantee. Pending legitimate CLI auth, actual source review,
+user approval, resource admission and Seerr rights safety gates,
+ISSUE-13 and full release stay STOP-SHIP.

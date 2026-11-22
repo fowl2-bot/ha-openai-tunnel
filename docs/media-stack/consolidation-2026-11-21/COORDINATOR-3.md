@@ -143,3 +143,17 @@ RUNNER-FEASIBILITY-2026-11-22.md. ISSUE-20 and ISSUE-43
 remain in REVIEW until an authorised independent security reviewer,
 not this coordinator's self-granted chat identity, evaluates them.
 No release, CI run, host package installs or specialist branch edits.
+
+
+## 22 November 2026 — hosted CI access not admitted
+
+A read-only DawnHA gh auth status for the fowl2-bot profile
+returns HTTP 403 with an invalid token and "account suspended"
+response. This means the existing GitHub-hosted test workflow
+cannot currently be invoked using these credentials; no attempt
+to push or dispatch was made. The proposed exact non-main
+test-only command and default-branch publish trigger analysis
+are in RUNNER-FEASIBILITY-2026-11-22.md and require restored
+authorized access plus separate user approval. This is not
+an assertion about other GitHub accounts. All live/CI/release
+and resource constraints remain in force.
