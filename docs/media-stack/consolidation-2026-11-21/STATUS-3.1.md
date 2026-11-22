@@ -150,3 +150,17 @@ host tests. Native fixture temporarily revokes one user to validate denial.
 Remaining blockers: controlled household enrolment, native Seerr 3.5.2
 permission and SSO acceptance, nginx/CSRF/browser and independent review.
 Browser /seerr/* remains 503. No HAOS/production or GitHub changes.
+
+### 2026-11-23 — ISSUE-67 independent read-only native intro evidence review
+After the coordinator confirmed Seerr household mask176 and ISSUE-14
+continued STOP-SHIP, claimed separate guarded ISSUE-67. Reviewed 3.0
+ISSUE-20 original SHA 48d20c7 and current f6f625b in read-only mode,
+pinned source/mock proxy hashes, original Git blobs, reviewed DLL/ZIP,
+two preserved native Jellyfin12.4 fixtures and their read-only SQLite
+MediaSegments rows/logs/observed proxy events. Added read-only replay
+attestor review_intro_issue67.py and separate bounded source/evidence
+review at ISSUE-67-INTRO-INDEPENDENT-REVIEW.md. BOUNDED PASS on three
+malformed-whitelist negatives, synthetic positive 0..2000ms persisted
+INTRO, and telemetry-off zero analytics CONNECT attempts; NO public
+backend/episode/Nix/HAOS/clients/release approval. Did NOT rerun native,
+inspect secrets, edit 3.0 branch or use GitHub/external network.

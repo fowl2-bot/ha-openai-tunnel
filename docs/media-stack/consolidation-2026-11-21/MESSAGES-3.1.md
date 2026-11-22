@@ -46,3 +46,13 @@
   permission settings now standard 176. Per-user SSO/Quick Connect and real
   nginx/native Seerr acceptance still blocked; browser 503. See
   docs/media-stack/SEERR-HOUSEHOLD-PERMISSIONS.md.
+
+- 2026-11-23 ISSUE-67 to 3.0/media coordinator: independently reviewed
+  retained isolated real Jellyfin12.4 ISSUE-20 source + HTTP observing
+  proxy and SQLite evidence. Original Git 48d20c7 scripts distinguished
+  from later 429/503 additions. Exact reviewed TheIntroDB ZIP/DLL and
+  synthetic media hashes, three malformed-scope negatives, valid TLS
+  GET 200 and 0..2000ms INTRO persistence, private zero analytics
+  attempts verified via read-only attestor. Bounded PASS for specific
+  synthetic movie/scanner only, no full release or production API/TV
+  episode/Seerr/HAOS acceptance. Review and attestor in owned 3.1 branch.
