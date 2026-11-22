@@ -87,17 +87,16 @@ class ProfileSyncTests(unittest.TestCase):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         self.assertEqual(seerr.accounts, {})
 
-    def test_two_users_linked_with_none_then_idempotent_and_preserve_permissions(self):
+    def test_auto_import_retired_even_in_disposable_mock_and_dryrun_readonly(self):
         seerr = FakeSeerr()
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            first = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-            self.assertEqual(first['imported_with_no_permissions'], 2)
-            self.assertTrue(all(u['permissions'] == 0 for u in seerr.accounts.values()))
-            seerr.accounts[UID_A]['permissions'] = 32  # explicit human grant after import
-            second = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-        self.assertEqual(second['imported_with_no_permissions'], 0)
-        self.assertEqual(seerr.accounts[UID_A]['permissions'], 32)
-        self.assertEqual(sum(method == 'POST' for method, _ in seerr.operations), 1)
+            with self.assertRaisesRegex(ExperienceError, 'RETIRED'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+            dry = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=False)
+        self.assertEqual(dry['awaiting_link'], 2)
+        self.assertEqual(dry['imported_with_no_permissions'], 0)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
     def test_existing_seerr_identity_works_with_nonzero_default_without_writing(self):
         seerr = FakeSeerr(default=32, accounts={
@@ -125,7 +124,7 @@ class ProfileSyncTests(unittest.TestCase):
                     link_profiles(fixture(), jellyfin=wrong, seerr=seerr, apply=True)
             self.assertEqual(seerr.operations, [])
 
-    def test_importer_rejects_unexpected_permission_or_duplicate_account(self):
+    def test_disabled_importer_and_duplicate_account_refused(self):
         seerr = FakeSeerr(default=0)
         real_call = seerr.call
         def unexpectedly_grants(method, path, data=None):
@@ -135,8 +134,10 @@ class ProfileSyncTests(unittest.TestCase):
             return response
         seerr.call = unexpectedly_grants
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'unauthorized'):
+            with self.assertRaisesRegex(ExperienceError, 'RETIRED'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
         duplicate = FakeSeerr(default=0)
         real_call = duplicate.call

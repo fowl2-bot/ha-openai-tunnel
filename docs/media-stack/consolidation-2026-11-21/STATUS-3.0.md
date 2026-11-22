@@ -362,3 +362,31 @@ cookie invalidation on denial is separately unproven. No peer checkout edit,
 GitHub, CI, live HAOS, device, Seerr runtime or heavy build. Existing native
 JE ISSUE-43 independently DONE; ISSUE-20 source still REVIEW and full
 ISSUE-13 six-service OPEN.
+
+
+### ISSUE-104 — 2026-11-23: user-approved Seerr role 176, stale native runner fail closed
+
+User explicitly selected the **standard** Seerr 3.5.2 dedicated trusted
+household model: REQUEST32 + AUTO_APPROVE128 + MANAGE_REQUESTS16 = **176**,
+no member ADMIN2/MANAGE_USERS8, defaultPermissions176,
+newPlexLogin=false and owner-reviewed identities only. 3.1 removed the
+previous six-site custom source patch and unactivated zero-rights experiment
+in peer SHA `5dc43e1ab97e67bb988d75b8fedbeab8670387a9`;
+old 3.0 ISSUE-62 review remains **historical, not a build requirement**.
+3.1 independent ISSUE-67 exact `b0162f1f5d5d4916a1fa252f9238087804d01049`
+read-only confirmed ISSUE-20's native synthetic source/proxy/SQLite intro
+proof, but parent ISSUE-20 remains REVIEW pending authorised disposition.
+
+ISSUE-104 prevents accidentally running old 3.0 CI that previously set
+Seerr global defaults to zero and auto-imported Jellyfin users: obsolete
+`media_stack/sso/experience/real_seerr.py` replaced with a small immediate
+failure stub; old `docker-jellyfin.sh` fails **before** `mktemp`, download,
+Docker or startup; `profile_seerr.py --apply-disposable` refuses before
+reading credentials or contacting Jellyfin/Seerr. The old mock helper remains
+historical only, not active/native-approved. Targeted host-only negative
+tests ensure no real runner/legacy CLI reactivation. Full 3.1 SSO code not
+merged and browser Seerr remains HTTP503. See updated RELEASE-GATES.md.
+
+No real Seerr v3.5.2 permission/native or nginx/HA identity acceptance yet;
+no user-approved non-GitHub disposable Nix six-service runner. No live HAOS,
+GitHub/Actions, host build, schedule or device edits. **Full release STOP**.

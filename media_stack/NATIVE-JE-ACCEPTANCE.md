@@ -126,7 +126,9 @@ browser/SSO/session boundary, JE-to-Seerr requests, Reco+ installable release
 candidate, subtitles/books, full Nix six-service build, physical clients,
 backup/rollback or release. The older 3.0 copy of `real_seerr.py` assumes automated import;
 3.1 has since corrected its owned copy to require separately preprovisioned
-zero-rights accounts (commit `c13b3e1`), but no real Seerr test has run.
+zero-rights accounts (historical `c13b3e1`); subsequently superseded
+by user-approved unmodified dedicated household role 176 in 3.1 `5dc43e1`.
+No real Seerr native test has run, and the old 3.0 runner is RETIRED.
 DawnHA currently has no docker/podman/Nix/Node/nginx runner, so this narrowly
 covers **one more real Jellyfin plugin boundary**, not a completed preview.
 

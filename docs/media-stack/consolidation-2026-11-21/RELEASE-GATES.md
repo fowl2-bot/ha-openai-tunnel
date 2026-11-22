@@ -11,7 +11,7 @@ actual Jellyfin, WebKit, iOS or TV tests.
 | JE/Reco+ native plugins | 3.0 + 3.1 | No browser injection; JE JSON public-config; Reco+ two-profile native recommendations and restart |
 | Subtitles, intro and metadata | 3.0 | Real scoped download, actual skip segment, metadata safety and temporary admin token revocation |
 | Household profiles and HA Web SSO | 3.1 + 3.0 | Two users, native Quick Connect, Web unlink/logout without native token revocation, history isolation |
-| Seerr rights | 3.1 | Explicit per-user rights, no browser-selected identity, no auto-grant |
+| Seerr household permissions (approved design, not native acceptance) | 3.1 + 3.0 | Unmodified Seerr 3.5.2, dedicated trusted household only; exact member mask 176 = REQUEST(32) + AUTO_APPROVE(128) + MANAGE_REQUESTS(16), no ADMIN(2)/MANAGE_USERS(8) or extra bits; admin owner separate; defaultPermissions=176 and newPlexLogin=false; reject unknown/unapproved/duplicate/mislinked members, no guest auto-create. Native per-user rights, two cookies, denied settings/user admin and HA/nginx CSRF + per-request binding required |
 | TV Tizen | deferred 3.2 | User-approved sideload, source/signing risk reviewed, Q70A playback/skip and pairing |
 | BookPlayer iOS | deferred 3.2 | User-approved actual downloads, chapter/offline and read-back resume or user-accepted limitation |
 | Operability | 3.0 | Backup/restore, resources, correct auth/exposure, preview/stable not concurrent |
@@ -26,8 +26,10 @@ real portable Jellyfin 12.4 first boot and five restart scenarios 6/6 HTTP
 200 and plugin loaded; isolated network namespace guaranteed zero external
 egress; source/installer/audit pins verified**. See `media_stack/plugins/THEINTRODB-SAFETY.md`
 for hashes, tests and caveats. **TheIntroDB gate is not fully complete**:
-real identified-media segment generation and observing attempted outbound
-requests are pending. A Jellyfin portable binary outside the Nix image does
+real public backend and full end-to-end user/device evidence remain pending.
+ISSUE-20 later supplied synthetic positive/negative observing proxy evidence;
+ISSUE-67 independently corroborated that bounded fixture, but no public
+metadata/on-demand/TV/full-stack evidence. A Jellyfin portable binary outside the Nix image does
 not pass six-service Nix, JE/Reco+, WebKit, Seerr rights, or device gates.
 Release remains blocked until every row above has its own exact-head and
 user-approved evidence. No change to required features.
@@ -54,8 +56,10 @@ external network namespace. See `media_stack/plugins/THEINTRODB-SAFETY.md`.
 
 These satisfy a narrow negative + positive **synthetic controlled backend**
 acceptance, not actual public provider metadata, on-demand/error/restore
-coverage, independent review of ISSUE-12, native Seerr/JE/Reco+/SSO or
-exact-head six-service Nix image. **All unverified rows remain STOP-SHIP.**
+coverage, public provider metadata/episodes, native Seerr/Reco+/SSO or
+exact-head six-service Nix image. Independent 3.1 ISSUE-67 is DONE for
+this bounded synthetic HTTP/SQLite proof, but original ISSUE-20 remains
+formally REVIEW awaiting authorised independent disposition. **All unverified rows remain STOP-SHIP.**
 
 ## ISSUE-35 verified native 429/503/restart preservation — 2026-11-22
 
@@ -105,8 +109,9 @@ Jellyfin; immediate full admin readback was unchanged after each. PUT attempts
 returned **405** (method unsupported; not a separate auth proof), with no
 mutation. All 12 security-sensitive JE fields (including key and flags) had
 identical SHA256 digests across restart; anonymous/nonadmin/admin probes of
-all five JS asset paths found no successful payload. Independent re-review
-still pending; Seerr and full-stack gates unchanged.
+all five JS asset paths found no successful payload. Independent Rhizome
+review subsequently approved ISSUE-43 as DONE at 3.0 Git `e3ff465`,
+**only for native JE server-only privacy**; Seerr and full-stack gates unchanged.
 
 
 ### ISSUE-43 redacted native HTTP verification receipts — 2026-11-22 23:06 AEDT
@@ -120,5 +125,54 @@ policy digest across process restart, all 20 JS endpoint checks and both
 pinned native plugin loads. Receipt SHA256 and exact reproduction in
 `media_stack/NATIVE-JE-ACCEPTANCE.md`; Rhizome `agent_session.py test` exit 0.
 These are independently inspectable **source/test-produced** receipts, not
-external attestations or permission to run Seerr. An independent review is
-still required. No GitHub runner, live HAOS, Nix build, client or release.
+external attestations or permission to run Seerr. The meta independent
+reviewer re-ran the read-only verifier and marked ISSUE-43 **DONE**;
+this is not real Seerr/SSO, Nix, client or release proof. No GitHub runner,
+live HAOS, Nix build, client or release.
+
+
+## 2026-11-23 current Seerr household role and retired 3.0 runner (ISSUE-104)
+
+**User-approved design supersedes previous 3.1 zero-rights custom source
+patch** (historic 3.0 ISSUE-62 review is retained for audit only). Standard
+**unmodified Seerr v3.5.2** serves a dedicated, *trusted* HA household,
+never general guests. Its ordinary member permission mask is **exactly 176**:
+REQUEST(32) + AUTO_APPROVE(128) + MANAGE_REQUESTS(16). It deliberately
+permits a trusted user to manage other members' requests and may trigger
+automatic downloads; it does **not** include ADMIN(2), MANAGE_USERS(8) or any
+other permission bit. Initial independent Seerr owner retains ADMIN.
+The Seerr operator/default settings are `defaultPermissions=176` and
+`newPlexLogin=false`. Only explicitly approved, independently associated
+HA owner ↔ nonadmin Jellyfin GUID ↔ pre-enrolled Seerr user IDs can sign in;
+never create/import any unknown, guest or mismatched Jellyfin user
+implicitly. Exact roster must be reconciled and non-owner members must
+have 176, not 0, 32, 128 or 40. This is an **approved design decision**,
+not evidence that Seerr behaves as intended yet.
+
+The older **3.0** `media_stack/sso/experience/real_seerr.py` command and
+`docker-jellyfin.sh` launcher have been retired and now **refuse before any
+credentials, HTTP, Docker, downloads or startup**. Likewise the legacy
+`profile_seerr.py --apply-disposable` CLI refuses its previously permitted
+automatic import; old mock helper/source remain historical only, not an
+approved household integration. The reviewed 3.1 specialised role-176
+implementation is **not merged into 3.0** pending actual native acceptance.
+Run `media_stack/local-ci.sh` for non-networked host regressions only.
+
+Required **real** Seerr v3.5.2 pinned native test: verify permission enum,
+AUTO_APPROVE and MANAGE_REQUESTS on two independent household actors, and
+strict refusal of user/settings management, unknown/guest account creation,
+foreign/duplicate profiles, altered rights and owner takeover. Verify
+Jellyfin and Seerr Quick Connect each yield distinct bound identities and
+independent cookies, including logout/revocation/expired and malformed
+sessions, restart, CSRF, forged and cross-account cookies, and HA/nginx
+per-request identity mapping and path-normalisation guards. Disable all
+browser `/seerr/*` routes with HTTP **503** until the complete native flow
+passes and an authorised independent reviewer accepts it. No hidden
+backdoor shared admin browser session or client-supplied X-Api-User.
+
+**ISSUE-67** independently reviewed original ISSUE-20 synthetic positive
+movie/media-segment and sealed network proxy results (3.1 SHA `b0162f1`),
+but original **ISSUE-20 remains REVIEW** pending formal disposition, and
+full six-service **ISSUE-13 OPEN**. Other approved native-only ISSUE-35/38/43
+remain separate narrow results. No live HAOS, banned GitHub fowl2-bot route,
+Actions, unapproved host builds/Nix, WebKit/iOS/TV, or release. **STOP-SHIP**.

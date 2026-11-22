@@ -176,20 +176,15 @@ def link_profiles(raw, *, jellyfin, seerr, apply=False):
                 settings['defaultPermissions'] != 0):
             raise ExperienceError('Seerr default permissions must be NONE before new imports')
     if apply and missing:
-        created = seerr.call('POST', '/user/import-from-jellyfin',
-                             {'jellyfinUserIds': missing})
-        if not isinstance(created, list) or len(created) != len(missing):
-            raise ExperienceError('Seerr imported an unexpected number of profiles')
-        for user in created:
-            if (not isinstance(user, dict) or normalized_id(user.get('jellyfinUserId')) not in missing or
-                    type(user.get('permissions')) is not int or user['permissions'] != 0):
-                raise ExperienceError('Seerr imported an unauthorized account or gave it request permissions')
-        current = _records(seerr)
-        if any(uid not in current or current[uid]['permissions'] != 0 for uid in missing):
-            raise ExperienceError('Seerr import was not persisted with zero permissions')
+        # Historical 3.0 helper, intentionally not 3.1's current policy:
+        # no trusted household identity can be inferred from Jellyfin import.
+        # Reject even in a disposable fixture before ANY account mutation.
+        raise ExperienceError(
+            'Legacy zero-rights Seerr automatic import RETIRED; '
+            'owner-reviewed household enrolment and role-176 policy required')
     return {'managed': len(profiles), 'linked': len(profiles) - len(missing),
-            'awaiting_link': 0 if apply else len(missing),
-            'imported_with_no_permissions': len(missing) if apply else 0}
+            'awaiting_link': len(missing),
+            'imported_with_no_permissions': 0}
 
 
 def main():
@@ -202,6 +197,13 @@ def main():
     parser.add_argument('--apply-disposable', action='store_true')
     args = parser.parse_args()
     try:
+        # Retire the legacy CLI's global-default=0 import operation; its
+        # historical pure/mock helpers remain available for old unit tests.
+        # Do not treat an account import as trusted household enrolment.
+        if args.apply_disposable:
+            raise ExperienceError(
+                'Legacy Seerr automatic import RETIRED: owner-reviewed '
+                'household role-176 enrolment must use reviewed 3.1 controls')
         raw = private_json(args.profiles_file)
         token = login_admin(args.jellyfin_url, private_secret(args.jellyfin_admin_password_file))
         base = loopback(args.jellyfin_url)

@@ -1,5 +1,12 @@
 # ISSUE-62 — independent Seerr 3.5.2 zero-rights source/compatibility review
 
+**HISTORICAL / SUPERSEDED 2026-11-23:** The owner subsequently approved
+standard unmodified Seerr v3.5.2 for a dedicated trusted household with
+exact member mask 176, not the source-patched zero-rights design. 3.1 removed
+the proposal at `5dc43e1`; this static review documents past reasoning,
+**not an active custom-build gate**. Current policy is in `RELEASE-GATES.md`
+and 3.1 `docs/media-stack/SEERR-HOUSEHOLD-PERMISSIONS.md`.
+
 22 November 2026 AEDT. **Source-only conditional design assessment; NOT a
 build, native Seerr acceptance, SSO approval or release approval.** Reviewer's
 role `media-stack-3.0-release`. Specialist implementation stays owned by
