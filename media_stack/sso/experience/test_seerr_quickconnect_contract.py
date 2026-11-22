@@ -1,0 +1,110 @@
+"""No real Jellyfin or Seerr: unexposed Quick Connect candidate contract."""
+import unittest
+from unittest.mock import Mock
+
+from je_seerr import ExperienceError
+from seerr_quickconnect_contract import prepare_existing_qc_session
+
+ALICE = '11111111222233334444555555555555'
+BOB = 'aaaaaaaa111122223333444444444444'
+
+
+def state(who='ha-alice', uid=ALICE, permissions=0):
+    record = {'id': 17, 'jellyfinUserId': uid, 'permissions': permissions}
+    s = Mock()
+    s.settings.return_value = {'newPlexLogin': False, 'defaultPermissions': 0}
+    s.call.return_value = {'results': [record], 'pageInfo': {'results': 1, 'pages': 1}}
+    s.initiate.return_value = {'code': '123456', 'secret': 'strong-private-seerr-secret'}
+    s.authenticate.return_value = (record.copy(), 'connect.sid=private-native-seerr-session')
+    s.whoami.return_value = record.copy()
+    resolve = Mock(return_value={'ha_id': who, 'id': uid, 'name': 'Media Stack - Alice'})
+    jf = Mock(return_value={'Id': uid, 'Name': 'Media Stack - Alice',
+                            'Policy': {'IsAdministrator': False, 'IsDisabled': False}})
+    authorize = Mock(return_value=True)
+    return s, resolve, jf, authorize
+
+
+class CandidateQuickConnectTests(unittest.TestCase):
+    def invoke(self, s, resolve, jf, authorize, ha='ha-alice'):
+        return prepare_existing_qc_session(ha, resolve_ha=resolve, jellyfin=jf,
+                                           seerr=s, authorize=authorize)
+
+    def test_existing_nonadmin_only_no_browser_credentials_or_auto_import(self):
+        s, resolve, jf, authorize = state()
+        result = self.invoke(s, resolve, jf, authorize)
+        self.assertEqual((result['ha_id'], result['seerr_user_id']), ('ha-alice', 17))
+        authorize.assert_called_once_with('123456', ALICE)
+        s.authenticate.assert_called_once_with('strong-private-seerr-secret')
+        s.whoami.assert_called_once_with('connect.sid=private-native-seerr-session')
+        self.assertFalse(any(c.args[0] != 'GET' for c in s.call.call_args_list))
+        self.assertNotIn('admin', repr(result).lower())
+
+    def test_wrong_ha_identity_never_initiates_quick_connect(self):
+        s, resolve, jf, authorize = state()
+        with self.assertRaisesRegex(ExperienceError, 'Missing owner'):
+            self.invoke(s, resolve, jf, authorize, 'ha-bob')
+        s.initiate.assert_not_called()
+        authorize.assert_not_called()
+
+    def test_disabled_or_privileged_jellyfin_user_never_initiates(self):
+        for policy in ({'IsAdministrator': True, 'IsDisabled': False},
+                       {'IsAdministrator': False, 'IsDisabled': True}):
+            with self.subTest(policy=policy):
+                s, resolve, jf, authorize = state()
+                jf.return_value['Policy'] = policy
+                with self.assertRaisesRegex(ExperienceError, 'Jellyfin user'):
+                    self.invoke(s, resolve, jf, authorize)
+                s.initiate.assert_not_called()
+
+    def test_no_automatic_creation_when_account_absent_or_settings_unsafe(self):
+        for bad_settings in ({'newPlexLogin': True, 'defaultPermissions': 0},
+                             {'newPlexLogin': False, 'defaultPermissions': 32},
+                             {'defaultPermissions': 0}):
+            with self.subTest(bad_settings=bad_settings):
+                s, resolve, jf, authorize = state()
+                s.settings.return_value = bad_settings
+                with self.assertRaisesRegex(ExperienceError, 'account-creation'):
+                    self.invoke(s, resolve, jf, authorize)
+                s.initiate.assert_not_called()
+        s, resolve, jf, authorize = state()
+        s.call.return_value = {'results': [], 'pageInfo': {'results': 0, 'pages': 0}}
+        with self.assertRaisesRegex(ExperienceError, 'pre-provisioned'):
+            self.invoke(s, resolve, jf, authorize)
+        s.initiate.assert_not_called()
+
+    def test_foreign_seerr_mapping_and_admin_bits_denied_before_challenge(self):
+        for change in (lambda r: r.update(jellyfinUserId=BOB),
+                       lambda r: r.update(permissions=2),
+                       lambda r: r.update(permissions=40)):
+            s, resolve, jf, authorize = state()
+            record = s.call.return_value['results'][0]
+            change(record)
+            with self.assertRaises(ExperienceError):
+                self.invoke(s, resolve, jf, authorize)
+            s.initiate.assert_not_called()
+
+    def test_changed_authenticated_user_denied_without_usable_cookie(self):
+        for change in (lambda s: s.authenticate.return_value[0].update(jellyfinUserId=BOB),
+                       lambda s: s.whoami.return_value.update(id=18),
+                       lambda s: setattr(s, 'authenticate', Mock(return_value=(
+                           {'id':17, 'jellyfinUserId':ALICE, 'permissions':0},
+                           'connect.sid=fake; Domain=evil.test')))):
+            s, resolve, jf, authorize = state()
+            change(s)
+            with self.assertRaises(ExperienceError):
+                self.invoke(s, resolve, jf, authorize)
+
+    def test_settings_drift_detected_after_authenticate(self):
+        s, resolve, jf, authorize = state()
+        s.settings.side_effect = [{'newPlexLogin':False, 'defaultPermissions':0},
+                                  {'newPlexLogin':True, 'defaultPermissions':0}]
+        with self.assertRaisesRegex(ExperienceError, 'account-creation'):
+            self.invoke(s, resolve, jf, authorize)
+
+    def test_explicit_request_right_32_allowed_nonadmin(self):
+        s, resolve, jf, authorize = state(permissions=32)
+        self.assertEqual(self.invoke(s, resolve, jf, authorize)['seerr_user_id'], 17)
+
+
+if __name__ == '__main__':
+    unittest.main()

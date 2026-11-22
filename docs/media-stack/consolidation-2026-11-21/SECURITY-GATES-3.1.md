@@ -40,3 +40,39 @@ server-side enforcement on every mutating request. Test two-user identity,
 zero permission, permission revoke, stale cookies, admin-only endpoints,
 logout and restart through native Jellyfin/Seerr/nginx on a disposable fixture.
 Keep ISSUE-21 non-atomic user imports disabled. **STOP-SHIP** remains.
+
+### Investigated safe restoration path: Seerr 3.5 Quick Connect (UNWIRED)
+
+Current upstream Seerr documents `POST /api/v1/auth/jellyfin/quickconnect/initiate`
+returning `code`+`secret`, `POST /.../authenticate` returning a Seerr cookie,
+and a server-side Jellyfin `QuickConnect/Authorize?code=...&userId=...`
+call can authorize the exact least-privileged household user. Seerr source
+`server/routes/auth.ts` also shows Quick Connect **auto-creates** a user with
+`defaultPermissions` when `newPlexLogin` is enabled, so successful login does
+not automatically prove pre-existing permissions or no account creation.
+Sources for upstream review: `https://github.com/seerr-team/seerr/blob/develop/server/routes/auth.ts`,
+`https://docs.seerr.dev/api/get-main-settings/`; **verify the exact pinned
+v3.5.2 source** and native behaviour before adoption.
+
+Added non-executable-by-preview, offline-only candidates
+`experience/seerr_quickconnect_contract.py` and `seerr_session_binding.py`.
+Tests enforce an owner-bound HA → Jellyfin non-admin ID, an already-existing
+Seerr record, defaultPermissions=0 and newPlexLogin=false, explicit
+non-administrative rights (NONE/REQUEST only), Quick Connect approved for the
+expected user, returned Seerr user ID and `/auth/me` consistency. Separate
+transient binding tests verify browser cookie is only honored for the HA user
+that obtained it, stale/duplicate/cross-user cookies, link switches, rights
+elevation and expiry are refused; untrusted browser cookies must never directly
+be forwarded to Seerr. Neither candidate is imported or callable by the live
+broker, and neither bypasses the current nginx 503 gate.
+
+**Remaining critical native/architecture gates:** pinned v3.5.2 source/security
+advisory audit; Seerr/JA admin option `newPlexLogin` enforced before and during
+Quick Connect (potential concurrent operator change is non-atomic); native
+initiate/authenticate/cookie exchange with the real Seerr 3.5.2 and Jellyfin
+12.4; verify `connect.sid` format, cookie rotation and logout; all nginx
+`/seerr/*` paths require internal per-request HA/session authorization and
+strip *all* client-supplied authentication/identity headers, stale cookies and
+unsafe methods, including direct Seerr login API paths; validate Seerr
+request/approval/revocation semantics with two users and physical/browser
+clients. There is no release permission; **503 remains the executable policy**.
