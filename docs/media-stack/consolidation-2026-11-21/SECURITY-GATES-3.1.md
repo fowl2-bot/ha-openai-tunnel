@@ -217,3 +217,21 @@ binding have **not** been exercised. If upstream issues a malformed or
 unavailable session cookie, it cannot safely be targeted for revocation:
 browser ingress remains 503, and full native failure-case tests are a
 release blocker. This candidate remains UNWIRED.
+
+### ISSUE-62 independent review / dedicated-household policy candidate
+
+Separate 3.0 source review ISSUE-62 completed at peer
+f6f625bdac1edb7b096c02f96b856536560ce6b6. The six zero-rights
+substitutions are conditionally reasonable ONLY at source-design level.
+Reviewer flagged global defaultPermissions UI mismatch, changed semantics
+for Plex/Emby/local accounts and existing users retaining privileges.
+No full pinned-source replay by peer or native/release acceptance.
+
+Propose a custom patched Seerr ONLY for a dedicated HA household instance:
+new nonowner users start NONE and REQUEST is explicit operator approval.
+New UNWIRED read-only roster preflight verifies exact allowed Jellyfin IDs,
+only approved request grants, owner ADMIN, disabled newPlexLogin, default
+zero, no unknown/duplicated users or truncated roster. Eight host tests.
+This does not fix truthful UI setting semantics or establish native
+provisioning/CSRF/session safety. Coordinator policy decision, native and
+independent security reviews remain open. Browser /seerr/* HTTP503.

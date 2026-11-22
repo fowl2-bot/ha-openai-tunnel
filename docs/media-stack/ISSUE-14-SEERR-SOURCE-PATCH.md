@@ -76,3 +76,31 @@ If a custom Seerr image is unacceptable, only an independently approved,
 provably exclusive production maintenance window or upstream atomic-rights
 contract can provision users without the global-default race. A test-only
 exclusive fixture is not production evidence.
+## Independent ISSUE-62 review and proposed compatibility boundary
+
+The separate 3.0 reviewer completed read-only ISSUE-62 at owned peer
+commit f6f625bdac1edb7b096c02f96b856536560ce6b6. Review memo:
+docs/media-stack/consolidation-2026-11-21/ISSUE-62-SEERR-ZERO-RIGHTS-STATIC-REVIEW.md
+(on 3.0 worktree). Six substitutions were checked independently;
+the design is conditionally reasonable at SOURCE level only, with two
+untouched owner ADMIN assignments, but the reviewer did not have the full
+pinned upstream archive and did not claim native acceptance.
+
+Proposed compatibility policy for coordinator approval: this patched Seerr
+must be a DEDICATED HA-household instance, never general-purpose Seerr.
+All new nonowner accounts start NONE even if Seerr's UI claims a different
+default. Operator UI/docs must explain defaultPermissions is intentionally
+ineffective for six patched paths. REQUEST requires explicit owner grant.
+
+To avoid treating EXISTING users as safe, added an UNWIRED read-only
+seerr_dedicated_policy.py preflight with negative tests: requires
+newPlexLogin=false, defaultPermissions=0, owner id=1 with ADMIN, full roster,
+exact managed Jellyfin ID allowlist, no unexpected Plex/local or duplicate
+nonowner users, and NONE or explicitly approved REQUEST only. No writes,
+auto imports, repairs or session issuance. Eight offline tests pass.
+This is a bounded product policy PROPOSAL, not patch/SSO activation approval.
+
+Outstanding: coordinator/owner decision on dedicated-versus-general Seerr,
+truthful UI/operator settings contract, native concurrent rights/race and
+existing-user acceptance, owner bootstrap, and multiuser SSO/CSRF/nginx.
+No user-approved non-GitHub runner; browser remains HTTP503 and STOP-SHIP.

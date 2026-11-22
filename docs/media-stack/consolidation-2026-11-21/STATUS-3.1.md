@@ -126,3 +126,14 @@ revocation errors for logout failure or exception. Extended restricted
 loopback-only Seerr adapter and synthetic HTTP fixture to exercise logout,
 cookie revocation and inability to reuse revoked session. No browser or live
 Seerr change; source patch remains unbuilt and peer review pending.
+
+### 2026-11-22 — ISSUE-62 completed, compatibility proposal
+3.0 ISSUE-62 source-only review DONE with CONDITIONS at own
+f6f625bdac1edb7b096c02f96b856536560ce6b6. Six changes affect global
+Plex/Emby/local default-rights semantics and existing accounts retain
+privileges. The six-route source patch is unchanged. Proposed only a
+dedicated HA-household Seerr instance, new users always NONE, explicitly
+approved REQUEST grants. Added UNWIRED read-only seerr_dedicated_policy.py
+and eight tests denying foreign/privileged/duplicated/missing accounts,
+owner loss, automatic new login, and truncated roster. No native/runtime,
+production change, patch deployment, Seerr browser or heavy runner.
