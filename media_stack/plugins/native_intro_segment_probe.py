@@ -30,6 +30,7 @@ CASES = {
     'empty': '',
     'invalid': 'not-a-guid',
     'partial': 'f57383ab-4c04-405f-92e9-2486c6b8fc5d,not-a-guid',
+    'valid': None,  # resolved from the actual native fixture library, not a guessed GUID
 }
 
 
@@ -85,7 +86,11 @@ def prepare(case):
             raise AssertionError('run bootstrap phase before any scan phase')
         tree = ET.parse(xml)
         fields = tree.getroot()
-        fields.find('SelectedLibraryIds').text = CASES[case]
+        selected = (ROOT / 'fixture-library-id').read_text().strip() if case == 'valid' else CASES[case]
+        if case == 'valid':
+            import uuid
+            uuid.UUID(selected)  # refuse fabricated or malformed scope
+        fields.find('SelectedLibraryIds').text = selected
         fields.find('SelectedShowIds').text = 'b4af8ee6-67d6-430e-9354-489c48c902e9'
         fields.find('EnableOnDemandFetch').text = 'true'
         fields.find('EnableAnonymousUsageReporting').text = 'true'
@@ -173,12 +178,20 @@ def do_test(phase):
             if not item_id:
                 raise AssertionError('Jellyfin did not index the synthetic movie')
             print('REAL_ITEM_ID', item_id, flush=True)
+            if phase == 'bootstrap':
+                _, folders = request('GET', '/Library/VirtualFolders', token=token)
+                fixture_folders = [f for f in folders if value(f, 'Name') == 'Fixture Movies']
+                if len(fixture_folders) != 1 or not value(fixture_folders[0], 'ItemId'):
+                    raise AssertionError('cannot resolve unique fixture library GUID')
+                import uuid
+                library_id = str(uuid.UUID(value(fixture_folders[0], 'ItemId')))
+                (ROOT / 'fixture-library-id').write_text(library_id)
             _, segments = request('GET', '/MediaSegments/' + item_id, token=token)
             if value(segments, 'Items') != []:
                 raise AssertionError('unexpected segments before controlled scan')
             if phase != 'bootstrap':
                 _, plugin_cfg = request('GET', '/Plugins/' + GUID + '/Configuration', token=token)
-                if (value(plugin_cfg, 'SelectedLibraryIds') or '') != CASES[phase]:
+                if (value(plugin_cfg, 'SelectedLibraryIds') or '') != ((ROOT / 'fixture-library-id').read_text().strip() if phase == 'valid' else CASES[phase]):
                     raise AssertionError('persisted scope differs from invalid test input')
                 if value(plugin_cfg, 'EnableAnonymousUsageReporting') is not True or value(plugin_cfg, 'EnableOnDemandFetch') is not True:
                     raise AssertionError('negative case did not enable unsafe toggles')
@@ -199,7 +212,7 @@ def do_test(phase):
                     raise AssertionError('media scan did not complete cleanly')
                 _, segments = request('GET', '/MediaSegments/' + item_id, token=token)
                 if value(segments, 'Items') != []:
-                    raise AssertionError('unscoped segments were created by invalid scan')
+                    raise AssertionError('unexpected segments in offline scan')
                 print('REAL_PROVIDER_SCAN_PASS', phase, value(last, 'Status'), 'segment_count=0', flush=True)
             try:
                 request('POST', '/Sessions/Logout', token=token)
@@ -227,5 +240,5 @@ def do_test(phase):
 
 if __name__ == '__main__':
     if len(sys.argv) != 2 or sys.argv[1] not in ('bootstrap', *CASES):
-        raise SystemExit('usage: native_intro_segment_probe.py bootstrap|empty|invalid|partial')
+        raise SystemExit('usage: native_intro_segment_probe.py bootstrap|empty|invalid|partial|valid')
     do_test(sys.argv[1])
