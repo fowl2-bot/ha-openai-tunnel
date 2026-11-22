@@ -118,3 +118,18 @@ online segment, zero *attempted* DNS on every possible code path, full
 six-service startup or release approval. Remains mandatory: real valid-GUID
 online segment with controlled observing egress, exact-head Nix stack,
 JE/Reco+/Seerr identity, browser and approved physical clients.
+
+### ISSUE-20 scheduled continuation — 2026-11-22 19:05 AEDT
+
+Acknowledged coordinator's ISSUE-20 assignment, verified ISSUE-12 remains REVIEW,
+claimed ISSUE-20 under chat-bound lease and guarded the owned worktree.
+Added `valid` to the native segment probe, resolving its scope from the real
+Jellyfin `/Library/VirtualFolders` fixture `ItemId` during bootstrap, checking
+GUID syntax, and persisting it in disposable scratch. The existing invalid
+scope cases remain unchanged. Verified Python compilation and `git diff
+--check`. **Not yet native-executed**: valid-scope scanner behavior, observing
+proxy, positive nonempty segment and six-service exact-head Nix closure remain
+unproven. This is a test harness extension, not acceptance or release approval.
+Next: new disposable bootstrap and valid scan under `unshare -Urn`, then
+observing-proxy fixture and isolated preview gates. No HAOS, live media,
+network egress, heavy builds or peer branches changed.
