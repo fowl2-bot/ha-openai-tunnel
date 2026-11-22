@@ -90,5 +90,21 @@ def prepare_existing_qc_session(ha_id, *, resolve_ha, jellyfin, seerr, authorize
     _safe_settings(seerr)
     still = _records(seerr).get(uid)
     _verified_seerr_user(still, uid=uid, seerr_id=record['id'])
+    # A HA household profile can be transferred, disabled or renamed while
+    # Jellyfin Quick Connect is awaiting approval. Revalidate both owners
+    # AFTER Seerr has authenticated, not only before issuing the challenge.
+    current = resolve_ha(ha_id)
+    if (not isinstance(current, dict) or current.get('ha_id') != ha_id or
+            current.get('id') != identity.get('id') or
+            current.get('name') != identity.get('name')):
+        raise ExperienceError('HA/Jellyfin owner changed during Quick Connect')
+    current_jf = jellyfin(uid)
+    if (not isinstance(current_jf, dict) or
+            normalized_id(current_jf.get('Id')) != uid or
+            current_jf.get('Name') != identity['name'] or
+            not isinstance(current_jf.get('Policy'), dict) or
+            current_jf['Policy'].get('IsAdministrator') is not False or
+            current_jf['Policy'].get('IsDisabled') is not False):
+        raise ExperienceError('Jellyfin ownership or policy changed during Quick Connect')
     return {'ha_id': ha_id, 'jellyfin_user_id': uid,
             'seerr_user_id': record['id'], 'cookie': cookie}

@@ -177,3 +177,20 @@ UNDEPLOYED. No Seerr compile, native image, database insert race, nginx
 auth_request, HA WebKit/iOS/TV or native Jellyfin/Seerr integration test.
 Custom-image and isolated runner approvals remain open. Browser 503 and
 the import prohibition are unchanged.
+
+### Seerr Quick Connect challenge race (offline-only hardening)
+
+The UNWIRED prepare_existing_qc_session flow previously verified HA ownership
+and Jellyfin non-admin policy only *before* authorizing the Jellyfin Quick
+Connect challenge. During an extended challenge the HA profile may transfer,
+rename or be disabled, or the Jellyfin account can become an administrator.
+A post-authenticated Seerr cookie could otherwise be returned from an
+outdated pre-challenge assumption. The candidate now re-reads the HA-to-managed
+Jellyfin owner mapping and Jellyfin user state after the Seerr session identity,
+rights, current settings and roster are re-verified. Any owner, name, GUID,
+disabled/admin policy drift refuses returning the session cookie. Three
+additional offline tests cover transfers, privilege/disable/rename/UID
+changes and an unchanged normal user. This does **not** revoke a Seerr
+cookie already issued by upstream; production would need an actual
+upstream logout/invalidation step on failure and an independently reviewed
+per-request HA/nginx/Seerr session check. Browser /seerr/* remains HTTP 503.

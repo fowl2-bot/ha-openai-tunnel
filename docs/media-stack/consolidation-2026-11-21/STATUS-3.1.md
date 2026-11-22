@@ -105,3 +105,13 @@ Docker/Nix and occupied CatPlay WSL are NOT authorised; any distinct non-GitHub
 isolated native runner requires separate user approval/resource plan. Source
 patch work on this turn is UNDEPLOYED and all tests are local host-only.
 No /seerr/* enable, HAOS, service, release or schedule changes.
+
+### 2026-11-22 manual continuation — Quick Connect owner race check
+Same original 3.1 worker recovered clean HEAD 238818d; Rhizome ISSUE-14
+claimed/guarded, no pending inbox messages. Found stale principal risk in
+UNWIRED Quick Connect: HA/Jellyfin ownership was checked before challenge
+but not after Seerr authentication. Added postflight HA profile + Jellyfin
+name/GUID/nonadmin/enabled policy rechecks after settings, Seerr roster and
+whoami; any owner transfer, rename, disable or privilege change fails
+before returning a cookie. Added three offline tests. No production Seerr
+browser or backend paths changed; source-only patch remains UNDEPLOYED.

@@ -94,6 +94,41 @@ class CandidateQuickConnectTests(unittest.TestCase):
             with self.assertRaises(ExperienceError):
                 self.invoke(s, resolve, jf, authorize)
 
+    def test_ha_owner_switch_during_quick_connect_refused(self):
+        for changed in ({'ha_id': 'ha-bob', 'id': ALICE,
+                         'name': 'Media Stack - Alice'},
+                        {'ha_id': 'ha-alice', 'id': BOB,
+                         'name': 'Media Stack - Alice'},
+                        {'ha_id': 'ha-alice', 'id': ALICE,
+                         'name': 'Media Stack - Another'}):
+            s, resolve, jf, authorize = state()
+            resolve.side_effect = [resolve.return_value, changed]
+            with self.subTest(changed=changed), self.assertRaisesRegex(
+                    ExperienceError, 'owner changed'):
+                self.invoke(s, resolve, jf, authorize)
+            s.authenticate.assert_called_once()
+
+    def test_jellyfin_account_change_during_challenge_refused(self):
+        base = state()[2].return_value
+        for changed in (
+                dict(base, Name='Media Stack - Someone Else'),
+                dict(base, Policy={'IsAdministrator': True, 'IsDisabled': False}),
+                dict(base, Policy={'IsAdministrator': False, 'IsDisabled': True}),
+                dict(base, Id=BOB)):
+            s, resolve, jf, authorize = state()
+            jf.side_effect = [jf.return_value, changed]
+            with self.subTest(changed=changed), self.assertRaisesRegex(
+                    ExperienceError, 'policy changed'):
+                self.invoke(s, resolve, jf, authorize)
+            s.authenticate.assert_called_once()
+
+    def test_stable_recheck_retains_normal_user_cookie(self):
+        s, resolve, jf, authorize = state()
+        result = self.invoke(s, resolve, jf, authorize)
+        self.assertEqual(result['cookie'], 'connect.sid=private-native-seerr-session')
+        self.assertEqual(resolve.call_count, 2)
+        self.assertEqual(jf.call_count, 2)
+
     def test_settings_drift_detected_after_authenticate(self):
         s, resolve, jf, authorize = state()
         s.settings.side_effect = [{'newPlexLogin':False, 'defaultPermissions':0},
