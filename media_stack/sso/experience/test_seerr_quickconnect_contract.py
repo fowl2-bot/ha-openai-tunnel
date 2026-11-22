@@ -4,15 +4,16 @@ from unittest.mock import Mock
 
 from je_seerr import ExperienceError
 from seerr_quickconnect_contract import prepare_existing_qc_session
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 
 ALICE = '11111111222233334444555555555555'
 BOB = 'aaaaaaaa111122223333444444444444'
 
 
-def state(who='ha-alice', uid=ALICE, permissions=0):
+def state(who='ha-alice', uid=ALICE, permissions=HOUSEHOLD_PERMISSIONS):
     record = {'id': 17, 'jellyfinUserId': uid, 'permissions': permissions}
     s = Mock()
-    s.settings.return_value = {'newPlexLogin': False, 'defaultPermissions': 0}
+    s.settings.return_value = {'newPlexLogin': False, 'defaultPermissions': HOUSEHOLD_PERMISSIONS}
     s.call.return_value = {'results': [record], 'pageInfo': {'results': 1, 'pages': 1}}
     s.initiate.return_value = {'code': '123456', 'secret': 'a' * 32}
     s.authenticate.return_value = (record.copy(), 'connect.sid=private-native-seerr-session')
@@ -58,13 +59,13 @@ class CandidateQuickConnectTests(unittest.TestCase):
                 s.initiate.assert_not_called()
 
     def test_no_automatic_creation_when_account_absent_or_settings_unsafe(self):
-        for bad_settings in ({'newPlexLogin': True, 'defaultPermissions': 0},
+        for bad_settings in ({'newPlexLogin': True, 'defaultPermissions': HOUSEHOLD_PERMISSIONS},
                              {'newPlexLogin': False, 'defaultPermissions': 32},
-                             {'defaultPermissions': 0}):
+                             {'defaultPermissions': HOUSEHOLD_PERMISSIONS}):
             with self.subTest(bad_settings=bad_settings):
                 s, resolve, jf, authorize = state()
                 s.settings.return_value = bad_settings
-                with self.assertRaisesRegex(ExperienceError, 'account-creation'):
+                with self.assertRaisesRegex(ExperienceError, 'onboarding/default'):
                     self.invoke(s, resolve, jf, authorize)
                 s.initiate.assert_not_called()
         s, resolve, jf, authorize = state()
@@ -88,7 +89,7 @@ class CandidateQuickConnectTests(unittest.TestCase):
         for change in (lambda s: s.authenticate.return_value[0].update(jellyfinUserId=BOB),
                        lambda s: s.whoami.return_value.update(id=18),
                        lambda s: setattr(s, 'authenticate', Mock(return_value=(
-                           {'id':17, 'jellyfinUserId':ALICE, 'permissions':0},
+                           {'id':17, 'jellyfinUserId':ALICE, 'permissions':HOUSEHOLD_PERMISSIONS},
                            'connect.sid=fake; Domain=evil.test')))):
             s, resolve, jf, authorize = state()
             change(s)
@@ -164,10 +165,13 @@ class CandidateQuickConnectTests(unittest.TestCase):
 
     def test_settings_drift_detected_after_authenticate(self):
         s, resolve, jf, authorize = state()
-        s.settings.side_effect = [{'newPlexLogin':False, 'defaultPermissions':0},
-                                  {'newPlexLogin':True, 'defaultPermissions':0}]
-        with self.assertRaisesRegex(ExperienceError, 'account-creation'):
+        s.settings.side_effect = [
+            {'newPlexLogin': False, 'defaultPermissions': HOUSEHOLD_PERMISSIONS},
+            {'newPlexLogin': True, 'defaultPermissions': HOUSEHOLD_PERMISSIONS}]
+        with self.assertRaisesRegex(ExperienceError, 'onboarding/default'):
             self.invoke(s, resolve, jf, authorize)
+        s.authenticate.assert_called_once()
+        s.logout.assert_called_once_with('connect.sid=private-native-seerr-session')
 
     def test_rejects_non_hex_and_oversized_upstream_challenges(self):
         for secret in ('abcd-1234', 'base64/secret', 'a' * 129, 'ABCDEF0'):
@@ -179,9 +183,12 @@ class CandidateQuickConnectTests(unittest.TestCase):
                 authorize.assert_not_called()
                 s.authenticate.assert_not_called()
 
-    def test_explicit_request_right_32_allowed_nonadmin(self):
-        s, resolve, jf, authorize = state(permissions=32)
+    def test_complete_household_role_required_nonadmin(self):
+        s, resolve, jf, authorize = state(permissions=HOUSEHOLD_PERMISSIONS)
         self.assertEqual(self.invoke(s, resolve, jf, authorize)['seerr_user_id'], 17)
+        s, resolve, jf, authorize = state(permissions=32)
+        with self.assertRaisesRegex(ExperienceError, 'rights'):
+            self.invoke(s, resolve, jf, authorize)
 
 
 if __name__ == '__main__':

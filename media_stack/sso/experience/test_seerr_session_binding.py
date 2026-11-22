@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from je_seerr import ExperienceError
 from seerr_session_binding import SeerrSessionBindings, one_sid_cookie
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 
 A = '11111111222233334444555555555555'
 B = 'aaaaaaaa111122223333444444444444'
@@ -24,7 +25,7 @@ def fixture():
     def whoami(cookie):
         return {'id': 17 if cookie == COOKIE_A else 18,
                 'jellyfinUserId': A if cookie == COOKIE_A else B,
-                'permissions': 0}
+                'permissions': HOUSEHOLD_PERMISSIONS}
     return store, resolver, whoami
 
 
@@ -59,8 +60,8 @@ class SeerrCookieBoundaryTests(unittest.TestCase):
 
     def test_account_rights_elevated_or_session_principal_changed(self):
         for changed in ({'id': 17, 'jellyfinUserId': A, 'permissions': 2},
-                        {'id': 18, 'jellyfinUserId': A, 'permissions': 0},
-                        {'id': 17, 'jellyfinUserId': B, 'permissions': 0}):
+                        {'id': 18, 'jellyfinUserId': A, 'permissions': HOUSEHOLD_PERMISSIONS},
+                        {'id': 17, 'jellyfinUserId': B, 'permissions': HOUSEHOLD_PERMISSIONS}):
             store, resolve, whoami = fixture()
             with self.subTest(changed=changed):
                 with self.assertRaisesRegex(ExperienceError, 'revoked'):

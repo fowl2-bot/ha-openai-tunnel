@@ -5,16 +5,15 @@ session for an *existing* Jellyfin-linked Seerr user. This pure orchestration
 contract deliberately does NOT enable the HA browser proxy: a separate nginx
 per-request cookie-to-HA identity check and native race acceptance are needed.
 Callers provide synthetic adapters in tests; no production socket or data path
-imports this module. An admin must manually pre-provision accounts at rights=0.
+imports this module. An admin must pre-approve accounts with household request rights.
 """
 import re
 
 from je_seerr import ExperienceError
 from profile_seerr import _records, normalized_id
+from seerr_household_policy import (
+    HOUSEHOLD_PERMISSIONS, require_household_permissions, require_household_settings)
 
-# Preview policy: NONE or ordinary REQUEST only. Other Seerr permissions,
-# especially ADMIN (2) and user/request management, require separate review.
-ACCEPTED_PERMISSIONS = (0, 32)
 CODE = re.compile(r'^[1-9][0-9]{5}$')
 SECRET = re.compile(r'^[A-Fa-f0-9]{8,128}$')
 COOKIE = re.compile(r'^connect\.sid=[A-Za-z0-9%+/_=~.-]{12,4096}$')
@@ -25,19 +24,12 @@ def _verified_seerr_user(value, *, uid, seerr_id):
             value['id'] != seerr_id or
             normalized_id(value.get('jellyfinUserId')) != uid or
             type(value.get('permissions')) is not int or
-            value['permissions'] not in ACCEPTED_PERMISSIONS):
+            value['permissions'] != HOUSEHOLD_PERMISSIONS):
         raise ExperienceError('Seerr Quick Connect principal or rights mismatched')
 
 
 def _safe_settings(seerr):
-    settings = seerr.settings()
-    # Reject automatic account creation entirely: Seerr can otherwise create
-    # a missing Jellyfin account during Quick Connect with the current default.
-    if (not isinstance(settings, dict) or
-            settings.get('newPlexLogin') is not False or
-            type(settings.get('defaultPermissions')) is not int or
-            settings['defaultPermissions'] != 0):
-        raise ExperienceError('Seerr account-creation settings are not fail-closed')
+    return require_household_settings(seerr.settings())
 
 
 def prepare_existing_qc_session(ha_id, *, resolve_ha, jellyfin, seerr, authorize):

@@ -5,8 +5,9 @@ Disposable-only: two synthetic non-admin Jellyfin users, the official Seerr
 container in Jellyfin's network namespace, and TMDB title 603 (The Matrix).
 No Sonarr/Radarr endpoints or releases are used by this test. Never point it at
 HAOS. It NEVER imports/creates Seerr users: a trusted disposable fixture
-operator must separately pre-provision existing users with zero rights first.
-It can test an explicit request grant/revoke only after this baseline passes.
+operator must separately enrol the two trusted household members with the
+request/auto-approve/manage-requests role, not Seerr administration.
+It can temporarily revoke request rights to test a denied request.
 """
 import http.client
 import json
@@ -21,6 +22,8 @@ from je_seerr import ExperienceError, configure, login_admin, private_secret, js
 from probe import check, api as jellyfin_api
 from preboot import preboot, verify
 from profile_seerr import SeerrAPI, private_json, link_profiles, _records, normalized_id
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS, require_household_settings
+from seerr_dedicated_policy import validate_dedicated_household
 
 JF = 'http://127.0.0.1:18096'
 SEERR = 'http://127.0.0.1:15055'
@@ -62,14 +65,13 @@ def require(code, expected, message):
         raise ExperienceError(f'{message}: real Seerr HTTP {code}')
 
 
-def existing_zero_rights_profiles(raw_profiles, *, jellyfin, seerr,
-                                  allowed_id, denied_id):
-    """Verify both manually provisioned native users BEFORE ANY rights writes.
+def existing_household_profiles(raw_profiles, *, jellyfin, seerr,
+                                allowed_id, denied_id):
+    """Verify two known household members BEFORE the disposable negative test.
 
-    This gate deliberately invokes link_profiles in read-only mode and never
-    calls /user/import-from-jellyfin, even for an isolated CI fixture. The
-    operator must separately establish identities and zero rights without
-    relying on Seerr's globally changeable import default.
+    Neither a login nor an automatic import proves household membership.
+    The operator must pre-enrol both identities with REQUEST, AUTO_APPROVE,
+    MANAGE_REQUESTS and without ADMIN/MANAGE_USERS.
     """
     ids = [normalized_id(allowed_id), normalized_id(denied_id)]
     if ids[0] == ids[1]:
@@ -78,20 +80,15 @@ def existing_zero_rights_profiles(raw_profiles, *, jellyfin, seerr,
                            apply=False)
     if (status['managed'] != 2 or status['linked'] != 2 or
             status['awaiting_link'] != 0 or
-            status['preexisting_nonzero_permissions'] != 0):
+            status['policy_mismatches'] != 0):
         raise ExperienceError(
-            'Two pre-provisioned Seerr identities at NONE required; '
-            'automatic imports and temporary grants are forbidden')
-    settings = seerr.call('GET', '/settings/main')
-    if (not isinstance(settings, dict) or
-            settings.get('newPlexLogin') is not False or
-            type(settings.get('defaultPermissions')) is not int or
-            settings['defaultPermissions'] != 0):
-        raise ExperienceError('Seerr auto-login creation must be disabled and default NONE')
+            'Two pre-provisioned trusted household identities required; '
+            'automatic imports are forbidden')
+    require_household_settings(seerr.call('GET', '/settings/main'))
     records = _records(seerr)
-    if any(uid not in records or records[uid]['permissions'] != 0
+    if any(uid not in records or records[uid]['permissions'] != HOUSEHOLD_PERMISSIONS
            for uid in ids):
-        raise ExperienceError('Pre-provisioned Seerr user rights changed during verification')
+        raise ExperienceError('Pre-provisioned household rights changed during verification')
     return records[ids[0]], records[ids[1]]
 
 
@@ -137,23 +134,42 @@ def main(root):
     code, _, _ = request('POST', '/settings/initialize', key=key)
     require(code, (200,), 'Seerr first-run completion')
 
-    # Set a fail-closed initial setting only; NEVER import missing accounts.
-    # A trusted fixture administrator must pre-provision two existing Seerr
-    # accounts with exactly NONE rights, then rerun this test.
+    # Permit request management only for trusted enrolled household members.
+    # New Jellyfin sign-ins are OFF and unknown accounts are never imported.
+    # The fixture operator must separately pre-provision two such members.
     code, _, _ = request('POST', '/settings/main', key=key,
-                         data={'defaultPermissions': 0, 'newPlexLogin': False})
-    require(code, (200,), 'Seerr initial no-request-permission/no-new-login policy')
+                         data={'defaultPermissions': HOUSEHOLD_PERMISSIONS, 'newPlexLogin': False})
+    require(code, (200,), 'Seerr household request-role/no-new-login policy')
     admin_token = login_admin(JF, admin_password)
     raw_profiles = private_json(root / 'ci-managed-profiles.json')
     api = SeerrAPI(SEERR, key)
-    allowed, denied = existing_zero_rights_profiles(
+    allowed, denied = existing_household_profiles(
         raw_profiles,
         jellyfin=lambda uid: json_request(JF + '/Users/' + uid, admin_token),
         seerr=api, allowed_id=allowed_id, denied_id=denied_id)
-    for user, permissions in ((allowed, 32), (denied, 0)):
-        code, _, _ = request('PUT', f"/user/{user['id']}", key=key,
-                             data={'permissions': permissions})
-        require(code, (200,), 'Setting least-privilege Seerr user permissions')
+    # A dedicated household instance cannot silently adopt unrelated users,
+    # including local, Plex or previously privileged external identities.
+    validate_dedicated_household(api, (allowed_id, denied_id))
+    # An ordinary member may manage requests, NOT manage Seerr users/settings.
+    # Use idempotent payloads in this DISPOSABLE negative-authorization check,
+    # so a buggy permission gate does not itself grant dangerous new rights.
+    code, _, _ = request('POST', '/settings/main', key=key, user=allowed['id'],
+                         data={'defaultPermissions': HOUSEHOLD_PERMISSIONS,
+                               'newPlexLogin': False})
+    if code != 403:
+        raise ExperienceError(
+            f'Household request manager changed Seerr settings: HTTP {code}')
+    code, _, _ = request('PUT', f"/user/{allowed['id']}", key=key,
+                         user=allowed['id'],
+                         data={'permissions': HOUSEHOLD_PERMISSIONS})
+    if code != 403:
+        raise ExperienceError(
+            f'Household member gained Seerr user management: HTTP {code}')
+    # TEMPORARY DISPOSABLE TEST ONLY: revoke the second trusted member to
+    # prove an effective no-request boundary. Production defaults stay 176.
+    code, _, _ = request('PUT', f"/user/{denied['id']}", key=key,
+                         data={'permissions': 0})
+    require(code, (200,), "Temporarily revoking a native test user request rights")
     code, denied_identity, _ = request('GET', '/auth/me', key=key, user=denied['id'])
     require(code, (200,), 'Seerr effective caller identity')
     if denied_identity.get('id') != denied['id'] or denied_identity.get('permissions') != 0:
@@ -172,9 +188,9 @@ def main(root):
     repeat = link_profiles(raw_profiles,
                            jellyfin=lambda uid: json_request(JF + '/Users/' + uid, admin_token),
                            seerr=api, apply=False)
-    if (repeat['imported_with_no_permissions'] or repeat['linked'] != 2 or
+    if (repeat['imported'] or repeat['linked'] != 2 or
             repeat['awaiting_link'] != 0 or
-            repeat['preexisting_nonzero_permissions'] != 1):
+            repeat['policy_mismatches'] != 1):
         raise ExperienceError('Seerr profile read-only reconciliation changed after explicit grant')
     result = configure(JF, admin_token, 'http://127.0.0.1:5055', key, apply=True)
     if result['web_injection']:

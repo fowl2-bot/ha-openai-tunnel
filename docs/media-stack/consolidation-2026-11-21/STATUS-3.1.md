@@ -137,3 +137,16 @@ approved REQUEST grants. Added UNWIRED read-only seerr_dedicated_policy.py
 and eight tests denying foreign/privileged/duplicated/missing accounts,
 owner loss, automatic new login, and truncated roster. No native/runtime,
 production change, patch deployment, Seerr browser or heavy runner.
+
+### 2026-11-23 — owner-approved household request-role policy supersedes zero-rights plan
+User explicitly approved every trusted household Seerr member having REQUEST,
+AUTO_APPROVE and MANAGE_REQUESTS, with ADMIN and MANAGE_USERS separate.
+Introduced exact role 176, require newPlexLogin=false, defaultPermissions=176,
+and exact owner-approved HA/Jellyfin/Seerr IDs. Retired zero-permissions
+Seerr 3.5.2 source patch and its verifier/tests; source compatibility review
+ISSUE-62 is now historical. Updated unwired Quick Connect/session, dedicated
+roster preflight, import read-only guard, native disposable preflight and
+host tests. Native fixture temporarily revokes one user to validate denial.
+Remaining blockers: controlled household enrolment, native Seerr 3.5.2
+permission and SSO acceptance, nginx/CSRF/browser and independent review.
+Browser /seerr/* remains 503. No HAOS/production or GitHub changes.

@@ -7,6 +7,7 @@ import unittest
 from je_seerr import ExperienceError
 from seerr_loopback_adapter import LoopbackSeerr
 from seerr_quickconnect_contract import prepare_existing_qc_session
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 
 A = '11111111222233334444555555555555'
 B = 'aaaaaaaa111122223333444444444444'
@@ -32,7 +33,7 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
             if self.headers.get('X-Api-Key') != KEY or self.headers.get('Cookie'):
                 return self.reply(403, {})
             if self.path == '/api/v1/settings/main':
-                return self.reply(200, {'newPlexLogin': False, 'defaultPermissions': 0})
+                return self.reply(200, {'newPlexLogin': False, 'defaultPermissions': HOUSEHOLD_PERMISSIONS})
             records = self.server.records
             return self.reply(200, {'results': records,
                                     'pageInfo': {'pages': 1, 'results': len(records)}})
@@ -86,8 +87,8 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
 class LoopbackContractTests(unittest.TestCase):
     def setUp(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), SyntheticSeerr)
-        server.records = [{'id': 17, 'jellyfinUserId': A, 'permissions': 0},
-                          {'id': 18, 'jellyfinUserId': B, 'permissions': 32}]
+        server.records = [{'id': 17, 'jellyfinUserId': A, 'permissions': HOUSEHOLD_PERMISSIONS},
+                          {'id': 18, 'jellyfinUserId': B, 'permissions': HOUSEHOLD_PERMISSIONS}]
         server.pending = {}
         server.counter = 0
         server.mutations = 0

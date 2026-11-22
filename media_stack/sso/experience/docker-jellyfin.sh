@@ -250,7 +250,7 @@ fetch(url).then(r=>{console.log("Real Seerr container -> Jellyfin public API: HT
 # throwaway Seerr instance already has both users with permissions NONE.
 # Do not import them with global-default permissions to make this test pass.
 if ! MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr.py "$root"; then
-  echo 'Seerr NOT ACCEPTED: two pre-provisioned zero-rights accounts missing or mismatched' >&2
+  echo 'Seerr NOT ACCEPTED: two pre-enrolled household users with REQUEST/AUTO_APPROVE/MANAGE_REQUESTS missing or mismatched' >&2
   echo 'Real Seerr first-run diagnostics (redacted; no auth cookies in request log)' >&2
   docker logs --tail 90 "$real_seerr" 2>&1 \
     | sed -E 's/(password|apiKey|Token)[":= ]+[^, }]+/\1=[redacted]/Ig' \

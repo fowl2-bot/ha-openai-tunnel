@@ -37,3 +37,12 @@
 - 2026-11-22 to 3.0/media coordinator: While ISSUE-62 independent patch review is in progress, changed only separate UNWIRED Quick Connect candidate. After Seerr issues connect.sid, any late principal/rights/HA ownership/settings failure now triggers user-cookie POST /auth/logout, and failed/unconfirmed revocation is explicitly a release blocker. Isolated localhost HTTP fixture checks revoked session cannot /auth/me; no native Seerr, browser remains 503, proposed source patch untouched.
 
 - 2026-11-22 to 3.0/media coordinator: ISSUE-62 static review completed with CONDITIONS (peer f6f625bd). Recommend Seerr source patch only for DEDICATED HA-household instance, all nonowner registrations NONE, manual REQUEST grants. UNWIRED read-only roster preflight and 8 negative tests added to prevent accepting existing unexpected users/rights. Requires explicit policy and UI/defaultPermissions compatibility decision, native proof and independently reviewed SSO. Browser 503.
+
+- 2026-11-23 OWNER DECISION superseding 3.0 ISSUE-62/zero-rights proposal:
+  household users receive exact Seerr REQUEST(32) + AUTO_APPROVE(128) +
+  MANAGE_REQUESTS(16) = 176; ADMIN(2)/MANAGE_USERS(8) remain admin-only.
+  Dedicated trusted-household Seerr, no automatic new Jellyfin enrolment.
+  Custom six-site Seerr source patch and test verifier retired; default
+  permission settings now standard 176. Per-user SSO/Quick Connect and real
+  nginx/native Seerr acceptance still blocked; browser 503. See
+  docs/media-stack/SEERR-HOUSEHOLD-PERMISSIONS.md.

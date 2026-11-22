@@ -1,4 +1,4 @@
-"""Offline checks for a native fixture's pre-existing zero-rights Seerr gate.
+"""Offline checks for trusted household Seerr account pre-enrolment.
 
 The real integration runner must never write Seerr accounts, even under
 MEDIA_EXPERIENCE_DISPOSABLE=1. These synthetic tests do not run native Seerr.
@@ -8,12 +8,13 @@ import inspect
 import textwrap
 import unittest
 from je_seerr import ExperienceError
-from real_seerr import existing_zero_rights_profiles, main as real_native_main
+from real_seerr import existing_household_profiles, main as real_native_main
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 from test_profile_seerr import fixture, jellyfin, UID_A, UID_B
 
 
 class ReadOnlySeerr:
-    def __init__(self, *, perms=(0, 0), default=0, allow_new=False):
+    def __init__(self, *, perms=(HOUSEHOLD_PERMISSIONS, HOUSEHOLD_PERMISSIONS), default=HOUSEHOLD_PERMISSIONS, allow_new=False):
         self.settings = {'defaultPermissions': default, 'newPlexLogin': allow_new}
         self.accounts = [
             {'id': 17, 'jellyfinUserId': UID_A, 'permissions': perms[0]},
@@ -36,14 +37,13 @@ class ReadOnlySeerr:
 
 class NativePreprovisionSafetyTests(unittest.TestCase):
     def verify(self, seerr, *, allowed=UID_A, denied=UID_B, jf=jellyfin):
-        return existing_zero_rights_profiles(
+        return existing_household_profiles(
             fixture(), jellyfin=jf, seerr=seerr,
             allowed_id=allowed, denied_id=denied)
 
     def test_real_native_runner_never_creates_seerr_users_or_reenables_import(self):
-        # Preserve source-backed ISSUE-21 safety. Seerr v3.5.2 POST /user
-        # ignores req.body.permissions and reads mutable global defaults;
-        # /user/import-from-jellyfin uses the same unsafe default.
+        # Unknown Jellyfin users must never automatically receive household
+        # MANAGE_REQUESTS. The native test runner may not import or create.
         tree = ast.parse(textwrap.dedent(inspect.getsource(real_native_main)))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -63,16 +63,16 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
                     for word in node.keywords),
                     'Native Seerr runner must never call auto-import apply=True')
 
-    def test_exact_two_users_preprovisioned_none_with_no_writes(self):
+    def test_two_trusted_household_members_with_no_writes(self):
         seerr = ReadOnlySeerr()
         allowed, denied = self.verify(seerr)
         self.assertEqual((allowed['id'], denied['id']), (17, 18))
-        self.assertEqual((allowed['permissions'], denied['permissions']), (0, 0))
+        self.assertEqual((allowed['permissions'], denied['permissions']), (176, 176))
         self.assertTrue(seerr.operations)
         self.assertFalse(any(method != 'GET' for method, _ in seerr.operations))
 
     def test_missing_one_or_both_always_refuses_pre_grant(self):
-        for present in ([], [{'id': 17, 'jellyfinUserId': UID_A, 'permissions': 0}]):
+        for present in ([], [{'id': 17, 'jellyfinUserId': UID_A, 'permissions': HOUSEHOLD_PERMISSIONS}]):
             seerr = ReadOnlySeerr()
             seerr.override = present
             with self.subTest(present=len(present)):
@@ -80,18 +80,18 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
                     self.verify(seerr)
                 self.assertFalse(any(method != 'GET' for method, _ in seerr.operations))
 
-    def test_preexisting_grant_or_admin_bit_refuses(self):
-        for perms in ((32, 0), (0, 32), (2, 0), (0, 2), (0, -1)):
+    def test_incorrect_household_role_or_admin_bit_refuses(self):
+        for perms in ((32, 176), (176, 32), (178, 176), (176, 184), (176, -1)):
             seerr = ReadOnlySeerr(perms=perms)
             with self.subTest(perms=perms), self.assertRaises(ExperienceError):
                 self.verify(seerr)
             self.assertFalse(any(method != 'GET' for method, _ in seerr.operations))
 
     def test_unsafe_new_login_and_permissions_defaults_refused(self):
-        for default, allow_new in ((32, False), (0, True), (32, True)):
+        for default, allow_new in ((32, False), (176, True), (32, True)):
             seerr = ReadOnlySeerr(default=default, allow_new=allow_new)
             with self.subTest(default=default, allow_new=allow_new):
-                with self.assertRaisesRegex(ExperienceError, 'auto-login creation'):
+                with self.assertRaisesRegex(ExperienceError, 'onboarding/default'):
                     self.verify(seerr)
                 self.assertFalse(any(method != 'GET' for method, _ in seerr.operations))
 
@@ -101,15 +101,15 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
         for _ in range(3):
             with self.assertRaises(ExperienceError):
                 self.verify(seerr)
-        self.assertEqual(seerr.accounts[0]['permissions'], 0)
+        self.assertEqual(seerr.accounts[0]['permissions'], HOUSEHOLD_PERMISSIONS)
         self.assertFalse(any(method != 'GET' for method, _ in seerr.operations))
 
     def test_duplicate_id_or_wrong_jellyfin_or_profile_ownership_rejected(self):
         for records in (
-            [{'id': 17, 'jellyfinUserId': UID_A, 'permissions': 0},
-             {'id': 18, 'jellyfinUserId': UID_A, 'permissions': 0}],
-            [{'id': 17, 'jellyfinUserId': UID_B, 'permissions': 0},
-             {'id': 18, 'jellyfinUserId': UID_B, 'permissions': 0}],
+            [{'id': 17, 'jellyfinUserId': UID_A, 'permissions': HOUSEHOLD_PERMISSIONS},
+             {'id': 18, 'jellyfinUserId': UID_A, 'permissions': HOUSEHOLD_PERMISSIONS}],
+            [{'id': 17, 'jellyfinUserId': UID_B, 'permissions': HOUSEHOLD_PERMISSIONS},
+             {'id': 18, 'jellyfinUserId': UID_B, 'permissions': HOUSEHOLD_PERMISSIONS}],
         ):
             seerr = ReadOnlySeerr()
             seerr.override = records

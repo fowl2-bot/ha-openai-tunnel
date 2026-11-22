@@ -1,8 +1,12 @@
-"""No real Seerr: deny unknown accounts and existing grants on dedicated use."""
+"""Offline read-only household roster gate; no Seerr network or mutation."""
 import copy
 import unittest
+
 from je_seerr import ExperienceError
 from seerr_dedicated_policy import validate_dedicated_household
+from seerr_household_policy import (
+    ADMIN, MANAGE_USERS, REQUEST, AUTO_APPROVE, MANAGE_REQUESTS,
+    HOUSEHOLD_PERMISSIONS, require_household_permissions, require_household_settings)
 
 ALICE = '11111111222233334444555555555555'
 BOB = 'aaaaaaaa111122223333444444444444'
@@ -12,10 +16,10 @@ FOREIGN = 'ffffffff111122223333444444444444'
 class FakeSeerr:
     def __init__(self):
         self.accounts = [
-            {'id': 1, 'permissions': 2, 'jellyfinUserId': None},
-            {'id': 17, 'permissions': 0, 'jellyfinUserId': ALICE},
-            {'id': 18, 'permissions': 0, 'jellyfinUserId': BOB}]
-        self.defaults = {'newPlexLogin': False, 'defaultPermissions': 0}
+            {'id': 1, 'permissions': ADMIN, 'jellyfinUserId': None},
+            {'id': 17, 'permissions': HOUSEHOLD_PERMISSIONS, 'jellyfinUserId': ALICE},
+            {'id': 18, 'permissions': HOUSEHOLD_PERMISSIONS, 'jellyfinUserId': BOB}]
+        self.defaults = {'newPlexLogin': False, 'defaultPermissions': HOUSEHOLD_PERMISSIONS}
         self.calls = []
 
     def settings(self):
@@ -27,84 +31,92 @@ class FakeSeerr:
         if method != 'GET' or path != '/user?take=1000':
             raise AssertionError('Dedicated policy attempted Seerr write')
         return {'results': copy.deepcopy(self.accounts),
-                'pageInfo': {'pages': 1, 'page': 1,
-                             'results': len(self.accounts)}}
+                'pageInfo': {'pages': 1, 'page': 1, 'results': len(self.accounts)}}
 
 
 class DedicatedSeerrPolicyTests(unittest.TestCase):
-    def verify(self, seerr, grants=()):
-        return validate_dedicated_household(seerr, (ALICE, BOB), grants)
+    def verify(self, seerr):
+        return validate_dedicated_household(seerr, (ALICE, BOB))
 
-    def test_existing_owner_and_two_zero_rights_users_pass_readonly(self):
+    def test_exact_request_autoapprove_manage_requests_mask_and_no_admin(self):
+        mask = HOUSEHOLD_PERMISSIONS
+        self.assertEqual(mask, 176)
+        self.assertEqual(mask & REQUEST, REQUEST)
+        self.assertEqual(mask & AUTO_APPROVE, AUTO_APPROVE)
+        self.assertEqual(mask & MANAGE_REQUESTS, MANAGE_REQUESTS)
+        self.assertEqual(mask & ADMIN, 0)
+        self.assertEqual(mask & MANAGE_USERS, 0)
+        self.assertEqual(require_household_permissions(mask), mask)
+
+    def test_owner_plus_two_known_household_members_readonly(self):
         s = FakeSeerr()
-        self.assertEqual(self.verify(s)['managed'], 2)
+        result = self.verify(s)
+        self.assertEqual((result['managed'], result['household_permissions']), (2, 176))
         self.assertEqual(s.calls, ['settings', ('GET', '/user?take=1000')])
 
-    def test_explicit_request_only_grant_accepts_one_user(self):
-        s = FakeSeerr()
-        s.accounts[1]['permissions'] = 32
-        self.assertEqual(self.verify(s, (ALICE,))['approved_requests'], 1)
-        s.accounts[1]['permissions'] = 8
-        with self.assertRaises(ExperienceError):
-            self.verify(s, (ALICE,))
-
-    def test_rejects_unexpected_nonzero_privilege_and_owner_missing(self):
-        for rights in (1, 2, 8, 32, 40, -1):
+    def test_missing_any_grant_or_unauthorized_extra_bits_denied(self):
+        for rights in (0, REQUEST, MANAGE_REQUESTS, AUTO_APPROVE,
+                       REQUEST | AUTO_APPROVE, REQUEST | MANAGE_REQUESTS,
+                       HOUSEHOLD_PERMISSIONS | MANAGE_USERS,
+                       HOUSEHOLD_PERMISSIONS | ADMIN,
+                       HOUSEHOLD_PERMISSIONS | 4, -1, True):
             s = FakeSeerr()
-            s.accounts[2]['permissions'] = rights
-            with self.subTest(rights=rights), self.assertRaisesRegex(
-                    ExperienceError, 'permissions'):
+            s.accounts[1]['permissions'] = rights
+            with self.subTest(rights=rights), self.assertRaises(ExperienceError):
                 self.verify(s)
-        s = FakeSeerr()
-        s.accounts.pop(0)
-        with self.assertRaises(ExperienceError):
-            self.verify(s)
 
-    def test_rejects_unmanaged_and_duplicate_linked_users(self):
+    def test_unknown_unlinked_and_duplicate_accounts_denied(self):
         for foreign in (
-            {'id': 19, 'permissions': 0, 'jellyfinUserId': FOREIGN},
-            {'id': 19, 'permissions': 0, 'jellyfinUserId': ALICE},
+            {'id': 19, 'permissions': HOUSEHOLD_PERMISSIONS, 'jellyfinUserId': FOREIGN},
+            {'id': 19, 'permissions': HOUSEHOLD_PERMISSIONS, 'jellyfinUserId': ALICE},
             {'id': 19, 'permissions': 0, 'jellyfinUserId': None}):
             s = FakeSeerr()
             s.accounts.append(foreign)
             with self.subTest(foreign=foreign), self.assertRaises(ExperienceError):
                 self.verify(s)
 
-    def test_rejects_unowned_login_defaults_and_malformed_pagination(self):
-        for change in (
-            {'newPlexLogin': True, 'defaultPermissions': 0},
-            {'newPlexLogin': False, 'defaultPermissions': 32}):
+    def test_owner_bootstrap_required(self):
+        for permission in (0, MANAGE_USERS, REQUEST):
             s = FakeSeerr()
-            s.defaults = change
-            with self.subTest(change=change), self.assertRaisesRegex(
-                    ExperienceError, 'login policy'):
+            s.accounts[0]['permissions'] = permission
+            with self.subTest(permission=permission), self.assertRaisesRegex(
+                    ExperienceError, 'owner'):
                 self.verify(s)
+
+    def test_new_account_auto_enrollment_and_wrong_default_denied(self):
+        for settings in (
+            {'newPlexLogin': True, 'defaultPermissions': HOUSEHOLD_PERMISSIONS},
+            {'newPlexLogin': False, 'defaultPermissions': 0},
+            {'newPlexLogin': False, 'defaultPermissions': REQUEST},
+            {'newPlexLogin': False, 'defaultPermissions': HOUSEHOLD_PERMISSIONS | ADMIN}):
+            s = FakeSeerr()
+            s.defaults = settings
+            with self.subTest(settings=settings), self.assertRaises(ExperienceError):
+                self.verify(s)
+        self.assertEqual(require_household_settings(FakeSeerr().defaults)
+                         ['defaultPermissions'], HOUSEHOLD_PERMISSIONS)
+
+    def test_incomplete_pagination_or_missing_user_rejected(self):
         class Partial(FakeSeerr):
             def call(self, method, path):
-                result = super().call(method, path)
-                result['pageInfo']['pages'] = 2
-                return result
+                response = super().call(method, path)
+                response['pageInfo']['pages'] = 2
+                return response
         with self.assertRaisesRegex(ExperienceError, 'partial'):
             self.verify(Partial())
-
-    def test_rejects_mismatched_approved_grants_and_duplicates(self):
-        s = FakeSeerr()
-        for grants in ((FOREIGN,), (ALICE, ALICE)):
-            with self.subTest(grants=grants), self.assertRaises(ExperienceError):
-                self.verify(s, grants)
-
-    def test_owner_admin_bootstrap_is_required(self):
-        s = FakeSeerr()
-        s.accounts[0]['permissions'] = 0
-        with self.assertRaisesRegex(ExperienceError, 'owner'):
-            self.verify(s)
-
-    def test_missing_household_account_is_not_auto_created(self):
         s = FakeSeerr()
         s.accounts.pop()
         with self.assertRaisesRegex(ExperienceError, 'missing'):
             self.verify(s)
-        self.assertFalse(any(isinstance(c, tuple) and c[0] != 'GET' for c in s.calls))
+
+    def test_duplicate_household_id_and_foreign_approved_role_denied(self):
+        s = FakeSeerr()
+        with self.assertRaises(ExperienceError):
+            validate_dedicated_household(s, (ALICE, ALICE))
+        with self.assertRaises(ExperienceError):
+            validate_dedicated_household(s, (ALICE, FOREIGN))
+        self.assertFalse(any(isinstance(op, tuple) and op[0] != 'GET'
+                             for op in s.calls))
 
 
 if __name__ == '__main__':

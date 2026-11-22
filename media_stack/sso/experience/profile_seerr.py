@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Safely link separately managed Jellyfin household profiles into Seerr 3.5.
 
-Experimental and strictly disposable for mutations. The initial Seerr default
-REQUEST permission is NOT safe to inherit automatically: require defaultPermissions
-== 0 before imports, verify all profile identities and post-import permissions.
+Account enrolment remains operator-controlled; never auto-import unknown
+Jellyfin members into a request-managing Seerr role. Household accounts get
+REQUEST + AUTO_APPROVE + MANAGE_REQUESTS, without Seerr admin/user management.
 Existing linked Seerr accounts are never silently reconfigured. Root-only
 credentials, loopback HTTP, and no redirects; never logs tokens, passwords or keys.
 
@@ -22,6 +22,7 @@ from urllib.parse import quote
 from urllib.request import Request
 
 from je_seerr import ExperienceError, HTTP, loopback, login_admin, private_secret, json_request
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS, require_household_settings
 
 UID = re.compile(r'^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$')
 PROFILE_KEY = re.compile(r'^p-[a-f0-9]{24}$')
@@ -119,6 +120,10 @@ class SeerrAPI:
         except (HTTPError, URLError, UnicodeDecodeError, json.JSONDecodeError):
             raise ExperienceError('Seerr API unavailable, permission denied or malformed') from None
 
+    def settings(self):
+        """Read the exact current Seerr user-onboarding defaults."""
+        return self.call('GET', '/settings/main')
+
 
 def _records(seerr):
     pages = seerr.call('GET', '/user?take=1000')
@@ -165,37 +170,28 @@ def link_profiles(raw, *, jellyfin, seerr, apply=False):
             raise ExperienceError('Managed Jellyfin user identity or policy changed')
 
     current = _records(seerr)
-    # A previous partial/raced import may have left unexpected privileges.
-    # Never mistake 'already exists' for proof of an authorized human grant.
-    # The root-owned operator must review nonzero existing rights; this helper
-    # preserves them rather than automatically revoking legitimate grants.
-    existing_nonzero = sum(uid in current and current[uid]['permissions'] != 0
-                           for uid, _ in profiles)
+    # Existing profiles must match the household role EXACTLY. In particular,
+    # even trusted members must never inherit MANAGE_USERS or ADMIN.
+    policy_mismatches = sum(uid in current and
+                            current[uid]['permissions'] != HOUSEHOLD_PERMISSIONS
+                            for uid, _ in profiles)
     missing = [uid for uid, _ in profiles if uid not in current]
     if missing:
-        settings = seerr.call('GET', '/settings/main')
-        # Seerr defaults to REQUEST (32): import immediately grants those
-        # rights. An admin must explicitly set this global baseline to zero
-        # before automatic linking is permitted. Never mutate this setting here.
-        if (not isinstance(settings, dict) or
-                type(settings.get('defaultPermissions')) is not int or
-                settings['defaultPermissions'] != 0):
-            raise ExperienceError('Seerr default permissions must be NONE before new imports')
+        require_household_settings(seerr.call('GET', '/settings/main'))
     if apply and missing:
-        # Seerr 3.5 import-from-jellyfin has no documented atomic
-        # per-account zero-rights override or compare-and-swap on defaults.
-        # Checking defaults before/after POST cannot prevent transient grants:
-        # an administrator can change them between the GET and POST, and a
-        # failed response cannot roll back an account already persisted.
-        # Refuse *before* any account creation, including disposable fixtures.
+        # Do not equate an imported Jellyfin identity with a trusted household
+        # member. The global Seerr default can be changed by another admin,
+        # and new sign-ins must not grant broad request management to guests.
+        # Account enrollment is deliberately an independent admin action.
         raise ExperienceError(
-            'Seerr import has no verified atomic zero-rights contract; '
-            'manual operator provisioning and permission review required')
+            'Seerr manual household enrolment and identity review required; '
+            'automatic imports remain disabled')
     return {'managed': len(profiles), 'linked': len(profiles) - len(missing),
             'awaiting_link': len(missing),
-            'imported_with_no_permissions': 0,
-            'preexisting_nonzero_permissions': existing_nonzero,
-            'manual_review_required': existing_nonzero > 0}
+            'imported': 0,
+            'policy_mismatches': policy_mismatches,
+            'manual_review_required': policy_mismatches > 0}
+
 
 
 def main():
