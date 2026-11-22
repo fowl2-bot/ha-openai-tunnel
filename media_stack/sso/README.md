@@ -57,15 +57,17 @@ released without preserving a separately authenticated native WebUI API for
 external download clients. The original `mediaImage` continues to expose the
 native Forms login on :8080 and is unaffected.
 
-**Seerr** has an experimental ingress route with the upstream-documented
-unsupported Next.js base-path rewrites. A separate root-owned Unix-socket
-broker exchanges the stored Jellyfin administrator password with Seerr's
-native Jellyfin login endpoint, then returns only the resulting HttpOnly
-Seerr session cookie, scoped to the HA ingress path. The browser never
-receives the Jellyfin password. It is reachable by nginx's `proxy` group,
-not the other services. This maps HA administrators to the common Seerr
-administrator identity and needs a *real* end-to-end initial-provisioning
-smoke test before claiming Seerr SSO works.
+**Seerr browser ingress is disabled (503)**. Independent ISSUE-36 review
+confirmed the old broker signed *every* HA administrator into the same
+privileged Seerr account. Both `/seerr/sso` and the whole `/seerr/` subtree
+are now blocked after Supervisor admin/ingress checks; blocking only SSO
+would leave old `connect.sid` cookies usable. The Unix-socket broker also
+refuses login without touching Jellyfin credentials or Seerr. Seerr's
+independently authenticated non-browser API is not altered. The former
+Next.js URL rewriting and admin cookie exchange are retained only in Git
+history, not the executable preview. A per-HA, least-privileged session
+contract and native two-user test are release blockers; do not re-enable the
+old admin bridge or treat 503 as a complete SSO implementation.
 
 The remaining Jellyfin Web client stores native access tokens in browser
 storage. A legitimate session handoff will need to follow Jellyfin's normal

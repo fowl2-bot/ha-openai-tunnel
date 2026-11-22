@@ -13,3 +13,30 @@
 3. **Device acceptance:** Real Safari/WebKit refresh/logout/login, iOS and TV Quick Connect/revocation, resumed history and watch isolation remain unverified. Testing native playback and protected intro metadata must happen before a release gate can be passed.
 
 No changes to live HAOS services, Seerr users, native Jellyfin accounts, public access or production secrets in this worker.
+
+## ISSUE-36 independent review / ISSUE-14 reopened — 2026-11-22
+
+The 3.0 independent reviewer proved that two distinct HA administrators both
+received the same Seerr *administrator* credentials from `seerr-login.py`.
+The previous 256-test baseline did not catch that cross-user privilege leak.
+
+**Immediate containment** on `work/media-3.1-identity`: disable both
+`/seerr/sso` and all `/seerr/` browser routes with 503 after HA gate checks,
+so previously issued shared-admin cookies are also unusable. The root-owned
+socket broker has no credential read, Seerr request or Set-Cookie path. New
+offline actual HTTP broker tests assert two different HA IDs receive 503 and
+no cookie; nginx configuration and smoke tests assert stale sessions, API paths
+and direct browser routes remain blocked. `bash media_stack/local-ci.sh`:
+**259 tests passed** (134 core, 63 experience, 6 books, 35 subtitles,
+21 Tizen) plus shell syntax/diff checks. No native backend/proxy or WebKit run.
+
+**Not feature complete:** this intentionally disables Seerr browser UI.
+To restore safely, demonstrate a real Seerr 3.5.2-supported mechanism creating
+an independent least-privileged session for each HA identity, with verified
+HA-to-managed-Jellyfin-to-Seerr IDs, no browser exposure of global API key or
+administrator credentials, no reliance on per-user native password resets,
+no cross-user `connect.sid` reuse, no user-supplied identity header and
+server-side enforcement on every mutating request. Test two-user identity,
+zero permission, permission revoke, stale cookies, admin-only endpoints,
+logout and restart through native Jellyfin/Seerr/nginx on a disposable fixture.
+Keep ISSUE-21 non-atomic user imports disabled. **STOP-SHIP** remains.

@@ -366,16 +366,16 @@ else:
 PYICON
 echo 'Jellyfin may create runtime icon scratch but cannot replace root-owned plugin DLLs'
 
-headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
-[[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
-  echo 'Seerr SSO did not provide a native session cookie after provisioning' >&2
-  echo "$headers" | sed -E 's/(connect\.sid=)[^; ]+/\1[redacted]/g' | head -12
-  exit 1
-}
-[[ "$headers" == *'/api/hassio_ingress/mocktoken/seerr/'* ]] || {
-  echo 'Seerr SSO cookie/redirect not scoped to HA ingress'; exit 1;
-}
-echo 'Seerr admin session issued from HA identity without password in browser'
+# The old preview wrongly mapped every HA user to the same Seerr admin.
+# Even after account provisioning, deny Seerr SSO and old browser cookies
+# until native per-user sessions are independently accepted.
+for path in /seerr/sso /seerr/ /seerr/api/v1/auth/me; do
+  headers="$(client -D - -o /dev/null -H 'Cookie: connect.sid=stale-admin-cookie' "http://$name:8099$path")"
+  [[ "$headers" == *' 503 '* && "$headers" != *'Set-Cookie:'* ]] || {
+    echo "Unsafe Seerr browser access/cookie at $path" >&2; exit 1;
+  }
+done
+echo 'Seerr browser SSO and stale admin cookies fail closed for all HA users'
 
 # The installed preview sets up a dedicated non-admin Jellyfin account. The
 # native TV/mobile client itself creates the code; an HA administrator enters

@@ -93,17 +93,54 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
             self.assertEqual(path.read_text(), updated)
 
 
-class SeerrNginxRewriteTests(unittest.TestCase):
-    def test_rewrites_only_delimited_url_literals_not_regex_fragments(self):
+class SeerrBrowserDenyTests(unittest.TestCase):
+    def test_entire_seerr_browser_subtree_fails_closed(self):
         conf = (HERE / 'sso/seerr-ingress.conf').read_text()
-        self.assertNotIn("sub_filter_types *;", conf)
-        self.assertNotIn("sub_filter '/_next'", conf)
-        self.assertNotIn("sub_filter '/api/v1'", conf)
-        self.assertIn("/logo_", conf)
-        self.assertIn("/api/v1", conf)
-        self.assertIn("sub_filter '`/api/v1'", conf)
-        self.assertIn('/sw.js', conf)
-        self.assertIn('sub_filter_once off;', conf)
+        self.assertIn('location = /seerr/sso {', conf)
+        self.assertIn('location ^~ /seerr/ {', conf)
+        self.assertEqual(conf.count('return 503;'), 2)
+        self.assertNotIn('proxy_pass', conf)
+        self.assertNotIn('proxy_cookie_path', conf)
+        self.assertNotIn('Set-Cookie', conf)
+        self.assertEqual(conf.count('if ($is_ha_admin = 0)'), 2)
+        self.assertEqual(conf.count('if ($valid_ingress_path = 0)'), 2)
+
+    def test_two_distinct_ha_admins_never_receive_shared_seerr_cookie(self):
+        from http.server import ThreadingHTTPServer
+        import http.client
+        import threading
+        spec = importlib.util.spec_from_file_location('seerr_deny_broker', HERE / 'sso/seerr-login.py')
+        broker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(broker)
+        with ThreadingHTTPServer(('127.0.0.1', 0), broker.Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                connection_type = http.client.HTTPConnection
+                for ha_id in ('ha-alice', 'ha-bob'):
+                    client = connection_type('127.0.0.1', server.server_port, timeout=2)
+                    try:
+                        with patch('http.client.HTTPConnection', side_effect=AssertionError('Seerr network call')):
+                            client.request('GET', '/login', headers={
+                                'X-Ingress-Path': '/api/hassio_ingress/test',
+                                'X-Media-Ha-User-Id': ha_id})
+                            response = client.getresponse()
+                            self.assertEqual(response.status, 503)
+                            self.assertEqual(response.read(), b'')
+                            self.assertIsNone(response.getheader('Set-Cookie'))
+                    finally:
+                        client.close()
+                client = connection_type('127.0.0.1', server.server_port, timeout=2)
+                try:
+                    client.request('GET', '/login', headers={
+                        'X-Ingress-Path': '/api/hassio_ingress/test'})
+                    self.assertEqual(client.getresponse().status, 403)
+                finally:
+                    client.close()
+            finally:
+                server.shutdown()
+                thread.join(2)
+
 
 
 class JellyfinDeviceOnboardingTests(unittest.TestCase):
