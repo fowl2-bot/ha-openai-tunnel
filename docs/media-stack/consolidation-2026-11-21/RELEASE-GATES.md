@@ -39,3 +39,20 @@ with native TheIntroDB provider DEBUG invocation and 0 unscoped segments.
 See `media_stack/plugins/THEINTRODB-SAFETY.md`. This strengthens the
 first-load safety gate but does not complete valid online segment, attempted
 egress observation, or full-stack release gates. **STOP-SHIP unchanged.**
+
+## ISSUE-20 scoped native observing-proxy evidence — 2026-11-22
+
+The isolated real Jellyfin 12.4 + patched TheIntroDB 1.3.1.0 scanner now
+passes three **identified-movie** invalid-scope cases with **zero observed
+TheIntroDB API/analytics CONNECT attempts**, despite both risky options
+forced true and an identifiable TMDB source ID. Valid-library scanner with
+sealed loopback TLS/HTTPS proxy returned one synthetic 0–2000 ms intro;
+Jellyfin persisted the segment. A separate valid scope with on-demand and
+telemetry OFF likewise produced one segment with **zero analytics** attempts.
+Non-TheIntroDB background update connections were denied by the proxy and
+external network namespace. See `media_stack/plugins/THEINTRODB-SAFETY.md`.
+
+These satisfy a narrow negative + positive **synthetic controlled backend**
+acceptance, not actual public provider metadata, on-demand/error/restore
+coverage, independent review of ISSUE-12, native Seerr/JE/Reco+/SSO or
+exact-head six-service Nix image. **All unverified rows remain STOP-SHIP.**

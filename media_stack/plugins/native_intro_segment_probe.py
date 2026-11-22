@@ -31,6 +31,11 @@ CASES = {
     'invalid': 'not-a-guid',
     'partial': 'f57383ab-4c04-405f-92e9-2486c6b8fc5d,not-a-guid',
     'valid': None,  # resolved from the actual native fixture library, not a guessed GUID
+    'valid-mock': None,  # same actual scope; fake HTTPS backend on loopback only
+    'valid-private-mock': None,  # same backend, telemetry and on-demand OFF
+    'empty-mock': '',
+    'invalid-mock': 'not-a-guid',
+    'partial-mock': 'f57383ab-4c04-405f-92e9-2486c6b8fc5d,not-a-guid',
 }
 
 
@@ -86,14 +91,15 @@ def prepare(case):
             raise AssertionError('run bootstrap phase before any scan phase')
         tree = ET.parse(xml)
         fields = tree.getroot()
-        selected = (ROOT / 'fixture-library-id').read_text().strip() if case == 'valid' else CASES[case]
-        if case == 'valid':
+        selected = (ROOT / 'fixture-library-id').read_text().strip() if case in ('valid', 'valid-mock', 'valid-private-mock') else CASES[case]
+        if case in ('valid', 'valid-mock', 'valid-private-mock'):
             import uuid
             uuid.UUID(selected)  # refuse fabricated or malformed scope
         fields.find('SelectedLibraryIds').text = selected
         fields.find('SelectedShowIds').text = 'b4af8ee6-67d6-430e-9354-489c48c902e9'
-        fields.find('EnableOnDemandFetch').text = 'true'
-        fields.find('EnableAnonymousUsageReporting').text = 'true'
+        enabled = 'false' if case == 'valid-private-mock' else 'true'
+        fields.find('EnableOnDemandFetch').text = enabled
+        fields.find('EnableAnonymousUsageReporting').text = enabled
         tree.write(xml, encoding='utf-8', xml_declaration=True)
         # Native provider logging proves the real scheduled task invoked it.
         logging = ROOT / 'data/jellyfin/config/logging.default.json'
@@ -114,6 +120,11 @@ def do_test(phase):
                 'DOTNET_SYSTEM_GLOBALIZATION_INVARIANT': '0',
                 'LD_LIBRARY_PATH': str(LIBS),
                 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'})
+    proxy = None
+    if phase.endswith('-mock'):
+        from native_intro_mock_proxy import MockTheIntroDbProxy
+        proxy = MockTheIntroDbProxy(ROOT, phase).start()
+        print('SEALED_LOOPBACK_HTTPS_PROXY', proxy.inject_env(env), flush=True)
     command = [str(BIN), '--ffmpeg', str(FFMPEG), '--nowebclient', '--nonetchange',
                '-d', str(data), '-c', str(data / 'config'),
                '-C', str(data / 'cache'), '-l', str(data / 'log')]
@@ -186,15 +197,29 @@ def do_test(phase):
                 import uuid
                 library_id = str(uuid.UUID(value(fixture_folders[0], 'ItemId')))
                 (ROOT / 'fixture-library-id').write_text(library_id)
+                # A deliberately synthetic TMDB number must get the provider past
+                # its no-metadata shortcut. With a false whitelist it still must
+                # not even construct an outbound TheIntroDB API request.
+                _, item_dto = request('GET', '/Items/' + item_id, token=token)
+                item_dto['ProviderIds'] = {'Tmdb': '99887766'}
+                status, _ = request('POST', '/Items/' + item_id, item_dto, token=token)
+                if status not in (200, 204):
+                    raise AssertionError('Jellyfin did not accept synthetic provider ID')
+                _, reloaded = request('GET', '/Items/' + item_id, token=token)
+                if value(reloaded, 'ProviderIds').get('Tmdb') != '99887766':
+                    raise AssertionError('synthetic provider ID not persisted')
+                print('IDENTIFIED_SYNTHETIC_MOVIE', item_id, 'tmdb=99887766', flush=True)
             _, segments = request('GET', '/MediaSegments/' + item_id, token=token)
             if value(segments, 'Items') != []:
                 raise AssertionError('unexpected segments before controlled scan')
             if phase != 'bootstrap':
                 _, plugin_cfg = request('GET', '/Plugins/' + GUID + '/Configuration', token=token)
-                if (value(plugin_cfg, 'SelectedLibraryIds') or '') != ((ROOT / 'fixture-library-id').read_text().strip() if phase == 'valid' else CASES[phase]):
+                if (value(plugin_cfg, 'SelectedLibraryIds') or '') != ((ROOT / 'fixture-library-id').read_text().strip() if phase in ('valid', 'valid-mock', 'valid-private-mock') else CASES[phase]):
                     raise AssertionError('persisted scope differs from invalid test input')
-                if value(plugin_cfg, 'EnableAnonymousUsageReporting') is not True or value(plugin_cfg, 'EnableOnDemandFetch') is not True:
-                    raise AssertionError('negative case did not enable unsafe toggles')
+                expected_toggle = phase != 'valid-private-mock'
+                if (value(plugin_cfg, 'EnableAnonymousUsageReporting') is not expected_toggle
+                        or value(plugin_cfg, 'EnableOnDemandFetch') is not expected_toggle):
+                    raise AssertionError('native plugin configuration toggles unexpectedly changed')
                 _, tasks = request('GET', '/ScheduledTasks', token=token)
                 task_ids = [value(t, 'Id') for t in tasks if (value(t, 'Name') or '') == 'Media Segment Scan']
                 if len(task_ids) != 1:
@@ -211,9 +236,17 @@ def do_test(phase):
                 else:
                     raise AssertionError('media scan did not complete cleanly')
                 _, segments = request('GET', '/MediaSegments/' + item_id, token=token)
-                if value(segments, 'Items') != []:
-                    raise AssertionError('unexpected segments in offline scan')
-                print('REAL_PROVIDER_SCAN_PASS', phase, value(last, 'Status'), 'segment_count=0', flush=True)
+                actual = value(segments, 'Items')
+                if phase in ('valid-mock', 'valid-private-mock'):
+                    if len(actual) != 1:
+                        raise AssertionError('expected one seeded native media segment: ' + repr(actual))
+                    print('REAL_PROVIDER_SCAN_PASS', phase, value(last, 'Status'),
+                          'segment_count=1', flush=True)
+                else:
+                    if actual != []:
+                        raise AssertionError('unexpected segments in offline scan')
+                    print('REAL_PROVIDER_SCAN_PASS', phase, value(last, 'Status'),
+                          'segment_count=0', flush=True)
             try:
                 request('POST', '/Sessions/Logout', token=token)
             except urllib.error.HTTPError as exc:
@@ -228,11 +261,39 @@ def do_test(phase):
             except subprocess.TimeoutExpired:
                 os.killpg(server.pid, signal.SIGKILL)
                 server.wait(timeout=5)
+            if proxy:
+                proxy.stop()
+    if proxy:
+        if phase in ('valid-mock', 'valid-private-mock'):
+            proxy.assert_safe_success(allow_analytics=phase == 'valid-mock')
+        else:
+            proxy.assert_no_theintrodb_attempts()
     logs = log_path.read_text(errors='replace')
     if 'Loaded plugin: TheIntroDB 1.3.1.0' not in logs or 'Startup complete' not in logs:
         raise AssertionError('server did not successfully load active plugin')
-    if phase != 'bootstrap' and 'TheIntroDbSegmentProvider: GetMediaSegments called for ItemId=' not in logs:
-        raise AssertionError('real plugin provider did not execute during Jellyfin scan')
+    if phase != 'bootstrap':
+        if 'TheIntroDbSegmentProvider: GetMediaSegments called for ItemId=' not in logs:
+            raise AssertionError('real plugin provider did not execute during Jellyfin scan')
+        if '99887766' not in logs and phase in ('valid', 'valid-mock', 'valid-private-mock'):
+            raise AssertionError('valid-scope item metadata was not observed by provider')
+        outbound_attempt = 'TheIntroDB API request: https://api.theintrodb.org/v4/media' in logs
+        if phase in ('valid', 'valid-mock', 'valid-private-mock') and not outbound_attempt:
+            raise AssertionError('expected scoped native provider to reach controlled attempted-fetch path')
+        if phase not in ('valid', 'valid-mock', 'valid-private-mock') and outbound_attempt:
+            raise AssertionError('unscoped TheIntroDB outbound API attempt was recorded')
+        print('NATIVE_FETCH_ATTEMPT', phase, outbound_attempt, flush=True)
+    if phase in ('valid-mock', 'valid-private-mock'):
+        # Confirm persisted native Jellyfin DB timestamps (HTTP alone might
+        # expose a transient segment that was never committed).
+        import sqlite3
+        with sqlite3.connect('file:' + str(ROOT / 'data/jellyfin/data/jellyfin.db') + '?mode=ro', uri=True) as db:
+            native_rows = db.execute(
+                'SELECT StartTicks, EndTicks, Type FROM MediaSegments '
+                'WHERE upper(replace(ItemId, \'-\', \'\')) = ?',
+                (str(item_id).replace('-', '').upper(),)).fetchall()
+        if native_rows != [(0, 20_000_000, 5)]:  # native Jellyfin 12.4 Intro enum
+            raise AssertionError('native intro segment persistence differs: ' + repr(native_rows))
+        print('NATIVE_PERSISTED_INTRO_0_TO_2000MS', native_rows, flush=True)
     if hashlib.sha256(MOVIE.read_bytes()).hexdigest() != sha:
         raise AssertionError('synthetic fixture media was mutated')
     print('NATIVE_SEGMENT_PHASE_PASS', phase, 'port_namespace_only', 'media_sha256=' + sha, flush=True)
@@ -240,5 +301,5 @@ def do_test(phase):
 
 if __name__ == '__main__':
     if len(sys.argv) != 2 or sys.argv[1] not in ('bootstrap', *CASES):
-        raise SystemExit('usage: native_intro_segment_probe.py bootstrap|empty|invalid|partial|valid')
+        raise SystemExit('usage: native_intro_segment_probe.py bootstrap|empty|invalid|partial|valid|valid-mock|valid-private-mock|empty-mock|invalid-mock|partial-mock')
     do_test(sys.argv[1])

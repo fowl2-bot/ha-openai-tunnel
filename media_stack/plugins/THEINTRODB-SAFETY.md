@@ -168,20 +168,77 @@ done
 python3 media_stack/plugins/native_intro_acceptance.py verify
 ```
 
-The scanner's safe negative output is **not** a positive, nonempty skip-intro
-segment. That requires a validated library GUID, actual provider metadata,
-and observing attempted egress to the legitimate backend with explicit test
-permission; keep the remaining release gate open.
+The original invalid-config-only scanner produced no positive segment.
+ISSUE-20 subsequently added a synthetic, identified movie with a real Jellyfin
+library GUID and an entirely local sealed TLS response; see below. It still
+**does not test the public TheIntroDB backend or a real identified episode**.
+
+## ISSUE-20: native observing-proxy and positive scoped synthetic segment
+
+Run date 2026-11-22 AEDT, branch `work/media-3.0-release`; actual pinned
+portable Jellyfin 12.4 and patched `TheIntroDB 1.3.1.0`, not a mock Jellyfin.
+The script now bootstraps a disposable 4-second MP4 with a deliberately synthetic
+TMDB ID `99887766`, resolves a **real fixture library GUID** from Jellyfin's
+`/Library/VirtualFolders` and persists it in scratch. This prevents the
+provider's missing-metadata shortcut from trivialising the negative tests.
+
+`native_intro_mock_proxy.py` starts a **loopback-only observing HTTPS CONNECT
+proxy inside `unshare -Urn`**, generating a unique 24-hour local CA/server
+certificate for the scratch fixture. `HTTPS_PROXY` and `SSL_CERT_FILE` are
+passed to only the disposable Jellyfin subprocess; the proxy accepts CONNECT
+to `api.theintrodb.org:443` but **never forwards any connection**. It supplies
+one synthetic JSON intro `0–2000 ms` and records the exact HTTPS request.
+Unknown targets (including Jellyfin's background `repo.jellyfin.org` update
+check and, when explicitly enabled, `analytics.theintrodb.org`) are refused;
+they are visible as **attempts, not successful egress**. External routes are
+unavailable in the entire namespace (`ENETUNREACH`). The production plugin
+ZIP, hashes, trusted CA, Jellyfin startup binaries and system packages are
+not modified by the proxy.
+
+Native verified **independent fresh fixture** results:
+
+| Case | Native scanner result | Observed TheIntroDB network attempts | Persisted intro |
+| --- | --- | --- | --- |
+| Empty library whitelist, analytics/on-demand forced true | Completed | zero `api` or `analytics` CONNECT | zero |
+| Malformed whitelist, both toggles true | Completed | zero `api` or `analytics` CONNECT | zero |
+| Mixed valid+malformed whitelist, both toggles true | Completed | zero `api` or `analytics` CONNECT | zero |
+| Valid actual library GUID, both toggles true | Completed | one API CONNECT and HTTPS GET; analytics CONNECT attempted (blocked) | one |
+| Valid actual library GUID, both toggles **false** | Completed | one API CONNECT and HTTPS GET; **zero analytics** CONNECT | one |
+
+In valid tests, request path was exactly
+`/v4/media?tmdb_id=99887766&duration_ms=4000`; the mock returned HTTP 200,
+Jellyfin's `/MediaSegments/{itemId}` returned one segment, and persisted
+Jellyfin DB contained an `Intro` segment spanning `0–20,000,000 ticks`
+(`0–2000 ms`). Source MP4 hash and plugin attestation stayed intact, session
+tokens were explicitly logged out, and native Jellyfin shut down cleanly.
+The observing proxy does not prove other on-demand/event/restore paths or
+live-backend identity matching, nor is it a public network integration test.
+
+Reproduce with a **brand-new fixture directory per independent scenario** and
+all four `MEDIA_STACK_NATIVE_*` variables from the earlier commands:
+
+```sh
+python3 media_stack/plugins/native_intro_acceptance.py setup
+unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py bootstrap
+for scope in empty-mock invalid-mock partial-mock valid-mock; do
+  unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py "$scope"
+done
+python3 media_stack/plugins/native_intro_acceptance.py verify
+```
+
+Run `valid-private-mock` with a *separate fresh fixture* after bootstrap.
+Positive scans insert a real segment; rerunning a test in the same fixture
+would violate its deliberately empty baseline. Never reuse household media,
+real credentials or internet for these probes.
 
 ## Remaining release gates — NOT approved for release
 
-- Capture an **authorized seeded, metadata-identified episode** with a valid
-  selected library GUID and **nonempty** `/MediaSegments/{itemId}` from the
-  real backend after a controlled scan. Observe attempted network calls
-  (not just impossible successful egress) on on-demand item events,
-  429/error, upgrade/restore and valid/invalid scopes with a recording
-  proxy or trace. The three invalid native scanner paths above pass, but
-  the namespace alone is not proof of zero attempted DNS/API calls.
+- Extend the **positive synthetic-movie native proxy** acceptance to a real
+  metadata-identified episode and a genuine approved backend response; verify
+  on-demand item events, 429/error, upgrade/restore and scoped identity,
+  including requests attempted on those paths. Scanner-only negative and
+  positive paths already have actual observing-proxy evidence, but not every
+  event or all network call sites.
 - Run the entire exact-head Nix/HAOS **six-service** isolated image with
   Seerr, JE JSON/no-JS, Reco+ controlled candidate, first HTTP, restart,
   rollback, backup, full scoped subtitles, SSO rights, and WebKit. The

@@ -133,3 +133,42 @@ unproven. This is a test harness extension, not acceptance or release approval.
 Next: new disposable bootstrap and valid scan under `unshare -Urn`, then
 observing-proxy fixture and isolated preview gates. No HAOS, live media,
 network egress, heavy builds or peer branches changed.
+
+
+### ISSUE-20 manual continuation — 2026-11-22 19:30 AEDT
+
+Recovered same logical role and registered ChatGPT chat binding, read/acked
+ISSUE-21 Seerr fail-closed and ISSUE-14 independent review coordination from
+3.1/port coordinator. ISSUE-20 was READY, atomically claimed with chat-bound
+Rhizome lease and registered `work/media-3.0-release` guard. Starting clean
+HEAD `7d6f85824441dcfdb10f36178b247288f25d4962`.
+
+Native Jellyfin 12.4/FFmpeg built from pinned scratch, no host system changes:
+previous valid-GUID branch extension actually executed in a new namespace;
+real `Media Segment Scan` Completed but zero segments (synthetic film lacked
+provider ID). Improved bootstrap to write/read back a synthetic TMDB ID
+`99887766`. With that ID and `unshare -Urn`, invalid scope scans were all
+Completed and made **zero** native TheIntroDB API attempts; valid scope
+attempted one HTTPS metadata fetch, blocked by isolation.
+
+Added scratch-only `native_intro_mock_proxy.py` (one-time ephemeral local CA,
+strict loopback TLS CONNECT, unknown targets always denied, no forwarding).
+Native **real Jellyfin** observing proxy cases:
+- 3/3 empty/malformed/mixed whitelist, risky flags forced true: scheduler
+  Completed, 0 segments, **0 attempted TheIntroDB API or analytics connects**;
+  observed independent Jellyfin update-check attempt denied.
+- Valid fixture library GUID, risky toggles true: one TheIntroDB CONNECT +
+  HTTPS GET from actual provider, mocked 200 returned one synthetic 0–2000ms
+  intro; separate analytics CONNECT attempts logged and refused.
+- Valid library GUID, risky toggles false: one native intro, **zero analytics
+  attempts**, unaffected by disabled on-demand feature.
+- Verified plugin ZIP integrity after test and exact synthetic MP4 hash before
+  and after each run, per-test native admin logout, orderly Jellyfin stop.
+  No external namespace route or real media/auth traffic.
+
+Repro commands, exact proxies/limitations: `media_stack/plugins/THEINTRODB-SAFETY.md`.
+These are synthetic *movie* backend responses, not real remote metadata,
+real TV episode, on-demand event, 429 or restore coverage. No Docker/Nix
+full-head runner verified; all feature-complete preview requirements remain
+STOP-SHIP. No HAOS, TV/iOS, shared storage, release, origin push or schedule
+changes. Existing 3.1 work remains separately owned.
