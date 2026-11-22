@@ -263,3 +263,39 @@ Reproducible commands + explicit unsupported release gates are recorded in
 `media_stack/NATIVE-JE-ACCEPTANCE.md`. No origin/main/release or schedules;
 worker branch stays sole owned. Still STOP-SHIP on Nix six-service,
 real Seerr, Reco+, HA Web SSO and client acceptance.
+
+
+### ISSUE-43 review follow-up — 2026-11-22 21:44 AEDT
+
+The dedicated Media3 coordinator independently reviewed original 3.0 commit
+`ac2d70d4ce85c26079fbb8ea2547e4ec36533a47`, requested changes via native
+Rhizome review and returned ISSUE-43 to READY: prior fixture checked native
+JE privileged GET but not actual POST/PUT writes by **both** nonadmin users.
+Meta restored the **existing** hourly task; 3.0 did not alter schedules.
+3.1 reported own clean/pushed HEAD `c13b3e1` with native Seerr script updated
+to require independently verified existing users (zero rights), no automatic
+import; still not real Seerr acceptance. All mail acknowledged.
+
+Reclaimed guarded 3.0 worktree, extended
+`media_stack/plugins/native_je_probe.py` to attempt a real privileged JE
+configuration POST and PUT with A/B native Quick Connect identities,
+synthetic forged API keys and attempted unsafe flags (auto-import enabled,
+script-injection guard disabled, advanced settings enabled). Real native
+HTTP **POST=403 for A and B**; the admin's complete config JSON was identical
+immediately after every attempted write. PUT=405 (unsupported method, not
+independent authorization proof) and admin config likewise unchanged. Clean
+Jellyfin restart repeated the same negative matrix. All 12 security-sensitive
+JE fields, including API key and privilege flags, retained identical private
+SHA256 across restart; unlike the initial overbroad all-field check, normal
+unrelated plugin defaults are not mistaken for an authorization regression.
+Five JS paths were also tested with anonymous, A/B and admin authorization
+and yielded only deny/unavailable responses; no browser JS was served.
+
+Fresh final real Jellyfin 12.4/JE 12.16/TheIntroDB 1.3.1.0 fixture:
+`/data/workspace/.media-30-native/native-intro-issue43-write-denial-20261122-b`.
+All phases inside `unshare -Urn` with verified unavailable external route;
+no shared HAOS/service/users/devices, no real Seerr or network access. Post
+stage plugin bundle integrity passed. Reviewer can reproduce using existing
+`media_stack/NATIVE-JE-ACCEPTANCE.md` and full test outputs in disposable
+fixture, without needing the original user secrets. Release remains STOP-SHIP
+pending independent source review and full six-service/browser acceptance.

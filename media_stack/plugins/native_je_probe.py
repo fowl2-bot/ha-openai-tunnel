@@ -5,6 +5,7 @@ Run in `unshare -Urn` after scratch setup and initial bootstrap. Does not start
 Seerr or contact the Internet; Seerr URL and secret are synthetic loopback
 configuration values, never real application credentials.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -21,6 +22,16 @@ from je_seerr import configure, select_plugin
 
 KEY_NAME = 'je-synthetic-test-key'
 EXPECTED_NAME = ('JE Household A', 'JE Household B')
+# Jellyfin may persist unrelated plugin defaults/counters on a clean restart.
+# Assert the exact security-sensitive policy, not volatile entire config JSON.
+PRIVILEGED_FIELDS = (
+    'JellyseerrEnabled', 'JellyseerrUrls', 'JellyseerrApiKey',
+    'JellyseerrAutoImportUsers', 'JellyseerrShowSearchResults',
+    'JellyseerrShowAdvanced', 'JellyseerrEnable4KRequests',
+    'JellyseerrEnable4KTvRequests', 'JellyseerrShowReportButton',
+    'RecommendationsPageEnabled', 'DisableScriptInjectionMiddleware',
+    'DisableBrandingMiddleware',
+)
 
 
 def status(method, endpoint, *, token=None, expect_status=(200,), device='je-review'):
@@ -116,17 +127,68 @@ def start_probe(verify_restart=False):
                 if result.get('web_injection') is not False:
                     raise AssertionError('JE unexpected Web injection')
                 print('JE_SYNTHETIC_SERVER_ONLY_ADMIN_CONFIGURATION_PASS', flush=True)
-            cfg = expect('GET', '/Plugins/' + je_id + '/Configuration', token=admin)
-            if cfg.get('JellyseerrApiKey') != synthetic_key or cfg.get('DisableScriptInjectionMiddleware') is not True:
-                raise AssertionError('JE persisted admin configuration did not retain secure settings')
-            if cfg.get('JellyseerrAutoImportUsers') is not False:
-                raise AssertionError('JE unexpected automatic Seerr user import enabled')
+            privileged_path = '/Plugins/' + je_id + '/Configuration'
+            cfg = expect('GET', privileged_path, token=admin)
+            if (cfg.get('JellyseerrApiKey') != synthetic_key or
+                    cfg.get('DisableScriptInjectionMiddleware') is not True or
+                    cfg.get('JellyseerrAutoImportUsers') is not False or
+                    cfg.get('JellyseerrShowAdvanced') is not False):
+                raise AssertionError('JE persisted admin configuration did not retain safe settings')
+            # Hash exact policy fields including synthetic secret. A native
+            # startup may fill unrelated defaults, so the security invariant
+            # is stronger and more accurate than hashing volatile full JSON.
+            if any(field not in cfg for field in PRIVILEGED_FIELDS):
+                raise AssertionError('JE security-sensitive config schema changed')
+            security_values = {field: cfg[field] for field in PRIVILEGED_FIELDS}
+            expected_digest = hashlib.sha256(json.dumps(
+                security_values, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            digest_path = ROOT / 'je-security-fields-sha256'
+            if verify_restart:
+                if (not digest_path.is_file() or digest_path.is_symlink() or
+                        digest_path.stat().st_mode & 0o077 or
+                        digest_path.read_text() != expected_digest):
+                    raise AssertionError('security-sensitive JE fields changed across restart')
+            else:
+                with digest_path.open('x') as digest_file:
+                    digest_file.write(expected_digest)
+                digest_path.chmod(0o600)
             print('JE_ADMIN_PRIVATE_CONFIG_PERSISTED_PASS', name, flush=True)
             for label, token in (('A', a), ('B', b)):
                 denied, _ = api('GET', '/Plugins/' + je_id + '/Configuration',
                                 token=token, device='je-review-user-' + label.lower())
                 if denied not in (401, 403, 404):
                     raise AssertionError(f'JE private plugin settings exposed to {label}: HTTP {denied}')
+                # Real attempted privileged mutation, not just HTTP GET.
+                # This is a disposable server with a synthetic key. Attack
+                # payload explicitly tries enabling JS and automatic Seerr
+                # imports; neither must change even transiently.
+                attempted = dict(cfg)
+                attempted.update({
+                    'JellyseerrApiKey': 'forged-synthetic-' + label + '-' + synthetic_key,
+                    'JellyseerrAutoImportUsers': True,
+                    'DisableScriptInjectionMiddleware': False,
+                    'JellyseerrShowAdvanced': True,
+                })
+                write_code, _ = api('POST', privileged_path, token=token,
+                                    device='je-review-user-' + label.lower(),
+                                    data=attempted)
+                if write_code not in (401, 403):
+                    raise AssertionError(f'JE privileged POST did not deny nonadmin {label}: HTTP {write_code}')
+                admin_readback = expect('GET', privileged_path, token=admin)
+                if admin_readback != cfg:
+                    raise AssertionError('JE privileged configuration was mutated by nonadmin POST ' + label)
+                print('JE_NONADMIN_CONFIG_POST_DENIED_UNCHANGED', label, write_code, flush=True)
+                # Jellyfin normally exposes POST for this route. PUT is also
+                # probed to ensure it never accidentally changes config; 405
+                # means unsupported method, NOT independent auth proof.
+                put_code, _ = api('PUT', privileged_path, token=token,
+                                  device='je-review-user-' + label.lower(),
+                                  data=attempted)
+                if put_code not in (401, 403, 404, 405):
+                    raise AssertionError(f'JE privileged PUT accepted or unexpected for {label}: {put_code}')
+                if expect('GET', privileged_path, token=admin) != cfg:
+                    raise AssertionError('JE privileged settings changed after nonadmin PUT ' + label)
+                print('JE_NONADMIN_CONFIG_PUT_NO_MUTATION', label, put_code, flush=True)
                 private = checked_public_json('/JellyfinEnhanced/private-config', token, synthetic_key)
                 if private != {}:
                     raise AssertionError('JE private-config contains nonadmin fields')
@@ -142,9 +204,15 @@ def start_probe(verify_restart=False):
                 checked_public_json('/JellyfinEnhanced/public-config', token, synthetic_key)
             for endpoint in ('script', 'js/plugin.js', 'bundle.js',
                              'bundle.js.map', 'Configuration/jeAdmin.js'):
-                code, _ = api('GET', '/JellyfinEnhanced/' + endpoint, token=admin)
-                if code != 404:
-                    raise AssertionError('JE browser injection asset publicly exposed: ' + endpoint)
+                # Do not infer anonymous safety from only an admin route:
+                # the real HTTP origin must serve neither authorization state.
+                for viewer, token in (('anonymous', None), ('nonadmin-A', a),
+                                      ('nonadmin-B', b), ('admin', admin)):
+                    code, _ = api('GET', '/JellyfinEnhanced/' + endpoint, token=token)
+                    if code not in (401, 403, 404):
+                        raise AssertionError('JE browser asset exposed to ' + viewer + ': ' + endpoint)
+                    if viewer == 'admin' and code != 404:
+                        raise AssertionError('JE admin browser route expected 404: ' + endpoint)
             file = data / 'plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml'
             if not file.is_file() or file.is_symlink() or file.stat().st_mode & 0o077:
                 raise AssertionError('native JE plugin XML secrets were readable by other UIDs')

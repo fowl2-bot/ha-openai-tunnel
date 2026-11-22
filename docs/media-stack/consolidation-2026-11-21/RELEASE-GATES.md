@@ -96,3 +96,14 @@ A synthetic loopback Seerr API key was saved only into disposable admin config;
 no real Seerr backend/SSO was run. Reproduction and limits:
 `media_stack/NATIVE-JE-ACCEPTANCE.md`. Full native Seerr/nginx, Reco+ installable
 and six-service Nix preview remain **STOP-SHIP**.
+
+**ISSUE-43 independent review remediation:** two real nonadmin Quick Connect
+bearers A/B each attempted POST of a forged synthetic JE key, disabled
+script-injection guard and enabled auto-import against the privileged JE
+configuration. **Both POSTs returned 403** on initial and clean restarted
+Jellyfin; immediate full admin readback was unchanged after each. PUT attempts
+returned **405** (method unsupported; not a separate auth proof), with no
+mutation. All 12 security-sensitive JE fields (including key and flags) had
+identical SHA256 digests across restart; anonymous/nonadmin/admin probes of
+all five JS asset paths found no successful payload. Independent re-review
+still pending; Seerr and full-stack gates unchanged.
