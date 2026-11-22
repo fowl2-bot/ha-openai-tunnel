@@ -336,3 +336,29 @@ used exclusively existing DawnHA local native fixture and Rhizome/Git. Seerr
 v3.5.2 local account creation ignores requested zero permissions, so 3.1
 withdrew that unsafe candidate and remains 503 fail-closed. Full Nix/Seerr,
 nginx, WebKit, iOS/TV, backup/rollback preview remains STOP-SHIP.
+
+### ISSUE-62 independent Seerr v3.5.2 source-only compatibility review — 2026-11-22
+
+Media3 coordinator assigned READY offline review ISSUE-62 to 3.0 release
+worker (not ISSUE-14 implementation ownership). Read-only inspected original
+3.1 submitted Git `238818dd9257de14790e5215719e96b884876e07` while
+subsequent peer HEAD was `934b7cb62a18f1dce867e4bddaae7ed7b2fc62b4`;
+source patch and verifier unchanged. Patch SHA
+`0fe26af99c7418a9cc2cc5e8ffb3de9a81e86a65c556d79af0d113f91d26e273`.
+Host source-patch unit tests **5/5 PASS**; corrected independent static
+six-hunk check PASS, both via Rhizome `agent_session.py test` audit. The
+peer reports upstream Seerr v3.5.2 source SHA
+`d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12`;
+actual tarball is not locally retained for independent SHA/reapply proof.
+
+Memo `ISSUE-62-SEERR-ZERO-RIGHTS-STATIC-REVIEW.md` enumerates all six
+creation paths, untouched two owner ADMIN assignments, changed Plex/Emby/
+local/Jellyfin defaultRights semantics, preexisting grant/migration gaps,
+indirect grant/owner bootstrap gaps, native concurrency and no-GitHub runner
+prerequisites. Static six-line source design conditionally reasonable, but
+**NOT accepted for production, build, browser SSO or full media release**.
+3.1's later post-Quick-Connect owner revalidation remains unwired and backend
+cookie invalidation on denial is separately unproven. No peer checkout edit,
+GitHub, CI, live HAOS, device, Seerr runtime or heavy build. Existing native
+JE ISSUE-43 independently DONE; ISSUE-20 source still REVIEW and full
+ISSUE-13 six-service OPEN.
