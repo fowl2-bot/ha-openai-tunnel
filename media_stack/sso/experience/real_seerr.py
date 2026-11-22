@@ -92,6 +92,59 @@ def existing_household_profiles(raw_profiles, *, jellyfin, seerr,
     return records[ids[0]], records[ids[1]]
 
 
+def verify_native_household_cookies(*, request_fn, allowed, denied,
+                                    allowed_cookie, denied_cookie):
+    """Native-only boundary: user-cookie requests, NO global admin key.
+
+    The browser's actual Seerr connect.sid must be minted independently
+    for each already verified household account. A privileged X-Api-Key
+    together with X-Api-User is NOT proof of end-user browser authority.
+    Requests here deliberately never pass either header.
+    """
+    from seerr_quickconnect_contract import COOKIE
+    if (not isinstance(allowed_cookie, str) or
+            not isinstance(denied_cookie, str) or
+            not COOKIE.fullmatch(allowed_cookie) or
+            not COOKIE.fullmatch(denied_cookie) or
+            allowed_cookie == denied_cookie):
+        raise ExperienceError('Native Seerr user sessions must be distinct and verified')
+    if (type(allowed.get('id')) is not int or type(denied.get('id')) is not int or
+            allowed['id'] <= 0 or denied['id'] <= 0 or
+            allowed['id'] == denied['id']):
+        raise ExperienceError('Invalid native Seerr household identities')
+    for expected, cookie in ((allowed, allowed_cookie), (denied, denied_cookie)):
+        code, actor, _ = request_fn('GET', '/auth/me', cookie=cookie)
+        require(code, (200,), 'Actual Seerr household user-cookie identity')
+        if (not isinstance(actor, dict) or
+                type(actor.get('id')) is not int or actor['id'] != expected['id'] or
+                type(actor.get('permissions')) is not int or
+                actor['permissions'] != HOUSEHOLD_PERMISSIONS or
+                normalized_id(actor.get('jellyfinUserId')) !=
+                normalized_id(expected.get('jellyfinUserId'))):
+            raise ExperienceError('Native Seerr cookie principal or household rights mismatched')
+        # A read-only protected GET is necessary independently of POST
+        # denials, which could reflect CSRF rather than role authorization.
+        code, _, _ = request_fn('GET', '/settings/main', cookie=cookie)
+        if code not in (401, 403, 404):
+            raise ExperienceError('Household user-cookie can read Seerr admin settings')
+        # Idempotent, disposable-only negative write probes. A mistakenly
+        # privileged user cookie may perform these operations; that must
+        # fail the test rather than be counted as a successful boundary.
+        # Even a 403 here could be CSRF; native role tests remain STOP-SHIP.
+        code, _, _ = request_fn(
+            'POST', '/settings/main', cookie=cookie,
+            data={'defaultPermissions': HOUSEHOLD_PERMISSIONS,
+                  'newPlexLogin': False})
+        if code not in (401, 403, 404):
+            raise ExperienceError('Household user-cookie can modify Seerr settings')
+        code, _, _ = request_fn(
+            'PUT', f"/user/{expected['id']}", cookie=cookie,
+            data={'permissions': HOUSEHOLD_PERMISSIONS})
+        if code not in (401, 403, 404):
+            raise ExperienceError('Household user-cookie can modify Seerr users')
+    return True
+
+
 def main(root):
     if os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
         raise ExperienceError('Real Seerr integration requires disposable-only CI')
@@ -99,6 +152,11 @@ def main(root):
     admin_password = private_secret(root / 'ci-admin-password')
     allowed_token = private_secret(root / 'ci-allowed-token')
     denied_token = private_secret(root / 'ci-denied-token')
+    # Explicitly require distinct actual Seerr user browser sessions from
+    # independent, operator-controlled enrolment. Missing sessions STOP the
+    # disposable native runner before its first API call/mutation.
+    allowed_cookie = private_secret(root / 'ci-allowed-seerr-cookie')
+    denied_cookie = private_secret(root / 'ci-denied-seerr-cookie')
     fixture = json.loads((root / 'fixture.json').read_text(encoding='utf-8'))
     allowed_id, denied_id = fixture['allowed'], fixture['denied']
     if allowed_id == denied_id:
@@ -150,21 +208,11 @@ def main(root):
     # A dedicated household instance cannot silently adopt unrelated users,
     # including local, Plex or previously privileged external identities.
     validate_dedicated_household(api, (allowed_id, denied_id))
-    # An ordinary member may manage requests, NOT manage Seerr users/settings.
-    # Use idempotent payloads in this DISPOSABLE negative-authorization check,
-    # so a buggy permission gate does not itself grant dangerous new rights.
-    code, _, _ = request('POST', '/settings/main', key=key, user=allowed['id'],
-                         data={'defaultPermissions': HOUSEHOLD_PERMISSIONS,
-                               'newPlexLogin': False})
-    if code != 403:
-        raise ExperienceError(
-            f'Household request manager changed Seerr settings: HTTP {code}')
-    code, _, _ = request('PUT', f"/user/{allowed['id']}", key=key,
-                         user=allowed['id'],
-                         data={'permissions': HOUSEHOLD_PERMISSIONS})
-    if code != 403:
-        raise ExperienceError(
-            f'Household member gained Seerr user management: HTTP {code}')
+    # Use real browser cookies to establish non-admin permissions, not the
+    # Jellyfin Enhanced global key and a synthetic X-Api-User header.
+    verify_native_household_cookies(
+        request_fn=request, allowed=allowed, denied=denied,
+        allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
     # TEMPORARY DISPOSABLE TEST ONLY: revoke the second trusted member to
     # prove an effective no-request boundary. Production defaults stay 176.
     code, _, _ = request('PUT', f"/user/{denied['id']}", key=key,
@@ -177,8 +225,9 @@ def main(root):
     # No POST to /user/import-from-jellyfin is ever attempted by this runner,
     # including empty payloads. Native permission boundaries are tested using
     # an authenticated non-admin's actual forbidden /request operation.
-    # The actual Seerr backend must refuse denied requests even with a valid
-    # global API key; X-Api-User changes the effective principal.
+    # This tests JE's server-side API-key delegated request path ONLY.
+    # Non-admin browser permissions are established separately with actual
+    # native user cookies above, never inferred from X-Api-User.
     body = {'mediaType': 'movie', 'mediaId': 603}
     code, _, _ = request('POST', '/request', key=key, user=denied['id'], data=body)
     if code != 403:

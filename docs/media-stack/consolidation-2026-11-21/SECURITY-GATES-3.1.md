@@ -43,6 +43,22 @@ stale cookies. This must not be changed before independent security
 review and actual native test evidence. The previous ISSUE-36 cross-user
 admin-session leak remains the primary production security blocker.
 
+## ISSUE-14 native browser-role acceptance correction (2026-11-23)
+
+Earlier real_seerr.py tests used an administrator X-Api-Key combined with
+X-Api-User to claim household member settings/user-management denial.
+That tests only a server-delegated API-key behavior, NOT real user browser
+cookie privileges. The runner now refuses until two distinct, private
+operator-provisioned Seerr connect.sid files are present, verifies each
+cookie via independent /auth/me, requires an admin settings GET denial
+(independent of CSRF), and denied settings/user writes using cookie ONLY,
+no admin API key or X-Api-User. POST/PUT 403 alone could be CSRF rather
+than a permissions decision; native proof still needs that distinction. Synthetic hostile
+responses and static no-delegation tests added, but no actual Seerr native
+cookie test or permission outcome has been run. Positive auto-approval,
+cross-member requests, CSRF and nginx/HA binding remain separate gates.
+ISSUE-110 independent review of session binder is assigned to 3.0.
+
 ## Offline evidence
 
 The 3.1 branch includes host-only identity, roster, Quick Connect,

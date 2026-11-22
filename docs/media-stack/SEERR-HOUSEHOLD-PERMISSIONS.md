@@ -64,6 +64,31 @@ permissions override during POST /user remains true, but no longer requires
 an upstream patch for this household use case. The unresolved requirement
 is **trusted enrolment and per-user SSO**, not atomic zero-permission grants.
 
+## Real-browser user-cookie acceptance prerequisite
+
+The disposable native runner now requires two independently issued,
+owner-approved Seerr user browser session cookies in private 0600 files
+ci-allowed-seerr-cookie and ci-denied-seerr-cookie under its throwaway
+fixture root. They must be generated through legitimate isolated Seerr
+3.5.2 login for pre-enrolled Jellyfin accounts, not fabricated, copied
+from the administrator or borrowed from live HAOS. If absent, the runner
+refuses before any Seerr API request or mutation.
+
+Before accepting the sessions, the native runner checks GET /auth/me
+for each user's Seerr ID, Jellyfin UID and mask176. Using each genuine
+cookie WITHOUT global X-Api-Key or X-Api-User, it checks that an admin-only
+settings GET is denied (independent of CSRF), then attempts idempotent
+settings and user writes and requires denied responses. POST/PUT rejection
+alone could arise from missing CSRF tokens, not insufficient privilege;
+native browser role acceptance must distinguish those explanations.
+Server-side Jellyfin Enhanced API-key delegation is not evidence of
+non-admin browser authority.
+
+These checks currently have only synthetic host tests. Native cookie
+acquisition, positive auto-approval and cross-household request-management,
+CSRF/logout/revocation and HA/nginx remain unverified; no native runner
+approved. Never log or commit browser session cookies.
+
 ## Still STOP-SHIP
 
 All changes here are offline code/fixture policy and documentation only.

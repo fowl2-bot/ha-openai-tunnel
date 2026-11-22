@@ -5,7 +5,11 @@ MEDIA_EXPERIENCE_DISPOSABLE=1. These synthetic tests do not run native Seerr.
 """
 import ast
 import inspect
+import os
+from pathlib import Path
+import tempfile
 import textwrap
+from unittest.mock import patch
 import unittest
 from je_seerr import ExperienceError
 from real_seerr import existing_household_profiles, main as real_native_main
@@ -62,6 +66,40 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
                     and word.value.value is False
                     for word in node.keywords),
                     'Native Seerr runner must never call auto-import apply=True')
+
+    def test_native_browser_authorization_uses_actual_user_cookies_not_api_key(self):
+        source = inspect.getsource(real_native_main)
+        # Operator-supplied distinct user sessions are mandatory even
+        # before the disposable native runner first contacts Seerr.
+        self.assertIn("private_secret(root / 'ci-allowed-seerr-cookie')", source)
+        self.assertIn("private_secret(root / 'ci-denied-seerr-cookie')", source)
+        self.assertIn('verify_native_household_cookies(', source)
+        browser_verify = ast.parse(textwrap.dedent(inspect.getsource(
+            __import__('real_seerr').verify_native_household_cookies)))
+        browser_calls = [
+            node for node in ast.walk(browser_verify)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == 'request_fn'
+        ]
+        self.assertEqual(len(browser_calls), 4)
+        for call in browser_calls:
+            keyword_args = {word.arg for word in call.keywords}
+            self.assertIn('cookie', keyword_args)
+            self.assertNotIn('key', keyword_args)
+            self.assertNotIn('user', keyword_args)
+
+    def test_missing_native_browser_cookies_refuses_before_network(self):
+        with tempfile.TemporaryDirectory(prefix='native-seerr-private-') as directory:
+            root = Path(directory)
+            for key in ('ci-admin-password', 'ci-allowed-token', 'ci-denied-token'):
+                file = root / key
+                file.write_text('fixture-private-secret-never-sent')
+                file.chmod(0o600)
+            with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+                with patch('real_seerr.request') as network:
+                    with self.assertRaisesRegex(ExperienceError, 'Unable to open private secret'):
+                        real_native_main(root)
+                    network.assert_not_called()
 
     def test_two_trusted_household_members_with_no_writes(self):
         seerr = ReadOnlySeerr()

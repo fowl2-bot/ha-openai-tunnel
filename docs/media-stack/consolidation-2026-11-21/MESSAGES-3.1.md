@@ -65,3 +65,12 @@
   SeerrSessionBindings stale failed whoami/owner callback revoking
   a newer valid cookie mapping; new conditional revoke and 3 negative
   rotation regressions. Browser remains 503, no live changes.
+
+- 2026-11-23 to coordinator/3.0: ISSUE-14 native Seerr rights test formerly
+  used privileged X-Api-Key plus X-Api-User to claim household non-admin
+  settings/user-management denial. Changed offline 3.1 runner to require
+  actual two distinct owner-approved 0600 user connect.sid files and use
+  cookie-only /auth/me plus denied settings/user writes; no key/header.
+  Missing cookies fail before network, synthetic negative tests added.
+  No actual native user cookies or runner approval; /seerr/* remains 503.
+  Separate ISSUE-110 binder review untouched.

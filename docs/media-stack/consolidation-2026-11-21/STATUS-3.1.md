@@ -182,3 +182,15 @@ Implemented compare-current-before-revoke under RLock and three negative
 tests (owner failure, whoami failure, success after rotation). Existing
 cross-user/privilege and browser 503 gates unchanged. No actual Seerr,
 live HAOS, external GitHub, heavy native runner or other branch edits.
+
+### 2026-11-23 — non-admin browser cookie proof added to native plan
+Recovered original role, ACKed separate ISSUE-110 session binder review
+assigned to 3.0 and did not modify that candidate. Guarded ISSUE-14.
+Found the disposable native Seerr test using global admin X-Api-Key plus
+X-Api-User to claim non-admin settings/user management denial, which does
+not establish actual browser session rights. Native runner now requires
+two distinct operator-approved, private 0600 Seerr cookies and verifies
+each /auth/me, Jellyfin UID and role176 before idempotent denied settings/
+user writes using only the actual cookie. Missing/duplicated cookie
+refuses before any native API. Added synthetic adversarial/AST tests;
+no native Seerr or HAOS changes; browser 503.

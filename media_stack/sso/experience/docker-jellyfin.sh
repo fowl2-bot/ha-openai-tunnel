@@ -246,11 +246,12 @@ docker exec "$real_seerr" node -e '
 const url="http://127.0.0.1:8096/System/Info/Public";
 fetch(url).then(r=>{console.log("Real Seerr container -> Jellyfin public API: HTTP",r.status);if(r.status!==200)process.exitCode=1})
 .catch(()=>{console.error("Seerr cannot contact Jellyfin public endpoint");process.exitCode=1});'
-# ISSUE-21 safety contract: this phase intentionally FAILS until the
-# throwaway Seerr instance already has both users with permissions NONE.
-# Do not import them with global-default permissions to make this test pass.
+# Household native security acceptance remains intentionally blocked until
+# two trusted independently logged-in users each have Seerr connect.sid
+# cookies in sealed disposable 0600 files. Never substitute a global admin
+# key and X-Api-User for actual user sessions or import arbitrary accounts.
 if ! MEDIA_EXPERIENCE_DISPOSABLE=1 python3 media_stack/sso/experience/real_seerr.py "$root"; then
-  echo 'Seerr NOT ACCEPTED: two pre-enrolled household users with REQUEST/AUTO_APPROVE/MANAGE_REQUESTS missing or mismatched' >&2
+  echo 'Seerr NOT ACCEPTED: verified household rights AND two independently provisioned private user connect.sid cookies required' >&2
   echo 'Real Seerr first-run diagnostics (redacted; no auth cookies in request log)' >&2
   docker logs --tail 90 "$real_seerr" 2>&1 \
     | sed -E 's/(password|apiKey|Token)[":= ]+[^, }]+/\1=[redacted]/Ig' \
