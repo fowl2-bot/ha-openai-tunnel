@@ -6,44 +6,45 @@ Seerr 3.5 `/user/import-from-jellyfin` accepts Jellyfin IDs, but this integratio
 
 Manual remediation: a trusted administrator must provision missing accounts and independently verify each account's Jellyfin ID and zero permissions before enabling any subsequent workflow. Do not assume a global default setting or an import response proves zero-rights creation. Any future automated implementation needs a verified upstream atomic API contract plus native race/partial-failure testing before the fail-closed gate can be removed. No live Seerr, HAOS or client operations were performed.
 
-## Candidate avoiding the import endpoint (UNWIRED; not yet safe for deployment)
+## Source-verified rejection of the local-user workaround (2026-11-22)
 
-Seerr's public API describes POST /user accepting a permissions: 0
-field, and a current-user POST
-/user/:userId/settings/linked-accounts/jellyfin/quickconnect endpoint.
-This suggests creating a separate local Seerr account with an explicit
-zero-rights value in the creation request, then linking it to an
-already-verified, nonadmin Jellyfin identity with Quick Connect. Unlike
-/user/import-from-jellyfin, the intended rights would not depend on the
-global import default. References:
+**REJECTED.** The Seerr 3.5.2 local-user API does *not* honor a per-user
+permissions override on POST /user. Earlier docs/API-schema inference was
+unsafe: a supplied permissions:0 field is discarded.
 
-- https://docs.seerr.dev/api/create-new-user/
-- https://docs.seerr.dev/api/link-jellyfin-emby-account-with-quick-connect/
+Verified directly against official Seerr tag v3.5.2 archive:
 
-**Important limitations:** Public API documentation is not proof that the
-pinned Seerr 3.5.2 implementation applies permissions=0 atomically,
-without changing it on link, that it accepts a server-issued Quick Connect
-secret through this route, or that a temporary local user session can
-link the target Jellyfin account. An implementation ignoring the explicit
-permission value could still create a privileged record under a changed
-global default. An interrupted flow may leave a local-only account.
-These failure cases are release blockers, not auto-remediable errors.
+- URL: https://codeload.github.com/seerr-team/seerr/tar.gz/refs/tags/v3.5.2
+- Measured SHA-256 of the downloaded source archive:
+  d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12
+- server/routes/user/index.ts lines 171–226: POST /user uses
+  permissions: settings.main.defaultPermissions, **not req.body.permissions**.
+  The creation handler saves the User with that value.
+- server/entity/User.ts line 107: database model has default permissions=0;
+  this does not help because the route explicitly substitutes current global
+  defaults before saving.
+- server/routes/user/usersettings.ts lines 538–600: authenticated
+  current-user Jellyfin Quick Connect account linking can update the linked
+  Jellyfin ID, but never changes permissions; this *linking step alone*
+  remains a candidate after independent safe account provisioning.
+- server/routes/auth.ts lines 786–810: login for an unmatched Jellyfin
+  identity creates a new Seerr user with global default permissions if
+  newPlexLogin is enabled; keep it disabled.
 
-experience/seerr_local_link_candidate.py is a pure, unused offline
-candidate exercising a fail-closed local-create/owner-bound Quick Connect
-sequence. It never imports from Jellyfin; uses deterministic synthetic
-@example.invalid email and an in-memory random password; refuses
-pre-existing unlinked/replayed accounts rather than blindly adopting
-them; verifies zero rights independently on creation and again after
-link; asserts the local actor's session identity and logout. Adversarial
-tests check mismatched users, privileges, failed links, orphan retries,
-and settings. No production path imports it. The existing real_seerr.py
-still requires independent pre-provisioning and the browser remains 503.
+The prior unwired seerr_local_link_candidate.py (assuming permissions:0 on
+POST /user) and its nine mocked tests were removed as misleading. A
+follow-up PUT /user/:id permissions:0 after creation is also insufficient:
+there would be a window with default grants. Never re-enable it.
 
-Before implementing any actual native write path, inspect/reproduce the
-exact pinned v3.5.2 source and test the explicit zero-rights creation
-semantics, current-user account-link authorization, logout/session
-revocation, changes to defaults during create/link, duplicate partial
-records, crash/restart, and privilege consistency through two real users
-in an isolated fixture. A post-create permission check alone is not a
-sufficient security guarantee.
+**Potentially safe disposable test-only route:** a genuinely exclusive,
+fresh, isolated Seerr fixture with no concurrent administrative writers could
+set defaultPermissions=0, create two local test users via POST /user, and
+independently verify their persisted zero rights before linking Jellyfin
+accounts. This is an *external exclusivity precondition*, NOT a source-proven
+atomic per-user API, and must never be offered as live automated onboarding.
+A confirmed native fixture and separate independent security review are still
+required. In production, pre-provision only under a trusted maintenance
+boundary or after an upstream atomic-zero-rights contract is implemented.
+
+The runnable real_seerr.py smoke remains read-only for account creation,
+refusing missing zero-rights users. The HA Seerr browser remains HTTP 503.

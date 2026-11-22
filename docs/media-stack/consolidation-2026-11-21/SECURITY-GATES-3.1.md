@@ -122,3 +122,22 @@ is a known blocker, not evidence of passed native acceptance. A verified
 trusted pre-provisioning fixture or proven atomic creation contract is
 required; never restore risky global-default import simply to pass CI.
 Offline adversarial tests cover the prerequisite. Browser /seerr/* still 503.
+
+### Source-verified v3.5.2 blocker: POST /user ignores explicit permissions
+
+On 2026-11-22 the exact official v3.5.2 source tarball was retrieved from
+codeload.github.com and SHA256 measured as
+d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
+server/routes/user/index.ts POST /user persists **global**
+settings.main.defaultPermissions irrespective of any caller-supplied
+permissions:0. The proposed local-create workaround is **REJECTED** and its
+unwired code/tests removed. The Quick Connect current-user link in
+server/routes/user/usersettings.ts does preserve existing permissions and
+remains available only after independent safely provisioned accounts exist.
+See docs/media-stack/ISSUE-21-SEERR-ATOMIC.md for source line references.
+
+The real Seerr Docker script still intentionally fails pre-provisioning
+without two independently verified zero-rights users; no Seerr browser or
+native release acceptance was obtained. Native test-only *exclusive fixture*
+preprovisioning is possible to investigate but should not be described as
+source-level atomicity, nor enabled for shared or production Seerr.

@@ -60,3 +60,15 @@ specified zero-rights user creation, but pinned native Seerr 3.5.2 must
 prove that explicit permissions=0 is enforced on insert and linking
 does not alter rights. Test mocks are not such proof. Native runner,
 browser 503 and no-auto-import gate remain unchanged.
+
+### 2026-11-22 source verification corrects prior candidate
+Downloaded and inspected exact official Seerr tag v3.5.2 archive SHA256
+d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
+POST /user in server/routes/user/index.ts ignores body.permissions:0 and
+sets permissions to global settings.main.defaultPermissions. Prior
+local-create-then-link candidate is NOT safe and was removed, with
+nine synthetic tests removed. Current-user Jellyfin QC link itself does
+not grant rights, so may be used after separately trusted provisioning.
+No current production per-user zero-rights atomic create API is established.
+The built-in native runner and Seerr browser 503 remain untouched. Source
+was read in a temporary owned-worktree directory and discarded afterward.

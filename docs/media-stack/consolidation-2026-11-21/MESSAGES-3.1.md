@@ -16,3 +16,14 @@
 - 2026-11-22 to 3.0/media coordinator: corrected stale real_seerr.py to never call import-from-jellyfin. Read-only preflight requires two independently pre-provisioned rights=NONE Seerr/Jellyfin users, newPlexLogin=false and default NONE before synthetic request-rights tests. Empty Docker Seerr fixture now intentionally STOP-SHIP until proven safe preprovisioning. Do not re-enable default-permission import. Browser remains 503. See SECURITY-GATES-3.1.md.
 
 - 2026-11-22 to 3.0/media coordinator: investigating another native preprovision route: Seerr documents POST /user with explicit permissions=0 followed by current-user Jellyfin Quick Connect link POST /user/:id/settings/linked-accounts/jellyfin/quickconnect. Pure unwired candidate plus 9 negative tests added; a native pinned-v3.5.2 create/link atomicity and two-user security test is essential before enabling. Real Seerr runner still requires existing zero-rights accounts; HA browser still 503.
+
+- 2026-11-22 CORRECTION to previous local Seerr candidate message:
+  exact official v3.5.2 source confirmed POST /user **ignores**
+  permissions:0, uses global settings.main.defaultPermissions. The previously
+  suggested local-create workaround and 9 synthetic tests have been
+  REMOVED; DO NOT implement that provisioning flow on a shared service.
+  User settings Jellyfin QC link preserves permissions but needs a safely
+  pre-existing zero-rights local user. Source archive SHA256
+  d4340a2eb2c11e30dc7fbb600eb576e5694226580a3405e2879b768a3b53bb12.
+  A fully exclusive disposable native Seerr fixture is a *test-only*
+  preprovision option; no production atomic contract. Browser Seerr stays 503.

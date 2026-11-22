@@ -3,9 +3,12 @@
 The real integration runner must never write Seerr accounts, even under
 MEDIA_EXPERIENCE_DISPOSABLE=1. These synthetic tests do not run native Seerr.
 """
+import ast
+import inspect
+import textwrap
 import unittest
 from je_seerr import ExperienceError
-from real_seerr import existing_zero_rights_profiles
+from real_seerr import existing_zero_rights_profiles, main as real_native_main
 from test_profile_seerr import fixture, jellyfin, UID_A, UID_B
 
 
@@ -36,6 +39,29 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
         return existing_zero_rights_profiles(
             fixture(), jellyfin=jf, seerr=seerr,
             allowed_id=allowed, denied_id=denied)
+
+    def test_real_native_runner_never_creates_seerr_users_or_reenables_import(self):
+        # Preserve source-backed ISSUE-21 safety. Seerr v3.5.2 POST /user
+        # ignores req.body.permissions and reads mutable global defaults;
+        # /user/import-from-jellyfin uses the same unsafe default.
+        tree = ast.parse(textwrap.dedent(inspect.getsource(real_native_main)))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == 'request':
+                if len(node.args) < 2:
+                    continue
+                method, path = node.args[:2]
+                if (isinstance(method, ast.Constant) and method.value == 'POST'
+                        and isinstance(path, ast.Constant) and
+                        path.value in ('/user', '/user/import-from-jellyfin')):
+                    self.fail('Native Seerr runner writes accounts through non-atomic endpoint')
+            if isinstance(node.func, ast.Name) and node.func.id == 'link_profiles':
+                self.assertTrue(any(
+                    word.arg == 'apply' and isinstance(word.value, ast.Constant)
+                    and word.value.value is False
+                    for word in node.keywords),
+                    'Native Seerr runner must never call auto-import apply=True')
 
     def test_exact_two_users_preprovisioned_none_with_no_writes(self):
         seerr = ReadOnlySeerr()
