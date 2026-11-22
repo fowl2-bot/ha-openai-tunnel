@@ -234,3 +234,32 @@ repro and explicit STOP-SHIP limitations in
 needed stable listener readiness; a distinct fixture verified error-response
 HTML handling. Clean actual native run succeeds. Webkit, Web SSO and Seerr
 are **not** thereby approved; Seerr browser still uses shared admin.
+
+### ISSUE-43 native JE source-pinned runtime — 2026-11-22 21:34 AEDT
+
+At clean 3.0 HEAD `025842c9bca26e33ff0b89fe440d5af408d043b3`,
+received/acked dedicated Media3 coordinator message: ISSUE-12 independent
+safety source review DONE; ISSUE-20/35/38 REVIEW. 3.1 had advanced Seerr
+shared-admin access to fail-closed HTTP503 and source-only unenabled
+per-user Quick Connect/cookie prototype; exact-head native Seerr/nginx still
+unrun. The offline DawnHA runner has pinned Jellyfin 12.4+JE+TheIntroDB and
+~4GB RAM, but no Docker, Nix, Node, nginx or native Seerr 3.5.2.
+
+Sent coordinator exact runner limitation and existing `real_seerr.py`
+incompatibility with ISSUE-21's pre-import fail-closed restriction. Bounded
+Rhizome intake ISSUE-43, claimed via own 3.0 role and guarded owned worktree.
+Added `media_stack/plugins/native_je_acceptance.py` to stage both local SHA
+pinned bundles with existing reviewed atomic installer in unique disposable
+fixture. Added `media_stack/plugins/native_je_probe.py` to test real native
+Jellyfin 12.4 JE admin config with synthetic loopback-only Seerr secret, two
+separate non-admin Quick Connect accounts, protected admin config, empty
+viewer private-config, safe public bootstrap/config, no ordinary Seerr roster
+access, five forbidden JS asset paths, secure on-disk XML permissions and
+both plugin loads across clean first boot/restart. Actual native tests passed,
+plugin integrity verified, no Internet egress or live HAOS/user/device changes.
+Fixture: `/data/workspace/.media-30-native/native-intro-issue43-je-dual-3`.
+
+Reproducible commands + explicit unsupported release gates are recorded in
+`media_stack/NATIVE-JE-ACCEPTANCE.md`. No origin/main/release or schedules;
+worker branch stays sole owned. Still STOP-SHIP on Nix six-service,
+real Seerr, Reco+, HA Web SSO and client acceptance.

@@ -84,3 +84,15 @@ isolation passed. Reproducible script + exact endpoints/limitations:
 This is **not** HA Web SSO/nginx/Seerr, real client UI, or six-service Nix
 acceptance; independent 3.1 review found its Seerr shared-admin browser
 login violates per-household identity. **STOP-SHIP unchanged.**
+
+## ISSUE-43 isolated native Jellyfin Enhanced server-only privacy — 2026-11-22
+
+Real Jellyfin **12.4.0** loaded reviewed/pinned JE **12.16.0.0** and
+TheIntroDB **1.3.1.0** on native first boot and clean restart. Two separate
+non-admin Quick Connect principals could not read JE administrator config or
+Seerr roster; private-config was `{}`, synthetic key absent from public-config
+and bootstrap, all five browser JS asset paths returned 404, JE XML mode 0600.
+A synthetic loopback Seerr API key was saved only into disposable admin config;
+no real Seerr backend/SSO was run. Reproduction and limits:
+`media_stack/NATIVE-JE-ACCEPTANCE.md`. Full native Seerr/nginx, Reco+ installable
+and six-service Nix preview remain **STOP-SHIP**.
