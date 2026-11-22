@@ -153,6 +153,8 @@ def start_probe(verify_restart=False):
                     digest_file.write(expected_digest)
                 digest_path.chmod(0o600)
             print('JE_ADMIN_PRIVATE_CONFIG_PERSISTED_PASS', name, flush=True)
+            denial_receipts = []  # redacted native HTTP result codes only
+            asset_receipts = []
             for label, token in (('A', a), ('B', b)):
                 denied, _ = api('GET', '/Plugins/' + je_id + '/Configuration',
                                 token=token, device='je-review-user-' + label.lower())
@@ -189,6 +191,14 @@ def start_probe(verify_restart=False):
                 if expect('GET', privileged_path, token=admin) != cfg:
                     raise AssertionError('JE privileged settings changed after nonadmin PUT ' + label)
                 print('JE_NONADMIN_CONFIG_PUT_NO_MUTATION', label, put_code, flush=True)
+                denial_receipts.append({
+                    'actor': label,
+                    'method': 'POST', 'http_status': write_code,
+                    'admin_readback_unchanged': True,
+                    'secondary_method': 'PUT', 'secondary_http_status': put_code,
+                    'secondary_method_supported': put_code != 405,
+                    'admin_readback_after_secondary_unchanged': True,
+                })
                 private = checked_public_json('/JellyfinEnhanced/private-config', token, synthetic_key)
                 if private != {}:
                     raise AssertionError('JE private-config contains nonadmin fields')
@@ -213,6 +223,9 @@ def start_probe(verify_restart=False):
                         raise AssertionError('JE browser asset exposed to ' + viewer + ': ' + endpoint)
                     if viewer == 'admin' and code != 404:
                         raise AssertionError('JE admin browser route expected 404: ' + endpoint)
+                    asset_receipts.append({
+                        'asset': endpoint, 'actor': viewer, 'http_status': code,
+                    })
             file = data / 'plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml'
             if not file.is_file() or file.is_symlink() or file.stat().st_mode & 0o077:
                 raise AssertionError('native JE plugin XML secrets were readable by other UIDs')
@@ -238,6 +251,48 @@ def start_probe(verify_restart=False):
                      'Loaded plugin: TheIntroDB 1.3.1.0', 'Startup complete'):
         if expected not in logs:
             raise AssertionError('native Jellyfin failed source-pinned plugin load: ' + expected)
+    # This is a genuine API-client receipt written only after BOTH users'
+    # negative HTTP checks and native startup proof have passed. It records
+    # no password, bearer, Seerr key, cookie, UUID, URL or HTTP body.
+    if len(denial_receipts) != 2 or [entry['actor'] for entry in denial_receipts] != ['A', 'B']:
+        raise AssertionError('missing one native JE principal receipt')
+    if len(asset_receipts) != 5 * 4:
+        raise AssertionError('missing native JE asset privacy checks')
+    redacted = {
+        'schema': 'media-stack-je-denial-v1', 'stage': name,
+        'source_file_sha256': hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest(),
+        'server_version': '12.4.0', 'je_version': '12.16.0.0',
+        'theintrodb_version': '1.3.1.0',
+        'synthetic_policy_sha256': expected_digest,
+        'two_distinct_native_nonadmin_quickconnect_sessions': True,
+        'nonadmin_configuration_writes': denial_receipts,
+        'js_asset_denials': asset_receipts,
+        'both_plugins_loaded_and_started': True,
+        'private_xml_mode_restricted': True,
+    }
+    receipt_path = ROOT / ('je-' + name + '-denials.redacted.json')
+    if receipt_path.exists() or receipt_path.is_symlink():
+        raise AssertionError('refusing to overwrite native JE evidence receipt')
+    if verify_restart:
+        prior = ROOT / 'je-initial-denials.redacted.json'
+        if not prior.is_file() or prior.is_symlink() or prior.stat().st_mode & 0o077:
+            raise AssertionError('no private initial native JE receipt to compare')
+        earlier = json.loads(prior.read_text())
+        if (earlier.get('schema') != redacted['schema'] or
+                earlier.get('stage') != 'initial' or
+                earlier.get('synthetic_policy_sha256') != expected_digest or
+                earlier.get('nonadmin_configuration_writes') != denial_receipts or
+                earlier.get('source_file_sha256') != redacted['source_file_sha256']):
+            raise AssertionError('native restart receipt disagrees with prior A/B results')
+    receipt_bytes = (json.dumps(redacted, indent=2, sort_keys=True) + '\n').encode()
+    fd = os.open(receipt_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY |
+                 getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'wb') as evidence:
+        evidence.write(receipt_bytes)
+    if receipt_path.stat().st_mode & 0o077:
+        raise AssertionError('redacted native receipt is not private')
+    print('JE_NATIVE_REDACTED_DENIAL_RECEIPT_PASS', name,
+          'sha256=' + hashlib.sha256(receipt_bytes).hexdigest(), flush=True)
     print('JE_NATIVE_BOTH_PINNED_PLUGINS_STARTUP_PASS', name, 'exit=', server.returncode, flush=True)
 
 

@@ -299,3 +299,40 @@ stage plugin bundle integrity passed. Reviewer can reproduce using existing
 `media_stack/NATIVE-JE-ACCEPTANCE.md` and full test outputs in disposable
 fixture, without needing the original user secrets. Release remains STOP-SHIP
 pending independent source review and full six-service/browser acceptance.
+
+
+### ISSUE-43 reviewer evidence follow-up — 2026-11-22 23:06 AEDT
+
+Recovered existing original Media3.0 logical chat at clean pushed own branch
+`165f7497052887bd6b5b3f0e1dba68751270f1a5`. A permitted independent
+Rhizome reviewer examined the source and retained JE XML/Jellyfin plugin
+startup logs, requested changes solely because A/B actual HTTP status codes
+had not been saved as inspectable client receipts. ISSUE-43 returned to
+READY, legitimately reclaimed with guarded own 3.0 worktree. Initial and
+restarted REAL native Jellyfin12.4/Jellyfin Enhanced12.16/TheIntroDB1.3
+`unshare -Urn` fixture ran without Internet egress; two separate nonadmin
+QuickConnect accounts each POSTed a synthetic malicious plugin-config
+payload: **A/B HTTP403**, admin readback unchanged; PUT **405 unsupported**;
+security-sensitive policy still equal after restart. No live Seerr or HAOS.
+
+Added exclusive 0600 redacted per-phase JSON native HTTP receipts, and 0600
+tee-captured client stdout, to private fixture
+`/data/workspace/.media-30-native/native-intro-issue43-redacted-evidence-20261122`;
+no bearer tokens, user UUIDs, secret values or credentials stored in receipt.
+Added `native_je_receipt_verify.py` for read-only source-hash, native stdout,
+plugin boot and 12-field policy hash consistency checks. Initial receipt
+SHA256 `6881f8bcafbf2d5a91e3324f814d802a2301dd78ee235c4739d0e2c8bbeaf71e`;
+restart `bb4e10faa9700fd6499c987011ddefd0908a725a6ddf13957f944255435ea1bf`.
+The read-only verifier was run via Rhizome `agent_session.py test`, exit 0,
+durable private stdout SHA256 `c6d99a314232408f93fbc17d39a627c87e676bddf5e1e3b81985a8b3d0d898ac`.
+Repro and exact receipt hashes are documented in
+`media_stack/NATIVE-JE-ACCEPTANCE.md`. Distinguish authored test evidence from
+independent external attestation; native review still pending.
+
+Meta and Media3 coordinator relayed explicit USER prohibition on dead
+GitHub `fowl2-bot` (no gh auth, API, origin push, Actions, hosted test runner or
+recovery) and no heavy DawnHA/WSL builds without separate approval. This work
+used exclusively existing DawnHA local native fixture and Rhizome/Git. Seerr
+v3.5.2 local account creation ignores requested zero permissions, so 3.1
+withdrew that unsafe candidate and remains 503 fail-closed. Full Nix/Seerr,
+nginx, WebKit, iOS/TV, backup/rollback preview remains STOP-SHIP.

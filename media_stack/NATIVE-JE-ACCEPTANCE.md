@@ -73,12 +73,50 @@ export MEDIA_STACK_NATIVE_INTRO_FIXTURE=/data/workspace/.media-30-native/native-
 export MEDIA_STACK_NATIVE_JELLYFIN=/data/workspace/.media-30-native/distribution/jellyfin/jellyfin
 export MEDIA_STACK_NATIVE_FFMPEG=/data/workspace/.media-30-native/ffmpeg/ffmpeg
 export MEDIA_STACK_NATIVE_LIBS=/data/workspace/.media-30-native/libs/usr/lib/x86_64-linux-gnu
+umask 077
 python3 media_stack/plugins/native_je_acceptance.py setup
 unshare -Urn python3 media_stack/plugins/native_intro_segment_probe.py bootstrap
-unshare -Urn python3 media_stack/plugins/native_je_probe.py test
-unshare -Urn python3 media_stack/plugins/native_je_probe.py verify-restart
+unshare -Urn python3 media_stack/plugins/native_je_probe.py test | tee "$MEDIA_STACK_NATIVE_INTRO_FIXTURE/je-initial-client.stdout.log"
+unshare -Urn python3 media_stack/plugins/native_je_probe.py verify-restart | tee "$MEDIA_STACK_NATIVE_INTRO_FIXTURE/je-restart-client.stdout.log"
 python3 media_stack/plugins/native_je_acceptance.py verify
+python3 media_stack/plugins/native_je_receipt_verify.py
 ```
+
+## Independently inspectable native HTTP receipts — ISSUE-43 follow-up
+
+The independent reviewer found that the previous native A/B POST=403
+results existed in chat/issue summaries, **not in saved client-status
+artifacts**. The follow-up genuinely reran both native Jellyfin 12.4 phases
+in a **fresh** no-egress fixture:
+
+`/data/workspace/.media-30-native/native-intro-issue43-redacted-evidence-20261122`
+
+Each phase now creates a mode **0600**, exclusive (no-overwrite), redacted
+`je-{initial,restart}-denials.redacted.json` **after** all tests and native
+startup-log checks succeed. The JSON contains only actor labels A/B, HTTP
+POST/PUT status codes, full admin-readback-unchanged booleans, 20 JS asset
+negative status codes, source SHA256, the synthetic policy SHA256 and pinned
+plugin versions. **No** passwords, private config contents, Seerr API keys,
+session tokens, user UUIDs or cookies are written to the receipt. Captured
+redacted per-phase stdout is also 0600. SHA256 from the completed native run:
+
+| Evidence (fixture-local) | SHA256 |
+| --- | --- |
+| `je-initial-denials.redacted.json` | `6881f8bcafbf2d5a91e3324f814d802a2301dd78ee235c4739d0e2c8bbeaf71e` |
+| `je-restart-denials.redacted.json` | `bb4e10faa9700fd6499c987011ddefd0908a725a6ddf13957f944255435ea1bf` |
+| `je-initial-client.stdout.log` | `6225a690acbc251b56d78137bf5fe3c8ada0fd2b5c82f40c60aa1167ccee622f` |
+| `je-restart-client.stdout.log` | `fb41d0bcb3d2c66b952a7ec29b898aafd56bd513bff883f0debddf46acbe9edf` |
+
+The separate **read-only** `native_je_receipt_verify.py` checks restricted
+permissions, schema whitelist, source-file SHA256, two distinct real A/B
+statuses, all 20 JS routes, captured stdout markers, actual native Jellyfin
+startup logs with both source-pinned plugins and the identical
+security-sensitive policy digest across reboot. It returned
+`JE_TWO_PHASE_PRIVATE_RECEIPTS_AND_RESTART_POLICY_PASS`; Rhizome's
+`agent_session.py test` durably recorded its return code **0**, command hash
+and stdout SHA256. This corroborates the native test's own report, but is
+**not cryptographic attestation by an external observer**; the authorised
+independent reviewer must still assess the evidence.
 
 ## Exclusions — STILL STOP-SHIP
 

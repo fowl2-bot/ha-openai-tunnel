@@ -107,3 +107,18 @@ mutation. All 12 security-sensitive JE fields (including key and flags) had
 identical SHA256 digests across restart; anonymous/nonadmin/admin probes of
 all five JS asset paths found no successful payload. Independent re-review
 still pending; Seerr and full-stack gates unchanged.
+
+
+### ISSUE-43 redacted native HTTP verification receipts — 2026-11-22 23:06 AEDT
+
+Reviewer requested saved native client HTTP-status proof, not source or
+logic changes. A fresh private `unshare -Urn` Jellyfin12.4/JE12.16/TheIntroDB
+first-boot + restart wrote **0600 redacted A/B POST403, PUT405** JSON
+receipts and 0600 client stdout, plus startup logs. The read-only verification
+script confirms both A/B denied, no full admin-config mutation, same 12-field
+policy digest across process restart, all 20 JS endpoint checks and both
+pinned native plugin loads. Receipt SHA256 and exact reproduction in
+`media_stack/NATIVE-JE-ACCEPTANCE.md`; Rhizome `agent_session.py test` exit 0.
+These are independently inspectable **source/test-produced** receipts, not
+external attestations or permission to run Seerr. An independent review is
+still required. No GitHub runner, live HAOS, Nix build, client or release.
