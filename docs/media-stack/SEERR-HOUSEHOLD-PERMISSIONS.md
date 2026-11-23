@@ -84,6 +84,31 @@ native browser role acceptance must distinguish those explanations.
 Server-side Jellyfin Enhanced API-key delegation is not evidence of
 non-admin browser authority.
 
+### Positive household rights fixture (UNRUN)
+
+The disposable native runner also has an explicit **positive** test using
+the two already-verified, distinct *non-admin* Seerr cookies, before it
+temporarily revokes the second test user:
+
+1. The first household user requests one additional test movie (TMDB 680)
+   with a direct POST /request. Native Seerr must return HTTP 201,
+   status=2 APPROVED, and requestedBy.id equal to that user's Seerr ID.
+2. The second household user, still with exact role 176, must see the
+   first user's created request via GET /request?take=20.
+3. The second user's POST /request/{id}/approve must reach the
+   MANAGE_REQUESTS route and return HTTP 409, because the first
+   user's auto-approved request cannot be approved twice. This
+   operation must not transition or download any pending content.
+
+The source contract is documented in the official Seerr API:
+https://docs.seerr.dev/api/create-new-request/
+https://docs.seerr.dev/api/get-all-requests/
+https://docs.seerr.dev/api/update-a-requests-status/
+Checked 2026-11-23; behavior is still unverified against the pinned
+3.5.2 container. The native fixture must be disposable, have no
+Sonarr/Radarr service connections, and contain no real household user
+credentials. Missing real user cookies fail before first network call.
+
 These checks currently have only synthetic host tests. Native cookie
 acquisition, positive auto-approval and cross-household request-management,
 CSRF/logout/revocation and HA/nginx remain unverified; no native runner

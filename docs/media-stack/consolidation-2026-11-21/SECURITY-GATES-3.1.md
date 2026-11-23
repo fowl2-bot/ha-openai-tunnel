@@ -158,3 +158,20 @@ was made to the ISSUE-110 approved binder. Backend state can still
 change after the last read: production requires server-side account
 revocation/event delivery and real HA nginx ingress/cookie/CSRF tests.
 The Seerr browser remains HTTP 503; this wrapper remains UNWIRED.
+
+## Disposable native positive request-role acceptance (2026-11-23)
+
+A trusted household mask176 must be tested for *positive* AUTO_APPROVE
+and MANAGE_REQUESTS, not just negative Admin/Manage Users denial. The
+unrun real_seerr.py disposable native fixture now requires genuine
+operator-provisioned Alice/Bob connect.sid cookies (as before), then
+Alice requests a separate fixture movie (TMDB 680), checks native
+201 / approved status=2 and request ownership, Bob lists Alice's
+request using his own cookie, and Bob reaches the approve route on
+that already-approved request, expected 409. Both cookies are sent
+directly, without X-Api-Key/X-Api-User. No Sonarr/Radarr endpoint is
+configured, and no HAOS or household credentials are used.
+The check runs before temporary revocation of the second fixture user.
+The official Seerr REST API documents the endpoints but actual pinned
+Seerr 3.5.2 native results remain NOT RUN. Pending-state cross-user
+mutations and CSRF are still separate release acceptance gates.

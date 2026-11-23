@@ -237,3 +237,17 @@ Four deterministic negative tests cover mutation/HA transfer/outage
 during Seerr whoami and stale failure after newer cookie rotation.
 No edits to source-approved binder. Browser /seerr/* still HTTP503,
 native Seerr and full release remain STOP-SHIP.
+
+### 2026-11-23 — ISSUE14 positive household request-role native plan
+Resumed same 3.1 chat through orch, no blocking mail, owned branch
+ee4d660 clean. Native acceptance previously checked only that two
+non-admin Seerr user cookies could not read/write admin settings/user
+accounts; it did not establish the explicitly approved AUTO_APPROVE
+and MANAGE_REQUESTS positive actions. Official Seerr API confirms
+POST /request auto-approval semantics, GET /request cross-user
+visibility, and POST /request/{id}/approve conflict on already
+approved requests. Added a second disposable-only cookie-authenticated
+native positive role test after independently checking Alice and
+Bob's exact user cookies and BEFORE revoking Bob; new synthetic
+negative host tests. No native Seerr/HAOS, Docker, GH, browser,
+actual household credentials or content operation executed.

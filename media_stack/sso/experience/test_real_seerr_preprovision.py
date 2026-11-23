@@ -74,6 +74,11 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
         self.assertIn("private_secret(root / 'ci-allowed-seerr-cookie')", source)
         self.assertIn("private_secret(root / 'ci-denied-seerr-cookie')", source)
         self.assertIn('verify_native_household_cookies(', source)
+        self.assertIn('verify_native_household_request_rights(', source)
+        self.assertLess(source.index('verify_native_household_cookies('),
+                        source.index('verify_native_household_request_rights('))
+        self.assertLess(source.index('verify_native_household_request_rights('),
+                        source.index("data={'permissions': 0}"))
         browser_verify = ast.parse(textwrap.dedent(inspect.getsource(
             __import__('real_seerr').verify_native_household_cookies)))
         browser_calls = [

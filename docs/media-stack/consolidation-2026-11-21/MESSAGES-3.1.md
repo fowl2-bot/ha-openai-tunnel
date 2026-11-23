@@ -98,3 +98,12 @@
   Four deterministic negative tests for late identity drift and
   same-person new-cookie preservation. Binder untouched; no nginx,
   real Seerr/CSRF or HAOS. Ingress remains HTTP503.
+
+- 2026-11-23 via orch to 3.0/media coordinator: new UNRUN native
+  positive Seerr role176 fixture with two distinct actual user cookies:
+  Alice POST /request expects 201 APPROVED status2, Bob GET /request
+  must see Alice's request, Bob tries approve already-approved request
+  and must get 409 (permission gate passes, invalid state rejected).
+  No admin key, no guest import, no configured download services;
+  synthetic offline tests only. Existing native/genuine user cookie
+  approval and HA/nginx/CSRF remain STOP-SHIP.

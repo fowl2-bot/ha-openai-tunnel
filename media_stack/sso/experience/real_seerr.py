@@ -145,6 +145,60 @@ def verify_native_household_cookies(*, request_fn, allowed, denied,
     return True
 
 
+def verify_native_household_request_rights(*, request_fn, allowed, denied,
+                                           allowed_cookie, denied_cookie,
+                                           media_id=680):
+    """Disposable-only native positive household request/management proof.
+
+    Caller MUST first run verify_native_household_cookies and ensure the
+    fixture is fresh with no Radarr/Sonarr automation configured. A's
+    genuine cookie creates one approved synthetic movie request; B's
+    genuine cookie must see A's request and pass MANAGE_REQUESTS route
+    authorization while correctly rejecting re-approval of an already
+    approved request (409). Never call with live profiles or content.
+    """
+    if (type(media_id) is not int or media_id <= 0 or
+            type(allowed.get('id')) is not int or allowed['id'] <= 0 or
+            type(denied.get('id')) is not int or denied['id'] <= 0 or
+            allowed['id'] == denied['id']):
+        raise ExperienceError('Invalid disposable household request fixture')
+    code, created, _ = request_fn(
+        'POST', '/request', cookie=allowed_cookie,
+        data={'mediaType': 'movie', 'mediaId': media_id, 'is4k': False})
+    require(code, (201,), 'Household member native auto-approved request creation')
+    if (not isinstance(created, dict) or
+            type(created.get('id')) is not int or created['id'] <= 0 or
+            type(created.get('status')) is not int or created['status'] != 2 or
+            not isinstance(created.get('requestedBy'), dict) or
+            created['requestedBy'].get('id') != allowed['id']):
+        raise ExperienceError('Native household request not auto-approved by creator')
+    request_id = created['id']
+
+    # A MANAGE_REQUESTS member must see another user's requests, whereas a
+    # normal REQUEST-only member sees only their own. No key or user header.
+    code, listing, _ = request_fn('GET', '/request?take=20',
+                                  cookie=denied_cookie)
+    require(code, (200,), 'Household manager viewing other user requests')
+    if (not isinstance(listing, dict) or
+            not isinstance(listing.get('results'), list) or
+            not any(isinstance(item, dict) and
+                    item.get('id') == request_id and
+                    isinstance(item.get('requestedBy'), dict) and
+                    item['requestedBy'].get('id') == allowed['id']
+                    for item in listing['results'])):
+        raise ExperienceError('Household manager cannot see another member request')
+
+    # An already-approved request cannot be approved twice. Seerr's
+    # MANAGE_REQUESTS gate should authorize B, then reject the invalid
+    # state transition (409). No download/service side effects desired.
+    code, _, _ = request_fn(
+        'POST', f'/request/{request_id}/approve', cookie=denied_cookie)
+    if code != 409:
+        raise ExperienceError('Household manager authorization or request state unsafe')
+    return {'request_id': request_id, 'auto_approved': True,
+            'other_member_management_checked': True}
+
+
 def main(root):
     if os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
         raise ExperienceError('Real Seerr integration requires disposable-only CI')
@@ -211,6 +265,13 @@ def main(root):
     # Use real browser cookies to establish non-admin permissions, not the
     # Jellyfin Enhanced global key and a synthetic X-Api-User header.
     verify_native_household_cookies(
+        request_fn=request, allowed=allowed, denied=denied,
+        allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
+    # Native positive role176 acceptance must use both independently
+    # verified NON-ADMIN browser cookies. The fixture contains no
+    # Sonarr/Radarr connections; this requests one additional known
+    # disposable TMDB title, not any real household title.
+    verify_native_household_request_rights(
         request_fn=request, allowed=allowed, denied=denied,
         allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
     # TEMPORARY DISPOSABLE TEST ONLY: revoke the second trusted member to
