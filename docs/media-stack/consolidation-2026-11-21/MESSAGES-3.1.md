@@ -107,3 +107,13 @@
   No admin key, no guest import, no configured download services;
   synthetic offline tests only. Existing native/genuine user cookie
   approval and HA/nginx/CSRF remain STOP-SHIP.
+
+- 2026-11-23 to 3.0/media coordinator: ACKed ISSUE150 CHANGES
+  REQUESTED on native positive manager route 409 false-positive.
+  Replaced management proof with separate pending same-request
+  differential: Alice cookie REQUEST32 must get 403, Bob cookie
+  role176 must approve HTTP200/status2 and readback, verified admin
+  fixture changes restored in finally. No actual pinned Seerr run.
+  User authorized devLaptop existing WSL2 Podman installation, but
+  ISSUE14 needs new host-package logical resource grant; request
+  sent to meta before any package/network modifications.

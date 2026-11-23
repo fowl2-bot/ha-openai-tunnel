@@ -7,7 +7,8 @@ import unittest
 
 from je_seerr import ExperienceError
 from real_seerr import (verify_native_household_cookies,
-                        verify_native_household_request_rights)
+                        verify_native_household_request_rights,
+                        verify_native_pending_management)
 from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 
 
@@ -148,7 +149,8 @@ class NativeHouseholdRequestRightsTests(unittest.TestCase):
         evidence = self.verify()
         self.assertEqual(evidence['request_id'], 91)
         self.assertTrue(evidence['auto_approved'])
-        self.assertTrue(evidence['other_member_management_checked'])
+        self.assertTrue(evidence['other_member_visibility_checked'])
+        self.assertFalse(evidence['management_authorization_checked'])
         self.assertEqual(
             [(method, path, cookie) for method, path, cookie, _ in self.calls],
             [('POST', '/request', SID_A),
@@ -200,6 +202,133 @@ class NativeHouseholdRequestRightsTests(unittest.TestCase):
             args.update(overrides)
             with self.subTest(overrides=overrides), self.assertRaises(ExperienceError):
                 verify_native_household_request_rights(**args)
+            self.assertEqual(self.calls, [])
+
+
+class NativePendingManagerDifferentialTests(unittest.TestCase):
+    """Source-only simulation; pinned Seerr 3.5.2 native acceptance UNRUN."""
+    def setUp(self):
+        self.permissions = {ALICE['id']: HOUSEHOLD_PERMISSIONS,
+                            BOB['id']: HOUSEHOLD_PERMISSIONS}
+        self.mutations = []
+        self.calls = []
+        self.alice_deny = 403
+        self.bob_approve = 200
+        self.pending_status = 1
+        self.readback_status = 2
+        self.actual_role_override = {}
+
+    def set_role(self, user_id, permissions):
+        if user_id != ALICE['id'] or permissions not in (
+                32, HOUSEHOLD_PERMISSIONS):
+            raise AssertionError('Administrator fixture mutation beyond Alice')
+        self.permissions[user_id] = permissions
+        self.mutations.append((user_id, permissions))
+
+    def api(self, method, path, *, cookie=None, data=None, key=None, user=None):
+        if key is not None or user is not None:
+            raise AssertionError('Admin API key or X-Api-User in browser request')
+        if cookie not in (SID_A, SID_B):
+            raise AssertionError('Unknown native browser session')
+        self.calls.append((method, path, cookie))
+        actor_id = ALICE['id'] if cookie == SID_A else BOB['id']
+        if method == 'GET' and path == '/auth/me':
+            permissions = self.actual_role_override.get(
+                actor_id, self.permissions[actor_id])
+            return 200, {'id': actor_id, 'permissions': permissions}, []
+        if method == 'POST' and path == '/request' and cookie == SID_A:
+            if data != {'mediaType': 'movie', 'mediaId': 603, 'is4k': False}:
+                raise AssertionError('Wrong disposable media fixture')
+            return 201, {'id': 92, 'status': self.pending_status,
+                         'requestedBy': {'id': ALICE['id']}}, []
+        if method == 'POST' and path == '/request/92/approve' and data is None:
+            if cookie == SID_A:
+                return self.alice_deny, {}, []
+            if self.bob_approve == 200:
+                return 200, {'id': 92, 'status': 2,
+                             'requestedBy': {'id': ALICE['id']}}, []
+            return self.bob_approve, {}, []
+        if method == 'GET' and path == '/request?take=20' and cookie == SID_B:
+            return 200, {'results': [
+                {'id': 92, 'status': self.readback_status,
+                 'requestedBy': {'id': ALICE['id']}}]}, []
+        raise AssertionError('Unreviewed cookie-only request')
+
+    def verify(self, **overrides):
+        args = dict(
+            request_fn=self.api, set_permissions_fn=self.set_role,
+            allowed=ALICE, denied=BOB,
+            allowed_cookie=SID_A, denied_cookie=SID_B)
+        args.update(overrides)
+        return verify_native_pending_management(**args)
+
+    def test_role32_denied_and_role176_positive_approval_of_same_pending_request(self):
+        result = self.verify()
+        self.assertEqual(result['pending_request_id'], 92)
+        self.assertTrue(result['role32_denied'])
+        self.assertTrue(result['role176_management_approved'])
+        self.assertEqual(self.mutations,
+                         [(ALICE['id'], 32),
+                          (ALICE['id'], HOUSEHOLD_PERMISSIONS)])
+        self.assertEqual(self.permissions[ALICE['id']], HOUSEHOLD_PERMISSIONS)
+        self.assertEqual(self.calls, [
+            ('GET', '/auth/me', SID_A),
+            ('GET', '/auth/me', SID_B),
+            ('POST', '/request', SID_A),
+            ('POST', '/request/92/approve', SID_A),
+            ('POST', '/request/92/approve', SID_B),
+            ('GET', '/request?take=20', SID_B),
+            ('GET', '/auth/me', SID_A)])
+
+    def test_state_conflict_409_for_role32_is_not_proof(self):
+        self.alice_deny = 409
+        with self.assertRaisesRegex(ExperienceError, 'did not deny'):
+            self.verify()
+        self.assertEqual(self.mutations[-1],
+                         (ALICE['id'], HOUSEHOLD_PERMISSIONS))
+        self.assertNotIn(('POST', '/request/92/approve', SID_B), self.calls)
+
+    def test_manager_409_state_conflict_is_not_proof(self):
+        self.bob_approve = 409
+        with self.assertRaises(ExperienceError):
+            self.verify()
+        self.assertEqual(self.permissions[ALICE['id']], HOUSEHOLD_PERMISSIONS)
+
+    def test_manager_forbidden_even_with_role176_fails(self):
+        self.bob_approve = 403
+        with self.assertRaises(ExperienceError):
+            self.verify()
+        self.assertEqual(self.permissions[ALICE['id']], HOUSEHOLD_PERMISSIONS)
+
+    def test_nonpending_request_refuses_and_restores_role(self):
+        self.pending_status = 2
+        with self.assertRaisesRegex(ExperienceError, 'pending'):
+            self.verify()
+        self.assertEqual(self.mutations[-1],
+                         (ALICE['id'], HOUSEHOLD_PERMISSIONS))
+
+    def test_stale_positive_status_not_observed_in_readback_fails(self):
+        self.readback_status = 1
+        with self.assertRaisesRegex(ExperienceError, 'not visible'):
+            self.verify()
+        self.assertEqual(self.permissions[ALICE['id']], HOUSEHOLD_PERMISSIONS)
+
+    def test_admin_mutation_not_reflected_in_cookie_denies(self):
+        self.actual_role_override[ALICE['id']] = HOUSEHOLD_PERMISSIONS
+        with self.assertRaisesRegex(ExperienceError, 'rights mismatch'):
+            self.verify()
+        self.assertEqual(self.mutations,
+                         [(ALICE['id'], 32), (ALICE['id'], HOUSEHOLD_PERMISSIONS)])
+
+    def test_invalid_fixture_refuses_before_mutation_or_network(self):
+        for extra in ({'pending_media_id': 0}, {'pending_media_id': True},
+                      {'allowed_cookie': SID_B}, {'allowed': {'id': True}},
+                      {'set_permissions_fn': None}):
+            self.calls.clear()
+            self.mutations.clear()
+            with self.subTest(extra=extra), self.assertRaises(ExperienceError):
+                self.verify(**extra)
+            self.assertEqual(self.mutations, [])
             self.assertEqual(self.calls, [])
 
 

@@ -175,3 +175,24 @@ The check runs before temporary revocation of the second fixture user.
 The official Seerr REST API documents the endpoints but actual pinned
 Seerr 3.5.2 native results remain NOT RUN. Pending-state cross-user
 mutations and CSRF are still separate release acceptance gates.
+
+## ISSUE150 native manager authorization false-positive correction (2026-11-23)
+
+Independent 3.0 review ISSUE150 CHANGES_REQUESTED: a request list 200
+and reapproving an already-approved request 409 can both happen before
+the backend evaluates role MANAGE_REQUESTS. The original native
+fixture incorrectly claimed other_member_management_checked=True
+from those outcomes. This is now explicit visibility/STATE-CONFLICT
+evidence ONLY, never management proof.
+
+The UNRUN native disposable fixture now separately demonstrates a
+true pending-state differential: temporarily downgrade Alice's
+preapproved test identity to REQUEST-only mask32 via sealed admin
+fixture mutation, verify Alice's *own cookie* sees mask32, create one
+pending movie request, require Alice's browser cookie POST approve to
+return 403, and require Bob's separate role176 cookie to approve
+the SAME pending request (HTTP200/status2) and read back approved
+state and original requester. Always restore Alice mask176 in a
+finally path and verify with her own cookie. Admin key is NEVER sent
+by either browser assertion. No Sonarr/Radarr/download integration,
+and the full native 3.5.2 runner remains unexecuted/STOP-SHIP.

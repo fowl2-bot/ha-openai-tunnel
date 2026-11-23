@@ -251,3 +251,17 @@ native positive role test after independently checking Alice and
 Bob's exact user cookies and BEFORE revoking Bob; new synthetic
 negative host tests. No native Seerr/HAOS, Docker, GH, browser,
 actual household credentials or content operation executed.
+
+### 2026-11-23 — devLaptop WSL Podman preparation and ISSUE150 correction
+User approved installing rootless Podman directly into existing devLaptop
+Ubuntu WSL. Read-only preflight: Ubuntu26.04, ~3.9 GiB WSL available,
+Podman 5.7 apt candidate, unshare -Ur works, subordinate uid/gid ranges
+already configured, WSL normal root administrative entry available,
+no Podman yet. No network/package/Windows changes made. ISSUE14 currently
+only has own worktree resource, not devLaptop WSL package-host lease:
+requested one canonical host-level package lease from meta via orch
+before host-wide apt changes. Separate CarPlay Wi-Fi/USB locks untouched.
+Independent ISSUE150 confirmed role176 409 conflict alone insufficient.
+Updated UNRUN native test to use same pending request role32 403 versus
+role176 200 approval and state readback, with Alice's role restored in
+finally; new offline adversarial regression coverage.

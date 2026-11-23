@@ -153,9 +153,10 @@ def verify_native_household_request_rights(*, request_fn, allowed, denied,
     Caller MUST first run verify_native_household_cookies and ensure the
     fixture is fresh with no Radarr/Sonarr automation configured. A's
     genuine cookie creates one approved synthetic movie request; B's
-    genuine cookie must see A's request and pass MANAGE_REQUESTS route
-    authorization while correctly rejecting re-approval of an already
-    approved request (409). Never call with live profiles or content.
+    genuine cookie must see A's request. A 409 from re-approving an
+    already-approved request is only a STATE CONFLICT, not authorization
+    evidence; the separate pending-state differential test below proves
+    MANAGE_REQUESTS. Never call with live profiles or content.
     """
     if (type(media_id) is not int or media_id <= 0 or
             type(allowed.get('id')) is not int or allowed['id'] <= 0 or
@@ -188,15 +189,108 @@ def verify_native_household_request_rights(*, request_fn, allowed, denied,
                     for item in listing['results'])):
         raise ExperienceError('Household manager cannot see another member request')
 
-    # An already-approved request cannot be approved twice. Seerr's
-    # MANAGE_REQUESTS gate should authorize B, then reject the invalid
-    # state transition (409). No download/service side effects desired.
+    # An already-approved request cannot be approved twice. 409 is
+    # evidence of a state conflict ONLY, not proof of MANAGE_REQUESTS:
+    # upstream may reject state before checking effective permissions.
     code, _, _ = request_fn(
         'POST', f'/request/{request_id}/approve', cookie=denied_cookie)
     if code != 409:
         raise ExperienceError('Household manager authorization or request state unsafe')
     return {'request_id': request_id, 'auto_approved': True,
-            'other_member_management_checked': True}
+            'other_member_visibility_checked': True,
+            'management_authorization_checked': False}
+
+
+def verify_native_pending_management(*, request_fn, set_permissions_fn,
+                                     allowed, denied, allowed_cookie, denied_cookie,
+                                     pending_media_id=603):
+    """Disposable-only differential MANAGE_REQUESTS proof (two real cookies).
+
+    Create a pending movie request as Alice temporarily reduced to REQUEST
+    only. Alice's own cookie must get 403 on pending approval; Bob's
+    original household 176 cookie must successfully approve that SAME
+    request (200/status=2). Admin mutation is supplied separately and may
+    never be used on either browser request. Restore Alice role176 even if
+    the test fails; the entire fixture is throwaway and has no download
+    services attached.
+    """
+    if (not callable(set_permissions_fn) or
+            type(pending_media_id) is not int or pending_media_id <= 0 or
+            type(allowed.get('id')) is not int or allowed['id'] <= 0 or
+            type(denied.get('id')) is not int or denied['id'] <= 0 or
+            allowed['id'] == denied['id'] or
+            not isinstance(allowed_cookie, str) or
+            not isinstance(denied_cookie, str) or
+            allowed_cookie == denied_cookie):
+        raise ExperienceError('Invalid native pending-manager fixture')
+    from seerr_quickconnect_contract import COOKIE
+    if (not COOKIE.fullmatch(allowed_cookie) or
+            not COOKIE.fullmatch(denied_cookie)):
+        raise ExperienceError('Invalid native pending-manager cookies')
+
+    def current_user(cookie, expected_id, expected_permission):
+        status, actor, _ = request_fn('GET', '/auth/me', cookie=cookie)
+        require(status, (200,), 'Native manager fixture current user')
+        if (not isinstance(actor, dict) or
+                type(actor.get('id')) is not int or actor['id'] != expected_id or
+                type(actor.get('permissions')) is not int or
+                actor['permissions'] != expected_permission):
+            raise ExperienceError('Native manager fixture rights mismatch')
+
+    request_id = None
+    try:
+        # Enclose the mutation itself so a transport error after applying
+        # role32 still triggers an idempotent restore attempt in finally.
+        set_permissions_fn(allowed['id'], 32)
+        current_user(allowed_cookie, allowed['id'], 32)
+        current_user(denied_cookie, denied['id'], HOUSEHOLD_PERMISSIONS)
+        status, pending, _ = request_fn(
+            'POST', '/request', cookie=allowed_cookie,
+            data={'mediaType': 'movie', 'mediaId': pending_media_id,
+                  'is4k': False})
+        require(status, (201,), 'Request-only household pending request')
+        if (not isinstance(pending, dict) or
+                type(pending.get('id')) is not int or pending['id'] <= 0 or
+                type(pending.get('status')) is not int or
+                pending['status'] != 1 or
+                not isinstance(pending.get('requestedBy'), dict) or
+                pending['requestedBy'].get('id') != allowed['id']):
+            raise ExperienceError('Request-only user did not create own pending request')
+        request_id = pending['id']
+        endpoint = f'/request/{request_id}/approve'
+        code, _, _ = request_fn('POST', endpoint, cookie=allowed_cookie)
+        if code != 403:
+            raise ExperienceError('Request-only cookie did not deny own pending approval')
+        code, approved, _ = request_fn(
+            'POST', endpoint, cookie=denied_cookie)
+        require(code, (200,), 'Household MANAGE_REQUESTS positive approval')
+        if (not isinstance(approved, dict) or
+                type(approved.get('id')) is not int or
+                approved['id'] != request_id or
+                type(approved.get('status')) is not int or
+                approved['status'] != 2 or
+                not isinstance(approved.get('requestedBy'), dict) or
+                approved['requestedBy'].get('id') != allowed['id']):
+            raise ExperienceError('Manager failed to approve another member pending request')
+        code, listing, _ = request_fn(
+            'GET', '/request?take=20', cookie=denied_cookie)
+        require(code, (200,), 'Manager approved request readback')
+        if (not isinstance(listing, dict) or
+                not isinstance(listing.get('results'), list) or
+                not any(isinstance(item, dict) and
+                        type(item.get('id')) is int and
+                        item['id'] == request_id and
+                        type(item.get('status')) is int and
+                        item['status'] == 2 and
+                        isinstance(item.get('requestedBy'), dict) and
+                        item['requestedBy'].get('id') == allowed['id']
+                        for item in listing['results'])):
+            raise ExperienceError('Manager approval not visible in readback')
+    finally:
+        set_permissions_fn(allowed['id'], HOUSEHOLD_PERMISSIONS)
+    current_user(allowed_cookie, allowed['id'], HOUSEHOLD_PERMISSIONS)
+    return {'pending_request_id': request_id,
+            'role32_denied': True, 'role176_management_approved': True}
 
 
 def main(root):
@@ -274,6 +368,23 @@ def main(root):
     verify_native_household_request_rights(
         request_fn=request, allowed=allowed, denied=denied,
         allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
+
+    # A 409 state conflict DOES NOT prove Bob had MANAGE_REQUESTS. The
+    # separate native differential proves Alice with REQUEST32 cannot
+    # approve her own pending request while Bob with exact role176 can
+    # approve that same pending request, then verifies the readback.
+    # Administrator credentials are used ONLY for temporary fixture
+    # role changes, never in either user's browser requests.
+    def set_fixture_permissions(user_id, permissions):
+        code, _, _ = request(
+            'PUT', f'/user/{user_id}', key=key,
+            data={'permissions': permissions})
+        require(code, (200,), 'Disposable household test user role change')
+
+    verify_native_pending_management(
+        request_fn=request, set_permissions_fn=set_fixture_permissions,
+        allowed=allowed, denied=denied, allowed_cookie=allowed_cookie,
+        denied_cookie=denied_cookie)
     # TEMPORARY DISPOSABLE TEST ONLY: revoke the second trusted member to
     # prove an effective no-request boundary. Production defaults stay 176.
     code, _, _ = request('PUT', f"/user/{denied['id']}", key=key,

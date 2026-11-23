@@ -95,17 +95,31 @@ temporarily revokes the second test user:
    status=2 APPROVED, and requestedBy.id equal to that user's Seerr ID.
 2. The second household user, still with exact role 176, must see the
    first user's created request via GET /request?take=20.
-3. The second user's POST /request/{id}/approve must reach the
-   MANAGE_REQUESTS route and return HTTP 409, because the first
-   user's auto-approved request cannot be approved twice. This
-   operation must not transition or download any pending content.
+3. An attempt to approve that already-approved request must return
+   HTTP 409, but this is **only** evidence of a state conflict.
+   It cannot prove MANAGE_REQUESTS: upstream might check the state
+   before permission.
+4. For actual management proof, the disposable fixture administrator
+   temporarily downgrades Alice to REQUEST-only mask32, verifies the
+   changed permissions via Alice's real browser cookie, then Alice
+   creates a *different* pending request (TMDB 603).
+5. Alice's own REQUEST-only cookie must receive HTTP 403 when trying
+   to approve that pending request. Bob's genuine mask176 cookie must
+   approve the **same pending request** (HTTP 200/status=2) and
+   read back the approved state and Alice as original requester.
+6. Finally restore Alice to mask176 using the sealed fixture-only
+   administrator API, even on failures, and verify her actual cookie
+   reads back mask176. Administrator API credentials are NEVER used
+   for the browser rights assertions. No download services are configured.
 
 The source contract is documented in the official Seerr API:
 https://docs.seerr.dev/api/create-new-request/
 https://docs.seerr.dev/api/get-all-requests/
 https://docs.seerr.dev/api/update-a-requests-status/
 Checked 2026-11-23; behavior is still unverified against the pinned
-3.5.2 container. The native fixture must be disposable, have no
+3.5.2 container. The manager-state conflict 409 false-positive was
+reported in independent ISSUE150 (changes requested); the disposable
+fixture now uses pending-state role32/role176 positive+negative proof. The native fixture must be disposable, have no
 Sonarr/Radarr service connections, and contain no real household user
 credentials. Missing real user cookies fail before first network call.
 
