@@ -11,7 +11,7 @@ actual Jellyfin, WebKit, iOS or TV tests.
 | JE/Reco+ native plugins | 3.0 + 3.1 | No browser injection; JE JSON public-config; Reco+ two-profile native recommendations and restart |
 | Subtitles, intro and metadata | 3.0 | Real scoped download, actual skip segment, metadata safety and temporary admin token revocation |
 | Household profiles and HA Web SSO | 3.1 + 3.0 | Two users, native Quick Connect, Web unlink/logout without native token revocation, history isolation |
-| Seerr household permissions (approved design, not native acceptance) | 3.1 + 3.0 | Unmodified Seerr 3.5.2, dedicated trusted household only; exact member mask 176 = REQUEST(32) + AUTO_APPROVE(128) + MANAGE_REQUESTS(16), no ADMIN(2)/MANAGE_USERS(8) or extra bits; admin owner separate; defaultPermissions=176 and newPlexLogin=false; reject unknown/unapproved/duplicate/mislinked members, no guest auto-create. Native per-user rights, two cookies, denied settings/user admin and HA/nginx CSRF + per-request binding required |
+| Seerr household permissions (approved design, not native acceptance) | 3.1 + 3.0 | Unmodified pinned Seerr 3.5.2, dedicated trusted household only; exact member mask 176 = REQUEST(32) + AUTO_APPROVE(128) + MANAGE_REQUESTS(16), no ADMIN(2)/MANAGE_USERS(8) or extra bits; admin owner separate; defaultPermissions=176 and newPlexLogin=false; reject unknown/unapproved/duplicate/mislinked members, no guest auto-create. **Explicitly enable and verify native `network.csrfProtection`** (fresh install default is **false** in pinned image), pass genuine per-user CSRF tokens for mutations and reject missing/wrong/expired tokens. Native real user-cookie roles, two sessions, denied settings/user admin, HA/nginx CSRF and per-request binding required |
 | TV Tizen | deferred 3.2 | User-approved sideload, source/signing risk reviewed, Q70A playback/skip and pairing |
 | BookPlayer iOS | deferred 3.2 | User-approved actual downloads, chapter/offline and read-back resume or user-accepted limitation |
 | Operability | 3.0 | Backup/restore, resources, correct auth/exposure, preview/stable not concurrent |
@@ -195,3 +195,29 @@ cookie. Exact tests/lines/limits in `ISSUE-110-SEERR-ROTATION-REVIEW.md`.
 real Seerr exploit or authorisation for live ingress. Browser stays 503,
 Seerr trusted household role176 unchanged, native/HA nginx/CSRF/Seerr
 acceptance and full release still **STOP-SHIP**.
+
+## 2026-11-24 independent Seerr native CSRF fixture gate (ISSUE-169)
+
+**STOP-SHIP: native Seerr browser mutations with CSRF disabled are not an
+acceptable household-authentication proof.** 3.1's native-pinned Seerr
+3.5.2 image audit (`f324e291ec3d428783a835ab784e53895897b1e4`,
+`SEERR-352-PINNED-NATIVE-AUDIT-2026-11-23.md`) reports shipped
+`/app/dist/lib/settings/index.js:254` fresh `network.csrfProtection=false`
+and conditional `csurf` registration in `/app/dist/index.js:192-205`.
+The exact shipped image also shows `MANAGE_REQUESTS` middleware preceding
+already-approved 409, but does not prove genuine browser session protection.
+
+Independent read-only source audit of 3.1 `real_seerr.py:32-55,343-387`
+found **no** explicit `csrfProtection` setting, CSRF token acquisition,
+or token/header forwarding in its user-cookie state-changing request helper;
+its cookie-only synthetic fixture's **30/30 tests still pass**. These tests
+cannot establish CSRF enabled even when they eventually run on genuine
+native user cookies. Full evidence and required no-CSRF/mismatched-CSRF
+negative and valid token positive native acceptance:
+`ISSUE-169-SEERR-CSRF-NATIVE-FIXTURE-REVIEW.md`.
+
+The 3.1 Podman `network=none` Jellyfin/Seerr HTTP200 two-service smoke is
+real native availability evidence, **not** two genuine Seerr user sessions,
+per-request Jellyfin owner revocation, CSRF/logout, HA/nginx route, six-service
+image, or feature release proof. `/seerr/*` remains HTTP 503 until those
+separate gates are accepted.
