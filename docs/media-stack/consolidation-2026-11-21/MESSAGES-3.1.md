@@ -117,3 +117,12 @@
   User authorized devLaptop existing WSL2 Podman installation, but
   ISSUE14 needs new host-package logical resource grant; request
   sent to meta before any package/network modifications.
+
+- 2026-11-23 to coordinator/3.0: devLaptop existing WSL2 rootless
+  Podman5.7 installed with user consent, true network-none pod.
+  Two genuine pinned Jellyfin12.4/Seerr3.5.2 images both ran
+  HTTP200 over shared localhost; no routes, egress or host ports.
+  Actual household users/rights not yet tested; first-run admin
+  attempt HTTP404 and subsequent bootstrap call denied by safety
+  filter. App containers removed/pod stopped; images retained.
+  No production HAOS, Wi-Fi or USB change. Browser 503/STOP-SHIP.

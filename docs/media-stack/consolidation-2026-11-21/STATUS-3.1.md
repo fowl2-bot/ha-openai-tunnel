@@ -265,3 +265,17 @@ Independent ISSUE150 confirmed role176 409 conflict alone insufficient.
 Updated UNRUN native test to use same pending request role32 403 versus
 role176 200 approval and state readback, with Alice's role restored in
 finally; new offline adversarial regression coverage.
+
+### 2026-11-23 — devLaptop Podman and genuine native HTTP smoke
+With direct user authorisation, installed Ubuntu rootless Podman5.7
+on existing devLaptop WSL2; no extra distro or QEMU. Network-none
+pod with no routes/egress/host ports passed BusyBox cross-container
+localhost test. Real pinned Jellyfin12.4 and Seerr3.5.2 both returned
+HTTP200 inside pod; ~163/204MB memory observed. Disposable
+Jellyfin first user startup: configuration HTTP204, attempted admin
+user POST HTTP404; local OpenAPI showed actual initial name root.
+Next account-bootstrap attempt blocked by safety filter BEFORE run.
+No real two-user Seerr permissions acceptance. Stopped pod, removed
+disposable app containers and retained images/pod definition.
+See WSL-PODMAN-NATIVE-SMOKE-2026-11-23.md. Existing HAOS
+/seerr/* HTTP503; no live HAOS/Windows network/CarPlay USB change.
