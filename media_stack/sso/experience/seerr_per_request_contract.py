@@ -22,19 +22,7 @@ def _owner(resolve_ha, ha_id):
         raise ExperienceError('HA household owner unavailable') from None
 
 
-def authorize_household_request(ha_id, browser_cookies, *, resolve_ha,
-                                jellyfin, sessions, whoami):
-    """Fail closed on disabled/elevated Jellyfin user, changed HA owner or sid.
-
-    Check HA/Jellyfin before invoking SeerrSessionBindings.authorize, so the
-    binding's own final generation+TTL recheck occurs after these callbacks.
-    Backend state can still change after checks: native ingress integration
-    MUST provide reliable revoke/event invalidation and independent review.
-    """
-    if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
-            any(ord(c) < 32 or ord(c) == 127 for c in ha_id)):
-        raise ExperienceError('Invalid trusted HA user')
-    uid, name = _owner(resolve_ha, ha_id)
+def _active_jellyfin(jellyfin, uid, name):
     try:
         account = jellyfin(uid)
         if (not isinstance(account, dict)
@@ -46,11 +34,40 @@ def authorize_household_request(ha_id, browser_cookies, *, resolve_ha,
             raise ExperienceError('Jellyfin household account disabled or elevated')
     except Exception:
         raise ExperienceError('Jellyfin household account disabled or elevated') from None
+
+
+def authorize_household_request(ha_id, browser_cookies, *, resolve_ha,
+                                jellyfin, sessions, whoami):
+    """Fail closed if owner/Jellyfin status changes during Seerr whoami.
+
+    The initial owner/Jellyfin verification runs before any Seerr lookup.
+    The postflight check runs inside the whoami callback after obtaining
+    Seerr's response and before the binder's final generation/TTL check.
+    This does NOT make separately updated HA/Jellyfin/Seerr state atomic:
+    production needs an independently verified revocation mechanism.
+    """
+    if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in ha_id)):
+        raise ExperienceError('Invalid trusted HA user')
+    uid, name = _owner(resolve_ha, ha_id)
+    _active_jellyfin(jellyfin, uid, name)
     if _owner(resolve_ha, ha_id) != (uid, name):
         raise ExperienceError('HA owner changed during Jellyfin validation')
-    # This LAST step validates the current HA->Seerr mapping, genuine
-    # cookie digest, native user rights and post-callback TTL/generation.
-    # Do NOT call unconditional revoke() for a stale request: a different
-    # newer valid login may have replaced the old session concurrently.
+
+    def checked_whoami(cookie):
+        result = whoami(cookie)
+        # Seerr may take time to respond. Recheck owner and Jellyfin policy
+        # AFTER that call, before the binding's final TTL/generation guard.
+        if _owner(resolve_ha, ha_id) != (uid, name):
+            raise ExperienceError('HA owner changed during Seerr authorisation')
+        _active_jellyfin(jellyfin, uid, name)
+        if _owner(resolve_ha, ha_id) != (uid, name):
+            raise ExperienceError('HA owner changed during Seerr authorisation')
+        return result
+
+    # This LAST step validates HA mapping, Seerr rights, session generation
+    # and TTL. A postflight failure causes compare-current revocation
+    # inside the binder, preserving any newer verified installation.
     return sessions.authorize(
-        ha_id, browser_cookies, resolve_ha=resolve_ha, whoami=whoami)
+        ha_id, browser_cookies, resolve_ha=resolve_ha,
+        whoami=checked_whoami)

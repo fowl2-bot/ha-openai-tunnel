@@ -222,3 +222,18 @@ UNWIRED Seerr per-request HA/Jellyfin account policy helper and eight
 host-only negative tests, checking Jellyfin disabled/admin/name/GUID
 and HA owner change BEFORE last-session HA/Seerr/TTL check. No native
 Seerr runner, HA/nginx/browser, devices, HAOS or GitHub changes.
+
+### 2026-11-23 — orch ISSUE110 approved, per-request postflight race
+Recovered same 3.1 chat through orch with reviewed grant and clean own
+9e05adc. Coordinator independent orch source review formally approved
+ISSUE110 DONE for c29249f same-cookie ABA/TTL; ACKed message. No real
+Seerr/HAOS/CSRF or browser approval. Claimed guarded ISSUE14.
+
+Found standalone unwired per-request HA/Jellyfin check only validated
+account disabled/admin status before a potentially slow Seerr whoami
+callback. Added postflight HA owner/Jellyfin policy recheck after
+Seerr reply, inside wrapped whoami, before binder final TTL/generation.
+Four deterministic negative tests cover mutation/HA transfer/outage
+during Seerr whoami and stale failure after newer cookie rotation.
+No edits to source-approved binder. Browser /seerr/* still HTTP503,
+native Seerr and full release remain STOP-SHIP.

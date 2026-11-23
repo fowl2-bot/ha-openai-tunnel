@@ -136,6 +136,82 @@ class RequestGuardTests(unittest.TestCase):
                 self.call(sessions=sessions, owner=owner,
                           jellyfin=jellyfin, whoami=lambda _: change)
 
+    def test_jellyfin_disabled_during_slow_seerr_whoami_is_refused(self):
+        for policy in (
+            {'IsDisabled': True, 'IsAdministrator': False},
+            {'IsDisabled': False, 'IsAdministrator': True},
+        ):
+            sessions, owner, jellyfin, whoami = fixture()
+            current = {'policy': {'IsDisabled': False, 'IsAdministrator': False}}
+            def mutable_jellyfin(uid):
+                account = jellyfin(uid)
+                account['Policy'] = current['policy']
+                return account
+            def slow_seerr(cookie):
+                current['policy'] = policy
+                return whoami(cookie)
+            with self.subTest(policy=policy), self.assertRaisesRegex(
+                    ExperienceError, 'principal or rights revoked'):
+                self.call(sessions=sessions, owner=owner, jellyfin=mutable_jellyfin,
+                          whoami=slow_seerr)
+            self.assertNotIn('ha-alice', sessions._sessions)
+
+    def test_ha_owner_transfer_during_seerr_whoami_refused(self):
+        sessions, owner, jellyfin, whoami = fixture()
+        current = {'uid': A}
+        def changing_owner(ha):
+            result = owner(ha)
+            if ha == 'ha-alice':
+                result = dict(result, id=current['uid'])
+            return result
+        def seerr_reassigns(cookie):
+            current['uid'] = B
+            return whoami(cookie)
+        with self.assertRaisesRegex(ExperienceError, 'principal or rights revoked'):
+            self.call(sessions=sessions, owner=changing_owner,
+                      jellyfin=jellyfin, whoami=seerr_reassigns)
+        self.assertNotIn('ha-alice', sessions._sessions)
+
+    def test_postflight_jellyfin_outage_fails_closed(self):
+        sessions, owner, jellyfin, whoami = fixture()
+        calls = 0
+        def transient_jellyfin(uid):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError('disposable synthetic outage')
+            return jellyfin(uid)
+        with self.assertRaisesRegex(ExperienceError, 'principal or rights revoked'):
+            self.call(sessions=sessions, owner=owner,
+                      jellyfin=transient_jellyfin, whoami=whoami)
+        self.assertEqual(calls, 2)
+        self.assertNotIn('ha-alice', sessions._sessions)
+
+    def test_postflight_failure_does_not_revoke_new_rotated_binding(self):
+        sessions, owner, jellyfin, whoami = fixture()
+        newer = 'connect.sid=alice-newly-reissued-synthetic-test-sid'
+        policy = {'IsDisabled': False, 'IsAdministrator': False}
+        def mutable_jellyfin(uid):
+            account = jellyfin(uid)
+            account['Policy'] = dict(policy)
+            return account
+        def concurrent_rotation(cookie):
+            sessions.install({'ha_id': 'ha-alice', 'jellyfin_user_id': A,
+                              'seerr_user_id': 17, 'cookie': newer})
+            policy['IsDisabled'] = True
+            return whoami(cookie)
+        with self.assertRaisesRegex(ExperienceError, 'principal or rights revoked'):
+            self.call(sessions=sessions, owner=owner,
+                      jellyfin=mutable_jellyfin, whoami=concurrent_rotation)
+        self.assertEqual(sessions._sessions['ha-alice'][0],
+                         sessions._digest(newer))
+        policy['IsDisabled'] = False
+        self.assertEqual(self.call(sessions=sessions, owner=owner,
+                                   cookie=newer, jellyfin=mutable_jellyfin,
+                                   whoami=lambda _: {'id': 17, 'jellyfinUserId': A,
+                                                    'permissions': HOUSEHOLD_PERMISSIONS}),
+                         newer)
+
     def test_real_binding_authorization_happens_after_jellyfin_policy_check(self):
         sessions, owner, jellyfin, whoami = fixture()
         events = []
@@ -147,7 +223,7 @@ class RequestGuardTests(unittest.TestCase):
             return whoami(cookie)
         self.call(sessions=sessions, owner=owner,
                   jellyfin=audited_jellyfin, whoami=audited_whoami)
-        self.assertEqual(events, ['jellyfin', 'seerr'])
+        self.assertEqual(events, ['jellyfin', 'seerr', 'jellyfin'])
 
 
 if __name__ == '__main__':

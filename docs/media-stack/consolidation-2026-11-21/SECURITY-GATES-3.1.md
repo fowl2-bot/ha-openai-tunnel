@@ -133,3 +133,28 @@ notifications, nginx auth_request semantics, CSRF, real Seerr v3.5.2,
 response/cookie/header sanitization and end-to-end iOS/TV remain
 independent STOP-SHIP gates. Existing /seerr/* remains HTTP 503.
 No changes to the independently reviewed session binder were made.
+
+## Per-request delayed-whoami postflight check (orch continuation, 2026-11-23)
+
+The standalone UNWIRED seerr_per_request_contract.py previously checked
+the HA/Jellyfin profile and disabled/admin policy only *before* calling
+SeerrSessionBindings.authorize. A slow native Seerr whoami callback could
+allow the Jellyfin household account to become disabled/admin or HA
+ownership to transfer before the cookie was returned. That is a separate
+time-of-check/time-of-use gap from the binder's already reviewed expiry
+and same-cookie reinstall checks (ISSUE-110, now DONE source-only).
+
+The wrapper now places a second HA owner and Jellyfin disabled/admin
+validation *inside* a wrapped whoami callback, **after** the Seerr
+response and **before** the binder's final under-lock tuple-generation
+and monotonic expiry check. Failure goes through the binder's existing
+compare-current conditional revocation: an older failed request does
+not delete a freshly installed valid session.
+
+Four additional deterministic host tests cover disable/promotion during
+Seerr whoami, HA reassignment, failure during the second Jellyfin lookup,
+and stale failing request after a concurrent cookie rotation. No change
+was made to the ISSUE-110 approved binder. Backend state can still
+change after the last read: production requires server-side account
+revocation/event delivery and real HA nginx ingress/cookie/CSRF tests.
+The Seerr browser remains HTTP 503; this wrapper remains UNWIRED.

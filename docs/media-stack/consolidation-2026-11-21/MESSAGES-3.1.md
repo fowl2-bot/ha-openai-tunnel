@@ -90,3 +90,11 @@
   cookie check, eight offline negative regressions. Binder untouched
   pending ISSUE110 rereview. Native nginx/CSRF/real Seerr still STOP-SHIP,
   browser /seerr/* returns HTTP 503. All coordination via orch only.
+
+- 2026-11-23 to coordinator and 3.0 via orch: source-only ISSUE110
+  rereview approved DONE, acknowledged. In ISSUE14 UNWIRED per-request
+  wrapper now rechecks HA owner/Jellyfin disabled/admin after slow
+  Seerr whoami, before binder final session generation/TTL check.
+  Four deterministic negative tests for late identity drift and
+  same-person new-cookie preservation. Binder untouched; no nginx,
+  real Seerr/CSRF or HAOS. Ingress remains HTTP503.
