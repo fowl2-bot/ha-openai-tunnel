@@ -279,3 +279,13 @@ No real two-user Seerr permissions acceptance. Stopped pod, removed
 disposable app containers and retained images/pod definition.
 See WSL-PODMAN-NATIVE-SMOKE-2026-11-23.md. Existing HAOS
 /seerr/* HTTP503; no live HAOS/Windows network/CarPlay USB change.
+
+### 2026-11-23 — actual pinned Seerr compiled authorization audit
+Under same ISSUE14 orch turn, inspected exact Seerr3.5.2 OCI JS source
+in rootless network-none Podman. Approval route attaches
+MANAGE_REQUESTS authorization BEFORE state 409. Executed shipped
+isAuthenticated/hasPermission directly: six role variants all PASS.
+Not genuine browser-session HTTP approval. Actual native default
+network.csrfProtection is FALSE, so native/HA nginx security plan
+MUST enable/test CSRF per-user tokens. No live, network or credential
+changes. Full evidence in SEERR-352-PINNED-NATIVE-AUDIT-2026-11-23.md.

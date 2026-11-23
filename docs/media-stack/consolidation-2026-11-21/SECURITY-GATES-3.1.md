@@ -196,3 +196,18 @@ state and original requester. Always restore Alice mask176 in a
 finally path and verify with her own cookie. Admin key is NEVER sent
 by either browser assertion. No Sonarr/Radarr/download integration,
 and the full native 3.5.2 runner remains unexecuted/STOP-SHIP.
+
+## Native Seerr3.5.2 permission ordering and CSRF default (2026-11-23)
+
+Exact pinned OCI commit 18a90b4ed962cc56abc9087e305da5c18a3c7275
+shows /request/{id}/approve checks MANAGE_REQUESTS BEFORE status 409.
+Compiled actual native middleware run without sessions/network:
+roles 16/176 accepted and 0/8/32/128 denied 403 (six PASS).
+This resolves ISSUE150's generic ordering uncertainty for the exact
+image but does NOT prove distinct real user-browser cookies, and the
+stronger pending-state native role32/176 differential remains required.
+
+New STOP-SHIP: fresh Seerr network.csrfProtection is FALSE by default.
+Production/native integration must explicitly enable it and assert
+real per-user XSRF token protection, not count cookie-only POST success
+as proof. See SEERR-352-PINNED-NATIVE-AUDIT-2026-11-23.md.
