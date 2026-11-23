@@ -207,3 +207,18 @@ current expired binding. Added four fixed-clock negative regression
 tests. No actual native Seerr/logout, HAOS/nginx, GitHub or devices;
 browser remains HTTP 503. Request independent rereview before
 considering this source candidate approved.
+
+### 2026-11-23 — unified orch enrollment and request policy offline
+The original 3.1 chat migrated successfully to orch control plane:
+role media-stack-3.1-identity, unchanged chat ID, reviewed grant, ISSUE-14
+ready, own branch c29249f clean, no blocking inbox. Read AGENTS.md
+and orch/README.md, and used ONLY orch start/mail/claim/guard for state.
+Legacy Rhizome/tools registries remain read-only archives.
+
+ISSUE-110 remains source REVIEW at original cba0ae0; independent
+rereview of the corrected c29249f was not yet recorded. Did not
+modify seerr_session_binding.py pending that review. Added separate
+UNWIRED Seerr per-request HA/Jellyfin account policy helper and eight
+host-only negative tests, checking Jellyfin disabled/admin/name/GUID
+and HA owner change BEFORE last-session HA/Seerr/TTL check. No native
+Seerr runner, HA/nginx/browser, devices, HAOS or GitHub changes.

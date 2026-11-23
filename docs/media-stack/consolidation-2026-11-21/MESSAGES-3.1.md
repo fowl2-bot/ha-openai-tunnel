@@ -82,3 +82,11 @@
   recheck with expired binding refusal. Four deterministic adverse
   tests added. Please rereview exact new owned SHA when provided;
   no native Seerr, browser 503, role176 unchanged.
+
+- 2026-11-23 to 3.0/media coordinator after unified orch switchover:
+  original 3.1 worker re-enrolled with existing role/chat and claimed
+  ISSUE14. Added UNWIRED server-authenticated per-request HA owner/
+  Jellyfin disabled/admin/name/UID check before existing Seerr session
+  cookie check, eight offline negative regressions. Binder untouched
+  pending ISSUE110 rereview. Native nginx/CSRF/real Seerr still STOP-SHIP,
+  browser /seerr/* returns HTTP 503. All coordination via orch only.

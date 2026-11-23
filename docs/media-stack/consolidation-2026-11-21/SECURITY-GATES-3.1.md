@@ -100,3 +100,36 @@ same-tick stale failure and stale success, expiry inside HA owner lookup
 and expiry inside Seerr whoami. They pass offline; this is not native
 Seerr cookie expiration or production HA/nginx/CSRF acceptance.
 An independent rereview is required; browser HTTP 503 remains unchanged.
+
+## UNWIRED per-request HA/Jellyfin status gate (orch continuation, 2026-11-23)
+
+A previously installed HA-to-Seerr session could remain usable even
+if the linked Jellyfin account was disabled or promoted to administrator
+between logins. Without an actual HA/nginx auth_request implementation,
+the current SeerrSessionBindings candidate only verifies current HA
+uid and upstream Seerr mask 176; it does not independently read the
+Jellyfin admin/disabled flags on each request.
+
+An independent, UNWIRED per-request contract was added at
+media_stack/sso/experience/seerr_per_request_contract.py. It takes ONLY
+a server-authenticated HA actor, rechecks the managed HA profile and
+Jellyfin ID/name/policy (IsDisabled=false, IsAdministrator=false),
+then checks the same HA owner again, then calls the existing protected
+SeerrSessionBindings.authorize last. That last call independently checks
+the latest HA mapping, native Seerr whoami, session install generation,
+and final TTL. It returns only the validated connect.sid string. Denial
+does not unconditionally revoke a potentially newer session.
+
+Eight host-only adversarial tests verify distinct users, cross-cookie
+failure, disabled/admin Jellyfin, bad GUID/name/policy, HA reassignment
+during lookup, revoked session, Seerr rights/owner drift, and that the
+Seerr session check occurs AFTER the Jellyfin checks. It does not use
+a browser/client-supplied principal or admin Seerr API key.
+
+**This is not production ingress security.** The HA uid must be supplied
+by trusted server-side authentication; disabled/promotion state can
+change again after the policy read. Native session invalidation/change
+notifications, nginx auth_request semantics, CSRF, real Seerr v3.5.2,
+response/cookie/header sanitization and end-to-end iOS/TV remain
+independent STOP-SHIP gates. Existing /seerr/* remains HTTP 503.
+No changes to the independently reviewed session binder were made.
