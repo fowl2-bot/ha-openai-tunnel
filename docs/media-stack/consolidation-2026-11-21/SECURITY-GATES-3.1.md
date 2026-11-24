@@ -230,3 +230,19 @@ missing/mismatched CSRF on a nonexistent test request. Host-only source
 tests PASS; real authenticated two-user Seerr tests remain UNRUN
 pending operator-controlled first-run credential/bootstrap flow.
 See SEERR-352-REAL-CSRF-FIXTURE-2026-11-24.md.
+
+## 2026-11-25 — ISSUE14 terminal native Seerr admin revoke CSRF fix
+
+Independent 3.0 source-only review found a final real_seerr.main()
+privileged user-role revoke PUT that still passed key=key with no
+admin cookie/XSRF credentials. This would risk HTTP403 once Seerr's
+csrfProtection=true is enabled. Applied the *existing* validated
+operator cookie plus admin_csrf pair on that terminal PUT. New
+AST-based host regression scans ALL state-changing request() calls
+in main(), requires a CSRF argument on each, and requires the
+genuine operator cookie plus admin_csrf on every API-key-privileged
+mutation. The new test failed on the original omission and passed
+after fixing it. Focused native-fixture host suite 45/45 PASS.
+No actual account setup, real Seerr user-cookie role acceptance,
+CSRF HTTP or production ingress testing was run. Full ISSUE14
+release remains STOP-SHIP; /seerr/* remains HTTP503.

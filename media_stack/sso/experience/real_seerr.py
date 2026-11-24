@@ -583,6 +583,7 @@ def main(root):
         raise ExperienceError('Real Seerr did not persist the requested movie')
     # A JE session must not retain a stale privilege after Seerr revokes it.
     code, _, _ = request('PUT', f"/user/{allowed['id']}", key=key,
+                         cookie=cookie, csrf=admin_csrf,
                          data={'permissions': 0})
     require(code, (200,), 'Seerr revoke approved requester')
     status, _ = jellyfin_api(JF, '/JellyfinEnhanced/jellyseerr/request',

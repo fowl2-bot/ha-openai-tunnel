@@ -303,3 +303,14 @@ probe, browser/admin protected mutations and preinitialized
 Seerr continuation. Offline transport tests; genuine account
 bootstrap still blocked (no bypass); no live HAOS or WSL networking
 change. See SEERR-352-REAL-CSRF-FIXTURE-2026-11-24.md.
+
+### 2026-11-25 — ISSUE14 final privileged PUT CSRF and AST coverage
+
+Fixed independent 3.0 reviewer finding: final role revoke in
+real_seerr.main() now carries sealed fixture operator cookie and
+admin_csrf, same as every other native admin mutation. New AST
+regression enumerates all main() POST/PUT/PATCH/DELETE calls
+and enforces CSRF credentials, and for admin-key operations requires
+the real operator cookie and correct admin_csrf identifier. Regression
+failed before fix, 45 focused tests PASS after. Real two-user
+native auth, logout/revoke, HA/nginx and iOS/TV remain UNRUN.

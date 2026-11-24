@@ -82,6 +82,36 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
         self.assertLess(source.index('require_native_csrf_enabled('),
                         source.index('verify_native_pending_management('))
 
+    def test_every_native_state_change_includes_csrf_and_admin_cookie(self):
+        # Audits the ENTIRE main() AST, not a cherry-picked list of calls.
+        # The real Seerr 3.5.2 CSRF middleware is enabled on acceptance.
+        # Auth startup uses startup_csrf; authenticated admin mutations
+        # additionally carry the actual admin connect.sid plus its XSRF pair.
+        tree = ast.parse(textwrap.dedent(inspect.getsource(real_native_main)))
+        mutations = []
+        admin_mutations = []
+        for call in ast.walk(tree):
+            if (not isinstance(call, ast.Call) or
+                    not isinstance(call.func, ast.Name) or
+                    call.func.id != 'request' or len(call.args) < 2 or
+                    not isinstance(call.args[0], ast.Constant) or
+                    call.args[0].value not in ('POST', 'PUT', 'PATCH', 'DELETE')):
+                continue
+            kwargs = {word.arg: word.value for word in call.keywords}
+            mutations.append(call.lineno)
+            self.assertIn('csrf', kwargs,
+                          f'Native Seerr mutation line {call.lineno} omits XSRF pair')
+            if 'key' in kwargs:
+                admin_mutations.append(call.lineno)
+                self.assertIn('cookie', kwargs,
+                              f'Admin mutation line {call.lineno} omits cookie')
+                self.assertIsInstance(kwargs['cookie'], ast.Name)
+                self.assertEqual(kwargs['cookie'].id, 'cookie')
+                self.assertIsInstance(kwargs['csrf'], ast.Name)
+                self.assertEqual(kwargs['csrf'].id, 'admin_csrf')
+        self.assertGreaterEqual(len(mutations), 7)
+        self.assertGreaterEqual(len(admin_mutations), 6)
+
     def test_real_native_runner_never_creates_seerr_users_or_reenables_import(self):
         # Unknown Jellyfin users must never automatically receive household
         # MANAGE_REQUESTS. The native test runner may not import or create.
