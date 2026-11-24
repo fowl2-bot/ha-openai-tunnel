@@ -90,7 +90,7 @@ contains a self-contained server-side per-browser session registry:
   They must remain server-only. It is NOT a production broker and
   currently holds remote calls under a process-wide lock.
 
-23 offline tests assert two independent browsers, stale generation
+26 offline tests assert two independent browsers, stale generation
 denial (including generic /Users/Me, media and WebSocket-like paths),
 cross-HA handle mismatch, denied unowned profile and wrong CSRF,
 backend logout/login failures, postflight policy revocation, expiry,
@@ -283,3 +283,34 @@ old Alice to new Bob switch, and explicit False guard. 23 total candidate
 tests pass. None of this solves an already forwarded native bearer,
 long-running stream or WebSocket, global process I/O lock, or future
 per-browser Web/nginx integration.
+
+### 2026-11-25 — switch resurrection after profile revoke or expiry
+
+Further adversarial testing found three additional flaws in the UNWIRED
+browser-profile candidate at the start/end of switch():
+
+1. A trusted target-profile resolution callback could synchronously
+   call revoke_profile(current) (RLock is reentrant). The original
+   code then continued the switch and resurrected the revoked browser.
+2. The backend issue callback for the replacement Jellyfin token could
+   similarly revoke the prior profile while the original session was
+   deliberately inactive for rotation, and the code would reactivate
+   it under the new profile.
+3. Backend login could outlast the original browser TTL, yet the
+   switch reset the expiry and returned a newly live session.
+
+Reproduced all three with 3 new unit tests (all failing before fix).
+Added an incrementing per-browser revision bumped on expiry, logout,
+pruning and profile revocation. A switch validates its original profile,
+generation, identity, revision and unexpired state after target
+authorization, before logging out the old token. It then records a
+transition revision and requires that the inactive entry, original
+identity, revision and ORIGINAL TTL are unchanged after backend
+issuance and final policy resolution; a failure revokes the newly
+issued token and NEVER reactivates the original session. All 26
+focused tests now pass.
+
+This only protects the UNWIRED in-process state machine. It does NOT
+solve the real HTTP proxy crossing from auth_request to streaming
+upstream, stale WebSocket lifetimes, inter-process state, or real
+Jellyfin Web/Bonfire identity compatibility. Release remains gated.

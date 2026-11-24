@@ -212,6 +212,58 @@ class BrowserProfileCandidateTests(unittest.TestCase):
                     self.f.open(ha=ha, profile=profile, device=device)
                 self.assertEqual(self.f.tokens, {})
 
+    def test_switch_fails_if_current_profile_revoked_inside_target_lookup(self):
+        receipt = self.f.open()
+        old_token = self.f.authorize(receipt)
+        original_resolve = self.f.resolve
+
+        def revoked_during_preflight(ha, key):
+            if key == PB:
+                self.f.session.revoke_profile(H1, PA)
+            return original_resolve(ha, key)
+
+        self.f.session._resolve = revoked_during_preflight
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.session.switch(
+                H1, receipt['session'], 1, receipt['csrf'], PB)
+        self.assertEqual(self.f.session.session_count(), 0)
+        self.assertEqual(self.f.tokens, {})
+        self.assertTrue(any(t == old_token for t, _ in self.f.revoked))
+
+    def test_switch_fails_if_current_profile_revoked_during_new_login(self):
+        receipt = self.f.open()
+        original_issue = self.f.issue
+
+        def revoked_mid_issue(uid, device):
+            issued = original_issue(uid, device)
+            if uid == B:
+                self.f.session.revoke_profile(H1, PA)
+            return issued
+
+        self.f.session._issue = revoked_mid_issue
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.session.switch(
+                H1, receipt['session'], 1, receipt['csrf'], PB)
+        self.assertEqual(self.f.session.session_count(), 0)
+        self.assertEqual(self.f.tokens, {})
+
+    def test_switch_fails_if_original_session_expires_during_native_login(self):
+        receipt = self.f.open()
+        original_issue = self.f.issue
+
+        def slow_new_login(uid, device):
+            issued = original_issue(uid, device)
+            if uid == B:
+                self.f.now = 221  # original session expired at 220
+            return issued
+
+        self.f.session._issue = slow_new_login
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.session.switch(
+                H1, receipt['session'], 1, receipt['csrf'], PB)
+        self.assertEqual(self.f.session.session_count(), 0)
+        self.assertEqual(self.f.tokens, {})
+
     def test_missing_or_malformed_switch_csrf_denied_before_revocation(self):
         receipt = self.f.open()
         for csrf in (None, True, '', 'not-a-valid-secret', 'A' * 128 + 'x'):

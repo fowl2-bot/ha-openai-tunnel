@@ -34,6 +34,7 @@ class _Browser:
     generation: int
     expires_at: float
     active: bool = True
+    revision: int = 0  # External revocation and in-flight switch fencing.
 
 
 class BrowserProfileSessions:
@@ -118,6 +119,7 @@ class BrowserProfileSessions:
             raise ProfileSessionDenied('Stale or foreign browser session')
         if session.expires_at <= self._clock():
             session.active = False
+            session.revision += 1
             # Ensure expiry invalidates the private backend token as well.
             try:
                 self._revoke(session.token, session.device)
@@ -141,6 +143,7 @@ class BrowserProfileSessions:
             if entry.active and entry.expires_at > now:
                 continue
             entry.active = False
+            entry.revision += 1
             try:
                 self._revoke(entry.token, entry.device)
             except Exception:
@@ -195,7 +198,8 @@ class BrowserProfileSessions:
             # mutable entry and otherwise accidentally return a new user's
             # bearer to an old-generation request.
             original = (entry.selected_key, entry.user_id, entry.name,
-                        entry.token, entry.generation, entry.device)
+                        entry.token, entry.generation, entry.device,
+                        entry.revision)
             try:
                 if self._resolve_owned(trusted_ha, original[0]) != (
                         original[1], original[2]):
@@ -211,8 +215,8 @@ class BrowserProfileSessions:
                 current = self._get(trusted_ha, handle, generation)
                 if (current is not entry or
                         (current.selected_key, current.user_id, current.name,
-                         current.token, current.generation, current.device)
-                        != original):
+                         current.token, current.generation, current.device,
+                         current.revision) != original):
                     raise ProfileSessionDenied('Browser authority changed during authorization')
             except Exception:
                 # Fail closed even on reentrant switches or callback failures.
@@ -237,14 +241,37 @@ class BrowserProfileSessions:
             raise ProfileSessionDenied('Missing valid profile-switch CSRF')
         with self._lock:
             old = self._get(trusted_ha, handle, generation, csrf=csrf)
+            revision = old.revision
+            original = (old.selected_key, old.user_id, old.name,
+                        old.token, old.device, old.generation)
             new_uid, new_name = self._resolve_owned(trusted_ha, profile_key)
-            old.active = False  # Any failed backend operation stays fail-closed.
+            # External policy callbacks can synchronously revoke/expire
+            # this session despite the RLock: never resurrect a profile
+            # revoked while target membership was being looked up.
+            if (self._get(trusted_ha, handle, generation) is not old or
+                    old.revision != revision or
+                    (old.selected_key, old.user_id, old.name,
+                     old.token, old.device, old.generation) != original):
+                raise ProfileSessionDenied('Browser changed during switch preflight')
+            old.active = False  # All backend failures must remain denied.
+            old.revision += 1
+            transition_revision = old.revision
             self._revoke(old.token, old.device)
             token = self._issue_private(new_uid, old.device)
             try:
                 if self._resolve_owned(trusted_ha, profile_key) != (
                         new_uid, new_name):
                     raise ProfileSessionDenied('Profile changed during switch')
+                # The second membership or token callback may have revoked
+                # the old profile or allowed its TTL to expire. The
+                # incrementing revision detects revocation even though the
+                # session is intentionally inactive during the switch.
+                if (self._sessions.get(handle) is not old or
+                        old.revision != transition_revision or
+                        old.expires_at <= self._clock() or old.active or
+                        (old.selected_key, old.user_id, old.name,
+                         old.token, old.device, old.generation) != original):
+                    raise ProfileSessionDenied('Browser revoked or expired during switch')
             except Exception:
                 self._revoke(token, old.device)
                 raise
@@ -265,6 +292,7 @@ class BrowserProfileSessions:
         with self._lock:
             entry = self._get(trusted_ha, handle, generation, csrf=csrf)
             entry.active = False
+            entry.revision += 1
             self._revoke(entry.token, entry.device)
 
     def revoke_profile(self, trusted_ha, profile_key):
@@ -276,6 +304,7 @@ class BrowserProfileSessions:
             for entry in self._sessions.values():
                 if entry.ha_id == trusted_ha and entry.selected_key == profile_key:
                     entry.active = False
+                    entry.revision += 1
                     try:
                         self._revoke(entry.token, entry.device)
                     except Exception as error:
