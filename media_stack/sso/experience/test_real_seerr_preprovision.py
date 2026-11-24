@@ -12,7 +12,8 @@ import textwrap
 from unittest.mock import patch
 import unittest
 from je_seerr import ExperienceError
-from real_seerr import existing_household_profiles, main as real_native_main
+from real_seerr import (existing_household_profiles, main as real_native_main,
+                        require_native_csrf_enabled)
 from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 from test_profile_seerr import fixture, jellyfin, UID_A, UID_B
 
@@ -45,6 +46,42 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
             fixture(), jellyfin=jf, seerr=seerr,
             allowed_id=allowed, denied_id=denied)
 
+    def test_native_csrf_setting_must_be_explicit_true(self):
+        for setting in ({'csrfProtection': False}, {'csrfProtection': 1},
+                        {'csrfProtection': 'true'}, {'csrfProtection': None},
+                        {}, [], None):
+            calls = []
+            def api(method, path, *, key=None):
+                calls.append((method, path, key))
+                return 200, setting, []
+            with self.subTest(setting=setting), self.assertRaisesRegex(
+                    ExperienceError, 'CSRF is disabled'):
+                require_native_csrf_enabled(api, 'synthetic-disposable-key')
+            self.assertEqual(calls, [('GET', '/settings/network',
+                                      'synthetic-disposable-key')])
+
+    def test_native_csrf_setting_true_passes_read_only(self):
+        def api(method, path, *, key=None):
+            self.assertEqual((method, path, key), (
+                'GET', '/settings/network', 'synthetic-disposable-key'))
+            return 200, {'csrfProtection': True}, []
+        self.assertTrue(require_native_csrf_enabled(
+            api, 'synthetic-disposable-key'))
+
+    def test_native_csrf_network_get_requires_administrator_access(self):
+        def api(method, path, *, key=None):
+            return 403, {}, []
+        with self.assertRaisesRegex(ExperienceError, 'network configuration'):
+            require_native_csrf_enabled(api, 'synthetic-disposable-key')
+
+    def test_native_runner_requires_csrf_gate_before_user_cookie_mutations(self):
+        source = inspect.getsource(real_native_main)
+        self.assertIn('require_native_csrf_enabled(', source)
+        self.assertLess(source.index('require_native_csrf_enabled('),
+                        source.index('verify_native_household_cookies('))
+        self.assertLess(source.index('require_native_csrf_enabled('),
+                        source.index('verify_native_pending_management('))
+
     def test_real_native_runner_never_creates_seerr_users_or_reenables_import(self):
         # Unknown Jellyfin users must never automatically receive household
         # MANAGE_REQUESTS. The native test runner may not import or create.
@@ -73,6 +110,14 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
         # before the disposable native runner first contacts Seerr.
         self.assertIn("private_secret(root / 'ci-allowed-seerr-cookie')", source)
         self.assertIn("private_secret(root / 'ci-denied-seerr-cookie')", source)
+        self.assertIn('verify_native_csrf_http(', source)
+        self.assertIn('csrf_pairs = {', source)
+        self.assertIn('native_csrf_pair(allowed_cookie,', source)
+        self.assertIn('native_csrf_pair(denied_cookie,', source)
+        self.assertLess(source.index('verify_native_csrf_http('),
+                        source.index('verify_native_household_cookies('))
+        self.assertIn('csrf=csrf_pairs[cookie]', source)
+        self.assertIn('request_fn=browser_request', source)
         self.assertIn('verify_native_household_cookies(', source)
         self.assertIn('verify_native_household_request_rights(', source)
         self.assertIn('verify_native_pending_management(', source)

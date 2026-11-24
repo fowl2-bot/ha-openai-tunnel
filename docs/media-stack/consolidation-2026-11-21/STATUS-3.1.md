@@ -289,3 +289,17 @@ Not genuine browser-session HTTP approval. Actual native default
 network.csrfProtection is FALSE, so native/HA nginx security plan
 MUST enable/test CSRF per-user tokens. No live, network or credential
 changes. Full evidence in SEERR-352-PINNED-NATIVE-AUDIT-2026-11-23.md.
+
+### 2026-11-24 — ISSUE169 CSRF-native source remediation
+ISSUE164 source-only formally approved. ISSUE169 reviewer found
+real_seerr.py did not enable/read back CSRF or send XSRF credentials.
+Executed actual shipped Seerr csurf1.16.9 inside network-none
+Podman: valid pair 204; absent/mismatched token403; complete
+pair replay204. Confirms cookie-double-submit is not identity-
+or TTL-bound. Added native fail-closed network.csrfProtection
+GET requirement, CSRF pair extraction from real Seerr Set-Cookie,
+X-XSRF-TOKEN and _csrf header transport, bounded real route
+probe, browser/admin protected mutations and preinitialized
+Seerr continuation. Offline transport tests; genuine account
+bootstrap still blocked (no bypass); no live HAOS or WSL networking
+change. See SEERR-352-REAL-CSRF-FIXTURE-2026-11-24.md.

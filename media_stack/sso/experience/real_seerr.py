@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import stat
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from je_seerr import ExperienceError, configure, login_admin, private_secret, json_request, HTTP
 from probe import check, api as jellyfin_api
@@ -29,14 +29,23 @@ JF = 'http://127.0.0.1:18096'
 SEERR = 'http://127.0.0.1:15055'
 
 
-def request(method, path, *, data=None, key=None, cookie=None, user=None):
+def request(method, path, *, data=None, key=None, cookie=None, user=None, csrf=None):
     encoded = json.dumps(data, separators=(',', ':')).encode() if data is not None else None
     headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
     if key is not None:
         headers['X-Api-Key'] = key
     if user is not None:
         headers['X-Api-User'] = str(user)
-    if cookie is not None:
+    if csrf is not None:
+        if (not isinstance(csrf, tuple) or len(csrf) != 2 or
+                not isinstance(csrf[0], str) or
+                not re.fullmatch(r'_csrf=[A-Za-z0-9%_.~-]{8,512}', csrf[0]) or
+                not isinstance(csrf[1], str) or
+                not re.fullmatch(r'[A-Za-z0-9%_.~-]{8,512}', csrf[1])):
+            raise ExperienceError('Invalid native Seerr CSRF cookie/token pair')
+        headers['X-XSRF-TOKEN'] = csrf[1]
+        headers['Cookie'] = (cookie + '; ' if cookie is not None else '') + csrf[0]
+    elif cookie is not None:
         headers['Cookie'] = cookie
     conn = http.client.HTTPConnection('127.0.0.1', 15055, timeout=45)
     try:
@@ -59,10 +68,106 @@ def request(method, path, *, data=None, key=None, cookie=None, user=None):
         conn.close()
 
 
+
+def native_csrf_pair(cookie=None, *, require_present=False):
+    """Fetch two CSRF cookies from the actual Seerr response (no logging).
+
+    The token is tied to its _csrf cookie secret, NOT to a Jellyfin user
+    or login session. An XSRF-TOKEN alone is never sufficient.
+    """
+    if cookie is not None:
+        from seerr_quickconnect_contract import COOKIE
+        if not COOKIE.fullmatch(cookie):
+            raise ExperienceError('Invalid actual Seerr browser session cookie')
+    conn = http.client.HTTPConnection('127.0.0.1', 15055, timeout=15)
+    try:
+        path = '/api/v1/auth/me' if cookie else '/api/v1/settings/public'
+        headers = {'Accept': 'application/json'}
+        if cookie:
+            headers['Cookie'] = cookie
+        conn.request('GET', path, headers=headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ExperienceError('Cannot mint Seerr CSRF pair from session')
+        values = {}
+        for name, raw in response.getheaders():
+            if name.lower() != 'set-cookie':
+                continue
+            first = raw.split(';', 1)[0]
+            if '=' not in first:
+                continue
+            label, value = first.split('=', 1)
+            if label not in ('_csrf', 'XSRF-TOKEN'):
+                continue
+            if label in values:
+                raise ExperienceError('Duplicate native Seerr CSRF cookie')
+            values[label] = value
+        response.read(1024 * 1024 + 1)
+        if not values and not require_present:
+            return None  # Initial Seerr setup may have CSRF disabled.
+        if set(values) != {'_csrf', 'XSRF-TOKEN'}:
+            raise ExperienceError('Seerr did not issue both required CSRF cookies')
+        secret = '_csrf=' + values['_csrf']
+        token = unquote(values['XSRF-TOKEN'])
+        if (not re.fullmatch(r'_csrf=[A-Za-z0-9%_.~-]{8,512}', secret) or
+                not re.fullmatch(r'[A-Za-z0-9%_.~-]{8,512}', token)):
+            raise ExperienceError('Malformed native Seerr CSRF credential')
+        return (secret, token)
+    except (OSError, http.client.HTTPException):
+        raise ExperienceError('Native Seerr CSRF handshake unavailable') from None
+    finally:
+        conn.close()
+
+
+def verify_native_csrf_http(request_fn, allowed_cookie, denied_cookie, csrf_pairs):
+    """Actual Seerr cookie-only CSRF proof, safely using nonexistent request.
+
+    This does not simulate an account or modify media. A 404 with role176
+    proves the authentication and CSRF middleware ran before the handler;
+    a 403 on the same path with missing/mismatched token proves the CSRF
+    middleware is active. It does not imply per-user token binding or TTL.
+    """
+    if (allowed_cookie == denied_cookie or
+            set(csrf_pairs) != {allowed_cookie, denied_cookie} or
+            csrf_pairs[allowed_cookie] == csrf_pairs[denied_cookie]):
+        raise ExperienceError('Native two-user CSRF contexts must be distinct')
+    missing_id = '/request/2147483647/approve'
+    for cookie in (allowed_cookie, denied_cookie):
+        status, _, _ = request_fn('POST', missing_id, cookie=cookie,
+                                  csrf=csrf_pairs[cookie])
+        require(status, (404,), 'Seerr valid user-cookie CSRF route read-through')
+        status, _, _ = request_fn('POST', missing_id, cookie=cookie)
+        require(status, (403,), 'Seerr missing native XSRF header rejection')
+        other = denied_cookie if cookie == allowed_cookie else allowed_cookie
+        status, _, _ = request_fn('POST', missing_id, cookie=cookie,
+                                  csrf=(csrf_pairs[cookie][0],
+                                        csrf_pairs[other][1]))
+        require(status, (403,), 'Seerr mismatched native CSRF cookie/token')
+    return True
+
 def require(code, expected, message):
     if code not in expected:
         # Response bodies and headers may include secrets. Never dump them.
         raise ExperienceError(f'{message}: real Seerr HTTP {code}')
+
+
+
+def require_native_csrf_enabled(request_fn, admin_key):
+    """Fail closed on the real Seerr setting, not presumed POST 403s.
+
+    Seerr 3.5.2 defaults network.csrfProtection=false; this setting is
+    consumed when its HTTP middleware starts. A disposable operator must
+    enable it, restart the isolated Seerr process and reissue authentic
+    browser sessions BEFORE executing any native role acceptance.
+    """
+    code, network, _ = request_fn('GET', '/settings/network', key=admin_key)
+    require(code, (200,), 'Read pinned Seerr CSRF network configuration')
+    if (not isinstance(network, dict) or
+            network.get('csrfProtection') is not True):
+        raise ExperienceError(
+            'Native Seerr CSRF is disabled: enable it, restart isolated '
+            'Seerr and obtain fresh real browser cookies before testing')
+    return True
 
 
 def existing_household_profiles(raw_profiles, *, jellyfin, seerr,
@@ -314,11 +419,14 @@ def main(root):
     require(code, (200,), 'Uninitialized Seerr status')
     if not isinstance(public, dict) or 'apiKey' in public:
         raise ExperienceError('Seerr unauthenticated public settings expose private key')
+    # CSRF-enabled Seerr requires a paired double-submit credential even
+    # for first-run sign-in, before any authenticated browser session exists.
+    startup_csrf = native_csrf_pair()
     code, login_answer, cookies = request('POST', '/auth/jellyfin', data={
         'username': 'admin', 'password': admin_password,
         'hostname': '127.0.0.1', 'port': 8096, 'urlBase': '', 'useSsl': False,
         'serverType': 2, 'email': 'synthetic-admin@example.invalid',
-    })
+    }, csrf=startup_csrf)
     if code != 200:
         # Seerr errors are structured; report only a bounded code token, not
         # arbitrary upstream text containing credentials/URLs.
@@ -337,15 +445,22 @@ def main(root):
     code, not_admin, _ = request('GET', '/settings/main')
     if code == 200 and isinstance(not_admin, dict) and not_admin.get('apiKey') == key:
         raise ExperienceError('Seerr global key accessible without authentication')
-    code, _, _ = request('POST', '/settings/initialize', key=key)
-    require(code, (200,), 'Seerr first-run completion')
-
-    # Permit request management only for trusted enrolled household members.
-    # New Jellyfin sign-ins are OFF and unknown accounts are never imported.
-    # The fixture operator must separately pre-provision two such members.
-    code, _, _ = request('POST', '/settings/main', key=key,
-                         data={'defaultPermissions': HOUSEHOLD_PERMISSIONS, 'newPlexLogin': False})
-    require(code, (200,), 'Seerr household request-role/no-new-login policy')
+    admin_csrf = native_csrf_pair(cookie)
+    if public.get('initialized') is False:
+        code, _, _ = request('POST', '/settings/initialize', key=key,
+                             cookie=cookie, csrf=admin_csrf)
+        require(code, (200,), 'Seerr first-run completion')
+        # Fresh accounts and policies are provisioned in isolated setup;
+        # never import unknown users automatically.
+        code, _, _ = request(
+            'POST', '/settings/main', key=key, cookie=cookie,
+            csrf=admin_csrf,
+            data={'defaultPermissions': HOUSEHOLD_PERMISSIONS,
+                  'newPlexLogin': False})
+        require(code, (200,), 'Seerr household request-role/no-new-login policy')
+    elif public.get('initialized') is not True:
+        raise ExperienceError('Malformed native Seerr initialization state')
+    # On a pre-provisioned fixture NEVER reset settings or reinitialize.
     admin_token = login_admin(JF, admin_password)
     raw_profiles = private_json(root / 'ci-managed-profiles.json')
     api = SeerrAPI(SEERR, key)
@@ -356,17 +471,42 @@ def main(root):
     # A dedicated household instance cannot silently adopt unrelated users,
     # including local, Plex or previously privileged external identities.
     validate_dedicated_household(api, (allowed_id, denied_id))
-    # Use real browser cookies to establish non-admin permissions, not the
-    # Jellyfin Enhanced global key and a synthetic X-Api-User header.
+    # STOP-SHIP if the admin's network policy was never explicitly set to
+    # CSRF-on. A fresh Seerr installation defaults OFF; POST 403 without
+    # real XSRF verification can be RBAC or CSRF. Existing cookie-only
+    # native POST probes are NOT release-complete until the actual CSRF
+    # credential flow is integrated and native tested.
+    require_native_csrf_enabled(request, key)
+    # Fetch the two actual double-submit pairs from independent native
+    # authenticated GETs. A bare connect.sid POST is never acceptable with
+    # CSRF enabled; it could produce 403 unrelated to native RBAC.
+    csrf_pairs = {
+        allowed_cookie: native_csrf_pair(allowed_cookie,
+                                         require_present=True),
+        denied_cookie: native_csrf_pair(denied_cookie,
+                                        require_present=True),
+    }
+    verify_native_csrf_http(request, allowed_cookie, denied_cookie,
+                            csrf_pairs)
+
+    def browser_request(method, path, *, data=None, cookie=None):
+        if cookie not in csrf_pairs:
+            raise ExperienceError('Unknown native household browser session')
+        return request(
+            method, path, data=data, cookie=cookie,
+            csrf=csrf_pairs[cookie] if method in ('POST', 'PUT', 'PATCH', 'DELETE')
+            else None)
+
+    # Use genuine browser cookies and native XSRF credentials throughout.
     verify_native_household_cookies(
-        request_fn=request, allowed=allowed, denied=denied,
+        request_fn=browser_request, allowed=allowed, denied=denied,
         allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
     # Native positive role176 acceptance must use both independently
     # verified NON-ADMIN browser cookies. The fixture contains no
     # Sonarr/Radarr connections; this requests one additional known
     # disposable TMDB title, not any real household title.
     verify_native_household_request_rights(
-        request_fn=request, allowed=allowed, denied=denied,
+        request_fn=browser_request, allowed=allowed, denied=denied,
         allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
 
     # A 409 state conflict DOES NOT prove Bob had MANAGE_REQUESTS. The
@@ -377,17 +517,18 @@ def main(root):
     # role changes, never in either user's browser requests.
     def set_fixture_permissions(user_id, permissions):
         code, _, _ = request(
-            'PUT', f'/user/{user_id}', key=key,
-            data={'permissions': permissions})
+            'PUT', f'/user/{user_id}', key=key, cookie=cookie,
+            csrf=admin_csrf, data={'permissions': permissions})
         require(code, (200,), 'Disposable household test user role change')
 
     verify_native_pending_management(
-        request_fn=request, set_permissions_fn=set_fixture_permissions,
+        request_fn=browser_request, set_permissions_fn=set_fixture_permissions,
         allowed=allowed, denied=denied, allowed_cookie=allowed_cookie,
         denied_cookie=denied_cookie)
     # TEMPORARY DISPOSABLE TEST ONLY: revoke the second trusted member to
     # prove an effective no-request boundary. Production defaults stay 176.
     code, _, _ = request('PUT', f"/user/{denied['id']}", key=key,
+                         cookie=cookie, csrf=admin_csrf,
                          data={'permissions': 0})
     require(code, (200,), "Temporarily revoking a native test user request rights")
     code, denied_identity, _ = request('GET', '/auth/me', key=key, user=denied['id'])
@@ -401,7 +542,8 @@ def main(root):
     # Non-admin browser permissions are established separately with actual
     # native user cookies above, never inferred from X-Api-User.
     body = {'mediaType': 'movie', 'mediaId': 603}
-    code, _, _ = request('POST', '/request', key=key, user=denied['id'], data=body)
+    code, _, _ = request('POST', '/request', key=key, user=denied['id'],
+                          cookie=cookie, csrf=admin_csrf, data=body)
     if code != 403:
         raise ExperienceError(f'Real Seerr denied user made request: HTTP {code}')
     print('Seerr 3.5.2 native auth, pre-provisioned identity, API key and permission gates passed', flush=True)

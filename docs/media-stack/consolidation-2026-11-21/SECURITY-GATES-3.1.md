@@ -211,3 +211,22 @@ New STOP-SHIP: fresh Seerr network.csrfProtection is FALSE by default.
 Production/native integration must explicitly enable it and assert
 real per-user XSRF token protection, not count cookie-only POST success
 as proof. See SEERR-352-PINNED-NATIVE-AUDIT-2026-11-23.md.
+
+## CSRF review ISSUE169 native contract (2026-11-24)
+
+ACTUAL packaged Seerr3.5.2 @dr.pogodin/csurf1.16.9 executed in
+isolated network-none Express: correct token+_csrf secret HTTP204,
+missing and mismatched token HTTP403; complete matching pair replay
+HTTP204. Tokens are **cookie-secret bound**, not Seerr user-bound and
+not independently time-limited. Do not insist on impossible
+"other user full-pair token forbidden" or "expired token" semantics;
+test actual login-session revocation and user binding separately.
+
+Native fixture source now fail-closes on real GET /settings/network
+csrfProtection=true, obtains actual pairs from native Set-Cookie,
+sends X-XSRF-TOKEN and _csrf on mutating user-cookie operations, and
+probes privileged manager 404 with valid CSRF versus 403 with
+missing/mismatched CSRF on a nonexistent test request. Host-only source
+tests PASS; real authenticated two-user Seerr tests remain UNRUN
+pending operator-controlled first-run credential/bootstrap flow.
+See SEERR-352-REAL-CSRF-FIXTURE-2026-11-24.md.
