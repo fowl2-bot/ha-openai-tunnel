@@ -1,0 +1,263 @@
+"""UNWIRED ISSUE-171 candidate: HA-trusted, per-browser Jellyfin profile sessions.
+
+Not an endpoint, plugin or deployed proxy. All returned Jellyfin bearer tokens
+must remain private to the nginx internal-auth broker. A real integration MUST
+prove every Jellyfin Web/media/WebSocket path carries the requested generation
+before this can replace the existing HA-subject-wide WEB_SESSIONS map.
+"""
+from dataclasses import dataclass
+import re
+import secrets
+import threading
+import time
+
+SESSION = re.compile(r'^[A-Za-z0-9_-]{32,128}$')
+PROFILE = re.compile(r'^p-[0-9a-f]{24}$')
+DEVICE = re.compile(r'^[A-Za-z0-9._:-]{8,100}$')
+JELLYFIN_ID = re.compile(
+    r'^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$')
+
+
+class ProfileSessionDenied(ValueError):
+    """No authenticated per-browser Jellyfin authority available."""
+
+
+@dataclass
+class _Browser:
+    ha_id: str
+    selected_key: str
+    user_id: str
+    name: str
+    token: str
+    device: str
+    csrf: str
+    generation: int
+    expires_at: float
+    active: bool = True
+
+
+class BrowserProfileSessions:
+    """Fail-closed per-browser store, separate from durable HA default links.
+
+    resolve(ha_id, profile_key) must independently check creator/delegation
+    membership, Jellyfin disabled/admin policy and the exact managed name.
+    issue(user_id, device) acquires a private nonadmin Jellyfin bearer.
+    revoke(token, device) logs out ONLY that one token. Callers must never
+    expose the returned backend bearer in browser-visible responses.
+    """
+
+    def __init__(self, *, resolve, issue, revoke, clock=time.monotonic,
+                 ttl=3600, max_sessions=128):
+        if (not callable(resolve) or not callable(issue) or
+                not callable(revoke) or not callable(clock) or
+                type(ttl) not in (int, float) or not 1 <= ttl <= 86400 or
+                type(max_sessions) is not int or not 1 <= max_sessions <= 1024):
+            raise ValueError('Invalid profile-session provider configuration')
+        self._resolve = resolve
+        self._issue = issue
+        self._revoke = revoke
+        self._clock = clock
+        self._ttl = ttl
+        self._max = max_sessions
+        self._sessions = {}
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _subject(value):
+        if (not isinstance(value, str) or not 1 <= len(value) <= 128 or
+                any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            raise ProfileSessionDenied('Invalid trusted HA identity')
+        return value
+
+    @staticmethod
+    def _profile(value):
+        if not isinstance(value, str) or not PROFILE.fullmatch(value):
+            raise ProfileSessionDenied('Invalid managed profile key')
+        return value
+
+    @staticmethod
+    def _identity(value):
+        if (not isinstance(value, tuple) or len(value) != 2 or
+                not isinstance(value[0], str) or
+                not JELLYFIN_ID.fullmatch(value[0]) or
+                not isinstance(value[1], str) or
+                not value[1].startswith('Media Stack - ') or
+                len(value[1]) > 96):
+            raise ProfileSessionDenied('Unexpected managed Jellyfin identity')
+        return value
+
+    @staticmethod
+    def _secret():
+        return secrets.token_urlsafe(32)
+
+    def _resolve_owned(self, ha_id, key):
+        return self._identity(self._resolve(ha_id, key))
+
+    def _issue_private(self, user_id, device):
+        result = self._issue(user_id, device)
+        if (not isinstance(result, dict) or
+                not isinstance(result.get('token'), str) or
+                len(result['token']) < 20):
+            raise ProfileSessionDenied('Missing private Jellyfin bearer')
+        if (not isinstance(result.get('user_id'), str) or
+                result['user_id'].replace('-', '').lower() !=
+                user_id.replace('-', '').lower()):
+            # A returned token for the wrong user must not remain live.
+            self._revoke(result['token'], device)
+            raise ProfileSessionDenied('Native Jellyfin issued wrong browser identity')
+        return result['token']
+
+    def _get(self, ha_id, handle, generation, *, csrf=None):
+        self._subject(ha_id)
+        if (not isinstance(handle, str) or not SESSION.fullmatch(handle) or
+                type(generation) is not int or generation <= 0):
+            raise ProfileSessionDenied('Missing opaque browser generation')
+        session = self._sessions.get(handle)
+        if (not session or session.ha_id != ha_id or not session.active or
+                session.generation != generation):
+            raise ProfileSessionDenied('Stale or foreign browser session')
+        if session.expires_at <= self._clock():
+            session.active = False
+            # Ensure expiry invalidates the private backend token as well.
+            try:
+                self._revoke(session.token, session.device)
+            except Exception:
+                pass  # Broker remains denied, even if Jellyfin is down.
+            raise ProfileSessionDenied('Expired browser session')
+        if csrf is not None and (not isinstance(csrf, str) or
+                                 not SESSION.fullmatch(csrf) or
+                                 not secrets.compare_digest(session.csrf, csrf)):
+            raise ProfileSessionDenied('Invalid profile-switch CSRF')
+        return session
+
+    def _prune(self):
+        """Bound the registry and revoke private tokens on expired/closed views.
+
+        Must run with the registry lock. Failed native logout never
+        authorizes access through this broker again.
+        """
+        now = self._clock()
+        for handle, entry in list(self._sessions.items()):
+            if entry.active and entry.expires_at > now:
+                continue
+            entry.active = False
+            try:
+                self._revoke(entry.token, entry.device)
+            except Exception:
+                pass
+            del self._sessions[handle]
+
+    def open(self, trusted_ha, profile_key, *, device):
+        self._subject(trusted_ha)
+        self._profile(profile_key)
+        if not isinstance(device, str) or not DEVICE.fullmatch(device):
+            raise ProfileSessionDenied('Invalid browser device')
+        with self._lock:
+            self._prune()
+            if len(self._sessions) >= self._max:
+                raise ProfileSessionDenied('Maximum active browser bindings reached')
+            # The browser-provided label is NEVER the Jellyfin authority
+            # or native session key; every broker session gets a distinct
+            # cryptographically generated Jellyfin device identifier.
+            handle = self._secret()
+            while handle in self._sessions:
+                handle = self._secret()
+            native_device = 'ha-browser-' + handle[:28]
+            uid, name = self._resolve_owned(trusted_ha, profile_key)
+            token = self._issue_private(uid, native_device)
+            try:
+                # A user can be disabled while Quick Connect issues a token.
+                if self._resolve_owned(trusted_ha, profile_key) != (uid, name):
+                    raise ProfileSessionDenied('Profile membership changed during login')
+            except Exception:
+                self._revoke(token, native_device)
+                raise
+            csrf = self._secret()
+            self._sessions[handle] = _Browser(
+                ha_id=trusted_ha, selected_key=profile_key, user_id=uid,
+                name=name, token=token, device=native_device, csrf=csrf,
+                generation=1, expires_at=self._clock() + self._ttl)
+            return {'session': handle, 'generation': 1, 'csrf': csrf,
+                    'user_id': uid}
+
+    def authorize(self, trusted_ha, handle, generation, *, assert_uri):
+        """Broker-only. NEVER return this authorization to the browser."""
+        with self._lock:
+            entry = self._get(trusted_ha, handle, generation)
+            try:
+                if self._resolve_owned(trusted_ha, entry.selected_key) != (
+                        entry.user_id, entry.name):
+                    raise ProfileSessionDenied('Managed profile changed')
+                assert_uri(entry.user_id)
+            except Exception:
+                # Fail closed for this session, preserve all other browsers.
+                entry.active = False
+                try:
+                    self._revoke(entry.token, entry.device)
+                except Exception:
+                    pass  # Backend failure must never restore broker access.
+                raise
+            return entry.token
+
+    def switch(self, trusted_ha, handle, generation, csrf, profile_key):
+        """Switch only THIS browser; revoke its old Jellyfin token first.
+
+        During remote logout/login work, this store's lock serializes all
+        requests and prevents a concurrent old-generation authorization.
+        """
+        self._profile(profile_key)
+        if not isinstance(csrf, str) or not SESSION.fullmatch(csrf):
+            raise ProfileSessionDenied('Missing valid profile-switch CSRF')
+        with self._lock:
+            old = self._get(trusted_ha, handle, generation, csrf=csrf)
+            new_uid, new_name = self._resolve_owned(trusted_ha, profile_key)
+            old.active = False  # Any failed backend operation stays fail-closed.
+            self._revoke(old.token, old.device)
+            token = self._issue_private(new_uid, old.device)
+            try:
+                if self._resolve_owned(trusted_ha, profile_key) != (
+                        new_uid, new_name):
+                    raise ProfileSessionDenied('Profile changed during switch')
+            except Exception:
+                self._revoke(token, old.device)
+                raise
+            old.selected_key = profile_key
+            old.user_id = new_uid
+            old.name = new_name
+            old.token = token
+            old.csrf = self._secret()
+            old.generation += 1
+            old.expires_at = self._clock() + self._ttl
+            old.active = True
+            return {'generation': old.generation, 'csrf': old.csrf,
+                    'user_id': new_uid}
+
+    def close(self, trusted_ha, handle, generation, csrf):
+        if not isinstance(csrf, str) or not SESSION.fullmatch(csrf):
+            raise ProfileSessionDenied('Missing valid logout CSRF')
+        with self._lock:
+            entry = self._get(trusted_ha, handle, generation, csrf=csrf)
+            entry.active = False
+            self._revoke(entry.token, entry.device)
+
+    def revoke_profile(self, trusted_ha, profile_key):
+        """Fail close current broker authority after account removal/drift."""
+        self._subject(trusted_ha)
+        self._profile(profile_key)
+        with self._lock:
+            failure = None
+            for entry in self._sessions.values():
+                if entry.ha_id == trusted_ha and entry.selected_key == profile_key:
+                    entry.active = False
+                    try:
+                        self._revoke(entry.token, entry.device)
+                    except Exception as error:
+                        failure = error
+            if failure is not None:
+                raise failure
+
+    def session_count(self):
+        with self._lock:
+            now = self._clock()
+            return sum(s.active and s.expires_at > now
+                       for s in self._sessions.values())
