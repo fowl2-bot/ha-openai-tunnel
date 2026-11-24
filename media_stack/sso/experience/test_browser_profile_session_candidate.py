@@ -222,6 +222,59 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.assertEqual(self.f.revoked, [])
         self.assertIsInstance(self.f.authorize(receipt), str)
 
+    def test_authorization_expires_while_policy_callback_executes(self):
+        receipt = self.f.open()
+        native_token = self.f.authorize(receipt)
+        original_resolve = self.f.resolve
+
+        def slow_policy_check(ha, key):
+            self.f.now = 221  # session expires at monotonic 220
+            return original_resolve(ha, key)
+
+        self.f.session._resolve = slow_policy_check
+        with self.assertRaisesRegex(ProfileSessionDenied, 'Expired'):
+            self.f.authorize(receipt)
+        self.assertEqual(self.f.session.session_count(), 0)
+        self.assertTrue(any(token == native_token
+                            for token, _ in self.f.revoked))
+
+    def test_reentrant_profile_switch_never_returns_new_user_token(self):
+        receipt = self.f.open()
+        old_token = self.f.authorize(receipt)
+        changed = []
+
+        def reentrant_uri_guard(user_id):
+            self.assertEqual(user_id, A)
+            changed.append(self.f.session.switch(
+                H1, receipt['session'], receipt['generation'],
+                receipt['csrf'], PB))
+            return None
+
+        with self.assertRaisesRegex(ProfileSessionDenied, 'Stale'):
+            self.f.session.authorize(
+                H1, receipt['session'], receipt['generation'],
+                assert_uri=reentrant_uri_guard)
+        self.assertEqual(changed[0]['user_id'], B)
+        self.assertTrue(any(token == old_token
+                            for token, _ in self.f.revoked))
+        self.assertEqual(self.f.session.session_count(), 0)
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.session.authorize(
+                H1, receipt['session'], changed[0]['generation'],
+                assert_uri=lambda uid: self.assertEqual(uid, B))
+
+    def test_explicit_false_uri_guard_fails_closed(self):
+        receipt = self.f.open()
+        token = self.f.authorize(receipt)
+        with self.assertRaisesRegex(ProfileSessionDenied, 'URI guard denied'):
+            self.f.session.authorize(
+                H1, receipt['session'], receipt['generation'],
+                assert_uri=lambda uid: False)
+        self.assertEqual(self.f.session.session_count(), 0)
+        self.assertTrue(any(item == token for item, _ in self.f.revoked))
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.authorize(receipt)
+
     def test_same_browser_device_label_gets_unique_native_device_id(self):
         left = self.f.open(device='same-label')
         right = self.f.open(device='same-label')

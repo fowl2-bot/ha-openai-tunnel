@@ -90,7 +90,7 @@ contains a self-contained server-side per-browser session registry:
   They must remain server-only. It is NOT a production broker and
   currently holds remote calls under a process-wide lock.
 
-20 offline tests assert two independent browsers, stale generation
+23 offline tests assert two independent browsers, stale generation
 denial (including generic /Users/Me, media and WebSocket-like paths),
 cross-HA handle mismatch, denied unowned profile and wrong CSRF,
 backend logout/login failures, postflight policy revocation, expiry,
@@ -144,3 +144,142 @@ switch UI, profile creation and Seerr generation revocation behind
 an OFF-by-default option. (4) Independently review two browsers/tabs,
 child PIN/permissions, history separation, Tizen/iOS, then release.
 Do not ship this session-store candidate by merely copying code.
+
+## 2026-11-25 — pinned Jellyfin Web transport and Bonfire adoption update
+
+Read-only public documentation and already cached pinned OCI assets, no
+download, app account, deployment or hardware change.
+
+### Pinned Jellyfin 12.4 Web: mixed credentials, incomplete coverage
+
+DevLaptop Podman pinned Jellyfin 12.4 OCI manifest:
+sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771.
+Static inspection of its shipped minified Web bundles:
+
+- node_modules.jellyfin-apiclient.bundle.js SHA256
+  e1559b790ac04421e7ccb8e35d2476d8f144daf77c9aa5ddd241f59389bcd44b:
+  ordinary API uses MediaBrowser Authorization; WebSocket openWebSocket()
+  puts api_key=accessToken plus deviceId in URL; download uses api_key.
+  getImageUrl/getScaledImageUrl build getUrl(path,options) without
+  automatically adding auth; getUrl joins current serverAddress + path
+  + provided parameters only. Artwork requests need NOT carry a marker.
+- node_modules.@jellyfin.sdk.bundle.js SHA256
+  8988720f0430c0eeea4e2bb48c2c457bd98f0bed6ce60b7f6a127fad3171f5e5:
+  MediaBrowser Authorization and separate WebSocket URL handling.
+- main.jellyfin.bundle.js pinned OCI SHA256
+  c14f7003a27deb4720dc76472c3147ee7d97a86d8bac0e80c23dad7a9ec40db3
+  (520920 bytes): direct stream and transcoding negotiation use
+  ApiKey=accessToken in query. Server-returned StreamUrl, HLS manifests
+  and redirects are NOT proven generation-preserving.
+
+The DawnHA staged distribution's two API/SDK bundle hashes match the
+OCI byte-for-byte; its main.jellyfin.bundle.js is ten bytes longer
+(520930 bytes), SHA256
+3fe3cfe3c7688c83b137e47e07b64b240b0506b8ac3a29bb64130aa253cb0ddc.
+Its first/last 4096 bytes and exact ApiKey callsites match, but complete
+main bundle integrity is NOT identical across these copies.
+
+Existing jellyfin-ingress.conf removes Cookie and Authorization from
+internal nginx auth_request, then replaces all client Jellyfin credentials
+with a private broker token. nginx.conf strips api_key/ApiKey/apikey/
+access_token/token parameters before forwarding. Therefore merely
+putting a per-generation marker in the Web compatibility AccessToken
+CANNOT identify every artwork, API, media or WebSocket request.
+
+Recommended EXPERIMENTAL alternative: per-browser nonsecret
+generation-scoped URL base, e.g.
+/jellyfin/_profile_route/<opaque-generation>/..., selected at browser
+bootstrap. The nginx internal auth subrequest must bind that exact
+canonicalised generation to the **trusted** HA subject and a separate
+server-issued Secure/HttpOnly browser session cookie; the path marker
+is NEVER authority by itself and NEVER forwarded to Jellyfin.
+Old-tab requests containing the old generation fail closed, including
+image URLs without an access token. Reject missing/duplicate/encoded
+markers. Scrub path segments from logs/referrers and disallow shared
+caching of private images/media. Actual URL reachability for SDK,
+server-returned StreamUrl, HLS segments, absolute URLs, service workers,
+redirects, WebSockets and already-forwarded streams is still UNPROVEN.
+Do not wire nginx or claim two-browser isolation until disposable
+real Web playback and stale-tab tests pass. In-flight WS and streams
+need explicit shutdown/fencing, not just initial auth_request.
+
+### Bonfire v2.1.1: potential existing-account reuse
+
+Official manifest https://github.com/AHouseOfBards/Bonfire/blob/main/manifest.json
+reports Bonfire v2.1.1.0 (2026-11-20 04:31:01Z), targetAbi 10.11.0.0,
+archive release v2.1.1/Jellyfin.Profiles.zip, MD5-shaped checksum
+90c49d622a79a25539db6c8a24ed7991 (NOT independently verified
+SHA256). Its fix notes explicitly mention videos failing to play in
+Jellyfin Media Player after profile switch; playback regression
+acceptance must be version-specific.
+
+Public upstream v1.7.2.1 pre-release notes (2026-11-07) explicitly
+describe making an existing account into a profile and choosing
+whether deleting that profile later preserves its Jellyfin account:
+https://github.com/AHouseOfBards/Bonfire-JellyProfiles/releases
+This is positive evidence of an adoption/convert feature, not proof
+that v2.1.1 preserves *our* managed immutable IDs, history, parental
+permissions and active client tokens. The public developer API documents
+create/update/delete/switch but not the conversion API or its exact
+semantics; verify the actual 2.1.1 package UI/code and conversion+
+rollback on disposable existing users first.
+
+Official clients documentation:
+https://github.com/AHouseOfBards/Bonfire/blob/main/docs/clients.md
+documents Jellyfin Web and iOS WebView full UI, Tizen requiring a
+loader in a patched/re-signed client, Android TV PIN login hardware-
+confirmed, Swiftfin/Roku PIN list hardware-unconfirmed, and Moonfin
+home-picker beta. Developer API describes hidden native Jellyfin
+accounts, policy reapplication on profile open and potential account
+deletion when deleting a profile:
+https://github.com/AHouseOfBards/Bonfire/blob/main/docs/developer-api.md
+
+Decision unchanged: prefer Bonfire only for directly supported native/
+Web clients after isolated identity adoption and policy tests. HA Web
+must keep real Jellyfin bearer **server-only**: Bonfire client switch
+returns real bearer incompatible with current HA broker security.
+Investigate scoped proxy URL generation (not token-only headers);
+if that experiment fails, retain one active profile per HA subject
+rather than silently claiming independent browser isolation.
+
+### Executed pinned getUrl() base-path proof (bounded; 5 PASS)
+
+On devLaptop, extracted the actual 222-byte getUrl() function from
+the pinned Jellyfin12.4 apiclient bundle SHA256 e1559b79..., with
+no modifications. Evaluated that exact function in the previously
+staged Seerr3.5.2 Node runtime, using rootless Podman --network none,
+--read-only, no published ports, no user accounts or live services.
+Set _serverAddress to a synthetic generation-scoped ingress base:
+/api/hassio_ingress/fixture/jellyfin/_profile_route/generation-2
+
+All five representative calls preserved that base prefix:
+1. /Users/Me (generic authenticated API): PASS
+2. Items/ABC/Images/Primary?quality=85 (artwork, no token): PASS
+3. socket (legacy WebSocket URL base): PASS
+4. /Videos/ABC/stream.mp4?ApiKey=nonsecret-marker: PASS
+5. Items/ABC/Download?api_key=nonsecret-marker: PASS
+
+This is actual shipped client JS execution for URL generation, unlike
+a synthetic hand-written getUrl() replacement. It does NOT exercise
+the entire Web client, server-returned StreamUrl, HLS relative segment
+links, nginx canonicalization, response rewriting, Javascript URL
+caches, native video playback, WebSocket upgrade lifetime or
+the inter-tab/in-flight generation switch race. Keep the proxy
+candidate UNWIRED until those end-to-end cases are proved.
+
+### 2026-11-25 independent ISSUE171 source review correction
+
+3.0 reproduced three failures in the UNWIRED f04d6af candidate:
+expiry during a policy callback could still return a bearer; a reentrant
+profile switch inside the URI guard could return the NEW user's token
+to the old generation; and explicit False from the URI validator was
+ignored. Candidate authorization now captures the original immutable
+identity/token/generation/device, checks URI guard False as denial, and
+rechecks complete session state and monotonic TTL after callbacks before
+returning ONLY the captured original token. On any mismatch it fails
+closed and attempts to revoke the affected browser token. Three new
+adversarial tests reproduce these cases: timeout mid-callback, reentrant
+old Alice to new Bob switch, and explicit False guard. 23 total candidate
+tests pass. None of this solves an already forwarded native bearer,
+long-running stream or WebSocket, global process I/O lock, or future
+per-browser Web/nginx integration.

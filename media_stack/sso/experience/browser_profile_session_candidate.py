@@ -181,23 +181,50 @@ class BrowserProfileSessions:
                     'user_id': uid}
 
     def authorize(self, trusted_ha, handle, generation, *, assert_uri):
-        """Broker-only. NEVER return this authorization to the browser."""
+        """Broker-only; NEVER return the private bearer to a browser.
+
+        This postflight proof is limited to in-process authorization. A
+        real reverse proxy MUST separately fence forwarding/in-flight
+        streams and sockets across profile switches. Merely returning
+        a bearer under RLock does not keep it valid after lock release.
+        """
         with self._lock:
             entry = self._get(trusted_ha, handle, generation)
+            # Capture immutable authorization context BEFORE invoking any
+            # callback. RLock is reentrant: a callback can switch this same
+            # mutable entry and otherwise accidentally return a new user's
+            # bearer to an old-generation request.
+            original = (entry.selected_key, entry.user_id, entry.name,
+                        entry.token, entry.generation, entry.device)
             try:
-                if self._resolve_owned(trusted_ha, entry.selected_key) != (
-                        entry.user_id, entry.name):
+                if self._resolve_owned(trusted_ha, original[0]) != (
+                        original[1], original[2]):
                     raise ProfileSessionDenied('Managed profile changed')
-                assert_uri(entry.user_id)
+                # The normal URI guard raises on denial and returns None.
+                # Also refuse explicit False to prevent miswired callers
+                # from authorizing a rejected request.
+                if assert_uri(original[1]) is False:
+                    raise ProfileSessionDenied('Jellyfin URI guard denied request')
+                # Postflight generation/expiry check is mandatory: callbacks
+                # can advance time or reentrantly mutate this session while
+                # the (process-local) RLock remains held.
+                current = self._get(trusted_ha, handle, generation)
+                if (current is not entry or
+                        (current.selected_key, current.user_id, current.name,
+                         current.token, current.generation, current.device)
+                        != original):
+                    raise ProfileSessionDenied('Browser authority changed during authorization')
             except Exception:
-                # Fail closed for this session, preserve all other browsers.
-                entry.active = False
-                try:
-                    self._revoke(entry.token, entry.device)
-                except Exception:
-                    pass  # Backend failure must never restore broker access.
+                # Fail closed even on reentrant switches or callback failures.
+                # A previously-expired _get may already have revoked token.
+                if entry.active:
+                    entry.active = False
+                    try:
+                        self._revoke(entry.token, entry.device)
+                    except Exception:
+                        pass  # Backend failure must never restore broker access.
                 raise
-            return entry.token
+            return original[3]
 
     def switch(self, trusted_ha, handle, generation, csrf, profile_key):
         """Switch only THIS browser; revoke its old Jellyfin token first.
