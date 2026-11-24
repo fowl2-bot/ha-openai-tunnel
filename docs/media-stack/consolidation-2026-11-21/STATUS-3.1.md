@@ -314,3 +314,19 @@ and enforces CSRF credentials, and for admin-key operations requires
 the real operator cookie and correct admin_csrf identifier. Regression
 failed before fix, 45 focused tests PASS after. Real two-user
 native auth, logout/revoke, HA/nginx and iOS/TV remain UNRUN.
+
+### 2026-11-25 — Bonfire2.1.1 released source/package account ownership
+
+ISSUE171 source and release audit (no server plugin install).
+Pinned tag ad536d51295c5f5c970dbfd0c24ee82fb87572c0;
+official release ZIP SHA256 77c72c047048a404f978127d55f51f69db8aeaa6ec2099ddd8a569f464ead6be
+matches GitHub API and MD5 manifest 90c49d622a79a25539db6c8a24ed7991;
+ZIP contains single verified DLL. Found non-disruptive Linked Accounts
+for existing Jellyfin UserId and Web switcher, distinct from admin
+Make Profile which rotates credentials and revokes all sessions.
+Moonfin beta picker excludes linked accounts. Bonfire switch returns
+real native bearer, incompatible with current HA server-only bearer
+boundary. Source-and-archive SHA-pinned independent audit script
+included. No live/native plugin/runtime user changes. Full acceptance
+still STOP-SHIP pending actual Jellyfin12.4 plugin behavior, user
+sessions, HLS/WebSocket/in-flight and Seerr HA nginx.

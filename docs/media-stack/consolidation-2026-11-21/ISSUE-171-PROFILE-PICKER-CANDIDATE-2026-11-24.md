@@ -426,3 +426,43 @@ Further native E2E work must verify server-supplied StreamUrl, redirect
 rewrites, HLS playlists/segments, WebSocket101/close and in-flight
 stream fencing under REAL distinct browser identities, without
 copying this synthetic config into production.
+
+### 2026-11-25 — Bonfire v2.1.1 exact tag and release binary validated
+
+The earlier "v2.1.1 adoption API / archive checksum unverified" caveat
+is now partially resolved by exact immutable source/archive inspection.
+Pinned v2.1.1 Git tag resolves to
+ad536d51295c5f5c970dbfd0c24ee82fb87572c0. GitHub's official
+2,745,978-byte Jellyfin.Profiles.zip has SHA256
+77c72c047048a404f978127d55f51f69db8aeaa6ec2099ddd8a569f464ead6be;
+upstream manifest MD5 90c49d622a79a25539db6c8a24ed7991 matches;
+ZIP CRC valid and one 5,297,152-byte Jellyfin.Profiles.dll entry.
+
+Two distinct features matter:
+- Linked Accounts (POST accounts/links/add or admin/links) retains the
+  existing Jellyfin UserId and credentials/sessions. It grants a
+  household switcher tile for that account and supports explicit
+  unlinking. No conversion or native user mutation in the linking
+  route. Its Web Who's-watching overlay includes linked cards.
+- Make Profile (POST admin/make-profile) preserves user ID/history
+  but deliberately rotates password to an unknown value, revokes all
+  existing sessions, hides the account and changes login provider;
+  rollback requires another credential transition.
+
+Also: separate *Moonfin beta folder-based picker* does not show linked
+accounts, even though the ordinary Bonfire Web overlay does.
+Linked nonadmin accounts with no PIN can be entered from the linked
+household switcher without new password entry; administrators require
+PINs. This is a durable cross-account authorization grant and needs
+owner consent and explicit removal. Bonfire's switch endpoint returns
+a real native Jellyfin bearer, which remains unsuitable to pass to
+our HA Web broker's browser-facing layer.
+
+Source audit script pins six exact tag file SHA256s plus tag commit,
+verifies behavioral guard strings, and validates the published ZIP
+digest and archive structure. Full findings and caveats:
+BONFIRE-211-ACCOUNT-OWNERSHIP-AUDIT-2026-11-25.md.
+
+No Bonfire plugin was installed or run, no account was converted/
+linked. Real Jellyfin12.4 runtime compatibility, native UI and HA
+browser generation/Seerr 2-user acceptance remain STOP-SHIP.
