@@ -379,3 +379,50 @@ clients.openWindow("/") navigation path. These are *source hypotheses*,
 not verified real playback or WebSocket browser behaviour. Do not
 wire the profile picker until canonical paths and all HLS/WS/redirect
 escape cases are exercised end-to-end in a disposable browser.
+
+### 2026-11-25 — real nginx 1.28 + Jellyfin 12.4 scoped-prefix runtime smoke
+
+Executed genuine HTTP transport through official nginx:1.28-alpine
+(manifest SHA256 0dcc88822d45581e65ae329f8be769762bf628d3b2bb7d2a077d4aa5c98b30e3)
+and exact pinned Jellyfin12.4 OCI (manifest SHA256
+fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771).
+Both services ran in rootless Podman --network none on devLaptop WSL2,
+no published ports, production accounts, media mounts or HAOS changes.
+
+Actual results:
+- Matching synthetic g1 or g2 browser-cookie and URL generation:
+  HTTP 200 at /System/Info/Public. Old g1 path with g2 cookie:
+  HTTP403; missing cookie HTTP403.
+- Jellyfin /web/, /web/index.html, main Web JS and actual apiclient
+  bundle: HTTP200 under generation-prefixed paths. Actual index HTML
+  references its script/manifest/icon files using relative paths.
+- Native Jellyfin protected HLS endpoint without a real account:
+  HTTP401. This does NOT prove playback or HLS segment retrieval.
+- Initial naive nginx location accepted g%31 and %67%31 encoded
+  generation aliases as HTTP200: nginx location matches normalized
+  $uri. Fixed by comparing raw-generation derived from $request_uri
+  to normalized generation capture. Encoded aliases and encoded path
+  traversal now HTTP400; literal generation still HTTP200.
+- Direct native Jellyfin WebSocket Upgrade handshake without a user
+  returned HTTP403; matching proxy likewise403 and stale proxy403.
+  This does NOT prove authenticated 101 Upgrade or socket termination.
+
+Added reproducible native-scoped-proxy-smoke.sh and
+native-scoped-proxy.nginx.conf: both explicitly TEST ONLY and not
+wired to HAOS. Script requires already cached immutable OCI images,
+checks rootless Podman, creates an independent disposable network-none
+pod and native service containers with no host mounts, waits for THREE
+consecutive HTTP200 responses on both generation bases, runs 15 real
+HTTP assertions and cleans up the temporary pod in EXIT trap.
+First automation attempt briefly encountered a 502 during cold
+Jellyfin initialisation; after stronger readiness polling,
+15/15 runtime assertions PASS, exit0; no test pod left running.
+
+The synthetic cookie label is NOT a security control equivalent
+to real Supervisor-authenticated HA identity, a broker private session,
+profile generation and per-request URI permission checks. Fixture strips
+browser Cookie, Authorization and X-Api-Key to the native backend.
+Further native E2E work must verify server-supplied StreamUrl, redirect
+rewrites, HLS playlists/segments, WebSocket101/close and in-flight
+stream fencing under REAL distinct browser identities, without
+copying this synthetic config into production.
