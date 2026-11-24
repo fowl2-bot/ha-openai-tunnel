@@ -314,3 +314,68 @@ This only protects the UNWIRED in-process state machine. It does NOT
 solve the real HTTP proxy crossing from auth_request to streaming
 upstream, stale WebSocket lifetimes, inter-process state, or real
 Jellyfin Web/Bonfire identity compatibility. Release remains gated.
+
+### 2026-11-25 — reentrant native logout and session cleanup
+
+Independent 3.0 coordination review reproduced a concrete KeyError
+in 62c2f63's UNWIRED BrowserProfileSessions._prune(): after expiry,
+native revoke(token,device) can synchronously call open(), which
+reenters _prune under the RLock and removes the same expired entry.
+The outer function then revokes twice and raises KeyError when deleting
+the already-removed handle. This is robustness/availability, not a
+demonstrated production bypass.
+
+Added five adversarial regressions that failed before their fixes:
+- Nested open() during ordinary expired-session pruning must not
+  cause KeyError, double logout or rejection of new valid sessions.
+- If native logout reports an error *after* opening a nested session,
+  pruning must still preserve that new session, with the original
+  invalid.
+- Direct authorization of an expired session must unlink it before
+  invoking revocation; otherwise its callback reenters pruning and
+  logs out the same bearer twice.
+- Explicit browser close/logout must unlink before the native callback.
+- Creator profile revocation must unlink each matching session before
+  invoking the native callback and iterate a snapshot, since native
+  callbacks can create new browser sessions and mutate the registry.
+
+All five new tests and the prior 26 focused browser-session tests pass
+(31 total). All cleanup paths now remove broker authority before
+invoking native logout. Revocation failure remains fail-closed at the
+broker, but cannot guarantee an external Jellyfin token was killed
+when Jellyfin itself is unavailable. Native per-token revocation
+reconciliation remains an integration/release requirement.
+
+The candidate is still UNWIRED. No app/ingress, HLS, WebSocket,
+production account, HAOS or live Jellyfin session was changed.
+
+### 2026-11-25 — additional reentrant capacity and whole-profile invalidation
+
+Independent source-only 3.0 review identified two more fail-closed
+invariants. The in-memory callback provider can reenter open() while
+an outer open() is issuing a backend bearer, bypassing a previous
+max_sessions=1 capacity check. A multi-browser revoke_profile() must
+also invalidate ALL matching browsers before any native logout callback
+can open or access sessions; sequential invalidation left another old
+browser accessible during the callback.
+
+Two new adversarial focused tests reproduced both issues before
+correction. open() now rechecks capacity after native token issuance
+and the membership postflight, revoking the unadmitted new bearer on
+overflow. revoke_profile() now snapshots and unlinks ALL matching
+sessions before invoking any native callbacks, while a short-lived
+per-profile revoking set rejects same-profile reissue during the
+revocation callback. A reentrant nested revocation is a no-op; the
+set is cleared in finally. Other profiles under the same HA subject
+remain eligible. Total focused UNWIRED candidate tests: 33 PASS.
+
+Further read-only peer inspection of the cached Jellyfin 12.4 Web SDK
+reported SDK basePath propagation in generated URL paths and image
+getUri; however main playback paths may consume server-supplied
+StreamUrl/Path verbatim, and the existing proxy's fixed $app,
+proxy_redirect and sub_filter paths are currently incompatible with
+generation-scoped routing. The registered service worker has a
+clients.openWindow("/") navigation path. These are *source hypotheses*,
+not verified real playback or WebSocket browser behaviour. Do not
+wire the profile picker until canonical paths and all HLS/WS/redirect
+escape cases are exercised end-to-end in a disposable browser.

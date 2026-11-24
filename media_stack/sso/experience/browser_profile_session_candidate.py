@@ -61,6 +61,7 @@ class BrowserProfileSessions:
         self._ttl = ttl
         self._max = max_sessions
         self._sessions = {}
+        self._revoking = set()
         self._lock = threading.RLock()
 
     @staticmethod
@@ -92,6 +93,8 @@ class BrowserProfileSessions:
         return secrets.token_urlsafe(32)
 
     def _resolve_owned(self, ha_id, key):
+        if (ha_id, key) in self._revoking:
+            raise ProfileSessionDenied('Profile revocation in progress')
         return self._identity(self._resolve(ha_id, key))
 
     def _issue_private(self, user_id, device):
@@ -120,7 +123,11 @@ class BrowserProfileSessions:
         if session.expires_at <= self._clock():
             session.active = False
             session.revision += 1
-            # Ensure expiry invalidates the private backend token as well.
+            # Unlink before external native logout: a synchronous callback
+            # may open another browser and reenter _prune under the RLock.
+            # Leaving this expired entry visible double-revokes it.
+            if self._sessions.get(handle) is session:
+                del self._sessions[handle]
             try:
                 self._revoke(session.token, session.device)
             except Exception:
@@ -142,13 +149,18 @@ class BrowserProfileSessions:
         for handle, entry in list(self._sessions.items()):
             if entry.active and entry.expires_at > now:
                 continue
+            # Unlink before invoking the external logout callback: it may
+            # synchronously reenter open()/_prune() under our RLock.
+            # Removing afterwards double-revokes and raises KeyError.
+            if self._sessions.get(handle) is not entry:
+                continue
+            del self._sessions[handle]
             entry.active = False
             entry.revision += 1
             try:
                 self._revoke(entry.token, entry.device)
             except Exception:
                 pass
-            del self._sessions[handle]
 
     def open(self, trusted_ha, profile_key, *, device):
         self._subject(trusted_ha)
@@ -172,6 +184,12 @@ class BrowserProfileSessions:
                 # A user can be disabled while Quick Connect issues a token.
                 if self._resolve_owned(trusted_ha, profile_key) != (uid, name):
                     raise ProfileSessionDenied('Profile membership changed during login')
+                # The issue/resolve callbacks may reenter open() under RLock
+                # and consume the capacity inspected before remote issuance.
+                # Never insert a second live browser above the configured cap.
+                self._prune()
+                if len(self._sessions) >= self._max:
+                    raise ProfileSessionDenied('Maximum active browser bindings reached')
             except Exception:
                 self._revoke(token, native_device)
                 raise
@@ -291,6 +309,9 @@ class BrowserProfileSessions:
             raise ProfileSessionDenied('Missing valid logout CSRF')
         with self._lock:
             entry = self._get(trusted_ha, handle, generation, csrf=csrf)
+            # Logout callback may synchronously call open() / _prune().
+            # Remove authority before invoking remote code.
+            del self._sessions[handle]
             entry.active = False
             entry.revision += 1
             self._revoke(entry.token, entry.device)
@@ -300,17 +321,34 @@ class BrowserProfileSessions:
         self._subject(trusted_ha)
         self._profile(profile_key)
         with self._lock:
-            failure = None
-            for entry in self._sessions.values():
-                if entry.ha_id == trusted_ha and entry.selected_key == profile_key:
-                    entry.active = False
-                    entry.revision += 1
+            scope = (trusted_ha, profile_key)
+            # Reentrant revocation is already invalidating this profile.
+            if scope in self._revoking:
+                return
+            self._revoking.add(scope)
+            try:
+                # Remove ALL matching browser authorities before invoking
+                # any remote native logout callback. Otherwise a callback
+                # can still authorize another matching browser.
+                targets = []
+                for handle, entry in list(self._sessions.items()):
+                    if (entry.ha_id == trusted_ha and
+                            entry.selected_key == profile_key and
+                            self._sessions.get(handle) is entry):
+                        del self._sessions[handle]
+                        entry.active = False
+                        entry.revision += 1
+                        targets.append(entry)
+                failure = None
+                for entry in targets:
                     try:
                         self._revoke(entry.token, entry.device)
                     except Exception as error:
                         failure = error
-            if failure is not None:
-                raise failure
+                if failure is not None:
+                    raise failure
+            finally:
+                self._revoking.discard(scope)
 
     def session_count(self):
         with self._lock:

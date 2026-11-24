@@ -347,6 +347,168 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.assertEqual(len(self.f.revoked), 1)
         self.assertEqual(self.f.session.session_count(), 0)
 
+    def test_prune_unlinks_expired_before_reentrant_native_revoke(self):
+        expired = self.f.open()
+        expired_token = self.f.authorize(expired)
+        self.f.now = 221
+        normal_revoke = self.f.revoke
+        nested_receipts = []
+
+        def callback_revoke(token, device):
+            if token == expired_token and not nested_receipts:
+                # Simulates a Jellyfin native logout callback that
+                # synchronously reenters open() and recursively prunes.
+                nested_receipts.append(
+                    self.f.session.open(H1, PA, device='nested-device'))
+            return normal_revoke(token, device)
+
+        self.f.session._revoke = callback_revoke
+        new = self.f.session.open(H1, PB, device='outer-device')
+        self.assertEqual(len(nested_receipts), 1)
+        self.assertEqual(sum(token == expired_token
+                             for token, _ in self.f.revoked), 1)
+        self.assertEqual(self.f.session.session_count(), 2)
+        self.assertIsInstance(self.f.authorize(nested_receipts[0]), str)
+        self.assertIsInstance(self.f.authorize(new, uri_id=B), str)
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.authorize(expired)
+
+    def test_close_unlinks_before_reentrant_native_logout(self):
+        old = self.f.open()
+        old_token = self.f.authorize(old)
+        base_revoke = self.f.revoke
+        nested = []
+
+        def callback_revoke(token, device):
+            if token == old_token and not nested:
+                nested.append(self.f.open(device='nested-device'))
+            return base_revoke(token, device)
+
+        self.f.session._revoke = callback_revoke
+        self.f.session.close(H1, old['session'], 1, old['csrf'])
+        self.assertEqual(len(nested), 1)
+        self.assertEqual(sum(token == old_token
+                             for token, _ in self.f.revoked), 1)
+        self.assertEqual(self.f.session.session_count(), 1)
+        self.assertIsInstance(self.f.authorize(nested[0]), str)
+
+    def test_revoke_profile_unlinks_before_reentrant_native_logout(self):
+        old = self.f.open()
+        old_token = self.f.authorize(old)
+        base_revoke = self.f.revoke
+        nested = []
+
+        def callback_revoke(token, device):
+            if token == old_token and not nested:
+                nested.append(self.f.open(profile=PB, device='nested-device'))
+            return base_revoke(token, device)
+
+        self.f.session._revoke = callback_revoke
+        self.f.session.revoke_profile(H1, PA)
+        self.assertEqual(len(nested), 1)
+        self.assertEqual(sum(token == old_token
+                             for token, _ in self.f.revoked), 1)
+        self.assertEqual(self.f.session.session_count(), 1)
+        self.assertIsInstance(self.f.authorize(nested[0], uri_id=B), str)
+
+    def test_reentrant_issue_cannot_overfill_browser_session_capacity(self):
+        registry = BrowserProfileSessions(
+            resolve=self.f.resolve, issue=self.f.issue,
+            revoke=self.f.revoke, clock=lambda: self.f.now,
+            max_sessions=1, ttl=120)
+        original_issue = self.f.issue
+        nested = []
+
+        def callback_issue(uid, device):
+            if not nested and not guard[0]:
+                guard[0] = True
+                nested.append(registry.open(H1, PA, device='nested-device'))
+            return original_issue(uid, device)
+
+        guard = [False]
+        registry._issue = callback_issue
+        with self.assertRaisesRegex(ProfileSessionDenied, 'Maximum active'):
+            registry.open(H1, PB, device='outer-device')
+        self.assertEqual(registry.session_count(), 1)
+        self.assertEqual(len(nested), 1)
+        self.assertEqual(len(self.f.tokens), 1)
+        self.assertEqual(len(self.f.revoked), 1)
+
+    def test_profile_revoke_invalidates_all_before_reentrant_native_callback(self):
+        first = self.f.open(device='browser--1')
+        second = self.f.open(device='browser--2')
+        tokens = {self.f.authorize(first), self.f.authorize(second)}
+        ordinary_revoke = self.f.revoke
+        fresh = []
+        saw_all_denied = []
+
+        def callback_revoke(token, device):
+            if not fresh:
+                # Both previous handles must already be unavailable before
+                # external native callbacks can start opening new profiles.
+                for receipt in (first, second):
+                    with self.assertRaises(ProfileSessionDenied):
+                        self.f.authorize(receipt)
+                saw_all_denied.append(True)
+                with self.assertRaises(ProfileSessionDenied):
+                    self.f.open(profile=PA, device='same-profile')
+                fresh.append(self.f.open(profile=PB, device='new-profile'))
+            return ordinary_revoke(token, device)
+
+        self.f.session._revoke = callback_revoke
+        self.f.session.revoke_profile(H1, PA)
+        self.assertEqual(saw_all_denied, [True])
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(self.f.session.session_count(), 1)
+        self.assertEqual(set(token for token, _ in self.f.revoked), tokens)
+        self.assertIsInstance(self.f.authorize(fresh[0], uri_id=B), str)
+
+    def test_expiry_get_unlinks_before_reentrant_backend_logout(self):
+        expired = self.f.open()
+        expired_token = self.f.authorize(expired)
+        self.f.now = 221
+        normal_revoke = self.f.revoke
+        nested_receipts = []
+
+        def callback_revoke(token, device):
+            if token == expired_token and not nested_receipts:
+                nested_receipts.append(
+                    self.f.session.open(H1, PA, device='nested-device'))
+            return normal_revoke(token, device)
+
+        self.f.session._revoke = callback_revoke
+        with self.assertRaises(ProfileSessionDenied):
+            self.f.authorize(expired)
+        self.assertEqual(len(nested_receipts), 1)
+        self.assertEqual(sum(token == expired_token
+                             for token, _ in self.f.revoked), 1)
+        self.assertEqual(self.f.session.session_count(), 1)
+        self.assertIsInstance(self.f.authorize(nested_receipts[0]), str)
+
+    def test_prune_reentrant_revoke_failure_keeps_new_valid_session(self):
+        expired = self.f.open()
+        old_token = self.f.authorize(expired)
+        self.f.now = 221
+        ordinary_revoke = self.f.revoke
+        nested_receipts = []
+
+        def callback_revoke(token, device):
+            if token == old_token:
+                nested_receipts.append(
+                    self.f.session.open(H1, PA, device='nested-device'))
+                ordinary_revoke(token, device)
+                raise RuntimeError('native callback failure after logout')
+            return ordinary_revoke(token, device)
+
+        self.f.session._revoke = callback_revoke
+        outer = self.f.open(device='outer-device')
+        self.assertEqual(len(nested_receipts), 1)
+        self.assertEqual(self.f.session.session_count(), 2)
+        self.assertEqual(sum(token == old_token
+                             for token, _ in self.f.revoked), 1)
+        self.assertIsInstance(self.f.authorize(outer), str)
+        self.assertIsInstance(self.f.authorize(nested_receipts[0]), str)
+
     def test_closed_or_expired_sessions_pruned_before_session_cap(self):
         registry = BrowserProfileSessions(
             resolve=self.f.resolve, issue=self.f.issue, revoke=self.f.revoke,
