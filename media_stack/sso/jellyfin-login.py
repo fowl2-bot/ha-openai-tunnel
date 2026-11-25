@@ -304,37 +304,54 @@ def _resolve_profile(profile_key, profiles):
 
 
 def _validate_create_operations(data):
-    """Owner-bound create intents; never infer identity from display name."""
+    """Strict durable create journal; v1 loads as pending, v2 has tombstones.
+
+    Retired operations retain their key and token forever. Their name and
+    capacity reservation are released, but the original operation may never
+    be reused even if a new account subsequently takes the same name.
+    """
     if (not isinstance(data, dict) or type(data.get('version')) is not int or
-            data['version'] != 1 or set(data) != {'version', 'operations'} or
+            data['version'] not in (1, 2) or
+            set(data) != {'version', 'operations'} or
             not isinstance(data['operations'], list) or
             len(data['operations']) > 64):
         raise ValueError('Unsupported profile creation operation state')
     seen_ops, seen_keys, seen_names, seen_ids = set(), set(), set(), set()
-    for entry in data['operations']:
-        if not isinstance(entry, dict) or set(entry) != {
-                'operation', 'name', 'created_by', 'key', 'id'}:
+    normalised = []
+    for item in data['operations']:
+        if (not isinstance(item, dict) or
+                set(item) != ({'operation', 'name', 'created_by', 'key', 'id'}
+                              if data['version'] == 1 else
+                              {'operation', 'name', 'created_by', 'key', 'id', 'state'})):
             raise ValueError('Invalid profile creation record')
-        op, name, creator, key, uid = (entry[field] for field in (
-            'operation', 'name', 'created_by', 'key', 'id'))
+        entry = dict(item)
+        if data['version'] == 1:
+            entry['state'] = 'pending'
+        op, name, creator, key, uid, state = (entry[field] for field in (
+            'operation', 'name', 'created_by', 'key', 'id', 'state'))
         if (not isinstance(op, str) or not PROFILE_CREATE_OPERATION.fullmatch(op) or
                 not isinstance(name, str) or not PROFILE_LABEL.fullmatch(name) or
                 not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
                 any(ord(c) < 32 or ord(c) == 127 for c in creator) or
                 not isinstance(key, str) or not PROFILE_KEY.fullmatch(key) or
-                (uid is not None and not _user_id(uid))):
+                (uid is not None and not _user_id(uid)) or
+                state not in ('pending', 'retired') or
+                (state == 'retired' and uid is not None)):
             raise ValueError('Invalid profile creation record')
-        normalized = name.casefold()
+        normalized_name = name.casefold()
         normalized_uid = uid.lower().replace('-', '') if uid else None
-        if (op in seen_ops or key in seen_keys or normalized in seen_names or
+        if (op in seen_ops or key in seen_keys or
+                (state == 'pending' and normalized_name in seen_names) or
                 (normalized_uid is not None and normalized_uid in seen_ids)):
             raise ValueError('Duplicate profile creation record')
         seen_ops.add(op)
         seen_keys.add(key)
-        seen_names.add(normalized)
+        if state == 'pending':
+            seen_names.add(normalized_name)
         if normalized_uid is not None:
             seen_ids.add(normalized_uid)
-    return data['operations']
+        normalised.append(entry)
+    return normalised
 
 
 def _load_create_operations():
@@ -351,7 +368,7 @@ def _load_create_operations():
 
 def _save_create_operations(directory_fd, operations):
     """Durable intent *before* Jellyfin create; durable UID before registry."""
-    _validate_create_operations({'version': 1, 'operations': operations})
+    operations = _validate_create_operations({'version': 2, 'operations': operations})
     name = PROFILE_CREATE_OPS_FILE.name
     try:
         existing = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -370,7 +387,7 @@ def _save_create_operations(directory_fd, operations):
     fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                  0o600, dir_fd=directory_fd)
     try:
-        raw = (json.dumps({'version': 1, 'operations': operations},
+        raw = (json.dumps({'version': 2, 'operations': operations},
                           separators=(',', ':'), ensure_ascii=True) + '\n').encode('ascii')
         with os.fdopen(fd, 'wb', closefd=True) as stream:
             stream.write(raw)
@@ -406,6 +423,8 @@ def create_profile(label, creator, operation=None):
         operations = _load_create_operations()
         existing = next((record for record in operations
                          if record['operation'] == operation), None)
+        if existing is not None and existing['state'] == 'retired':
+            raise ValueError('Profile create operation permanently retired')
         if existing is not None and (existing['name'] != label or
                                      existing['created_by'] != creator):
             raise ValueError('Profile create operation belongs to a different request')
@@ -416,12 +435,14 @@ def create_profile(label, creator, operation=None):
             # permanently strand recovery. Count completed operations by
             # their profile key ONCE, not once per registry+ledger entry.
             occupied_keys = {profile['key'] for profile in profiles}
-            occupied_keys.update(record['key'] for record in operations)
+            occupied_keys.update(record['key'] for record in operations
+                                 if record['state'] == 'pending')
             if len(occupied_keys) >= 16 or len(operations) >= 64:
                 raise ValueError('Household profile creation limit reached')
             if any(p['name'].casefold() == label.casefold() for p in profiles):
                 raise ValueError('A profile with this name already exists')
-            if any(entry['name'].casefold() == label.casefold()
+            if any(entry['state'] == 'pending' and
+                   entry['name'].casefold() == label.casefold()
                    for entry in operations):
                 raise ValueError('Profile create requires original operation or trusted recovery')
 
@@ -443,7 +464,8 @@ def create_profile(label, creator, operation=None):
             while key in reserved or any(p['key'] == key for p in profiles):
                 key = 'p-' + secrets.token_hex(12)
             existing = {'operation': operation, 'name': label,
-                        'created_by': creator, 'key': key, 'id': None}
+                        'created_by': creator, 'key': key, 'id': None,
+                        'state': 'pending'}
             operations.append(existing)
             # Stop BEFORE native side effect unless the intent is durable.
             _save_create_operations(directory_fd, operations)
@@ -528,7 +550,7 @@ def reconcile_profile_create(operation, creator, user_id, *,
         operations = _load_create_operations()
         row = next((item for item in operations
                     if item['operation'] == operation), None)
-        if row is None or row['created_by'] != creator:
+        if row is None or row['created_by'] != creator or row['state'] != 'pending':
             raise ValueError('Unknown recovery operation or owner')
         if row['id'] is not None:
             raise ValueError('Recovery operation already has a recorded native UID')
@@ -573,6 +595,72 @@ def reconcile_profile_create(operation, creator, user_id, *,
         return result
 
 
+def retire_no_effect_profile_create(operation, creator, *, confirmed_operation,
+                                    evidence, apply=False):
+    """Explicit root-operator retirement ONLY after independent no-effect proof.
+
+    Native name absence cannot establish whether /Users/New ran or might
+    still complete. The operator must independently prove a final no-effect
+    outcome before --apply. Tombstones are retained indefinitely to prevent
+    stale browser retries from resurrecting an old creation operation.
+    """
+    if (not isinstance(operation, str) or
+            not PROFILE_CREATE_OPERATION.fullmatch(operation) or
+            not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator) or
+            confirmed_operation != operation or
+            not isinstance(evidence, str) or not 32 <= len(evidence) <= 512 or
+            any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+        raise ValueError('Retirement requires exact operation, owner, repeated operation and independent no-effect evidence')
+    with _profiles_lock() as directory_fd:
+        profiles = _load_profiles()
+        operations = _load_create_operations()
+        row = next((item for item in operations
+                    if item['operation'] == operation), None)
+        if row is None or row['created_by'] != creator:
+            raise ValueError('Unknown retirement operation or owner')
+        if row['state'] != 'pending':
+            raise ValueError('Operation already retired; tombstone is permanent')
+        if row['id'] is not None:
+            raise ValueError('Cannot retire an operation with a recorded native UID')
+        if (any(p['key'] == row['key'] or
+                p['name'].casefold() == row['name'].casefold()
+                for p in profiles) or
+                any(item is not row and item['state'] == 'pending' and
+                    item['name'].casefold() == row['name'].casefold()
+                    for item in operations)):
+            raise ValueError('Retirement conflicts with a current registered profile')
+        # This is an additional conservative check, NOT proof of no effect.
+        # An account could have been renamed or an in-flight POST might later
+        # finish. Independent operator evidence must cover those cases.
+        token = _admin_token()
+        users = _jellyfin_request('GET', '/Users', token=token)
+        expected_name = 'Media Stack - ' + row['name']
+        if not isinstance(users, list) or any(
+                not isinstance(user, dict) or
+                not isinstance(user.get('Name'), str) or
+                not _user_id(user.get('Id')) for user in users):
+            raise ValueError('Cannot verify native account inventory')
+        if any(user['Name'].casefold() == expected_name.casefold()
+               for user in users):
+            raise ValueError('Native account still exists; refuse no-effect retirement')
+        result = {'operation': operation, 'created_by': creator,
+                  'name': row['name'], 'verified_no_matching_name': True}
+        if not apply:
+            return result
+        _recovery_audit(directory_fd, {
+            'event': 'operator-approved-no-effect-retirement',
+            'time_unix': int(time.time()),
+            'operation': operation, 'creator': creator,
+            'name': row['name'], 'evidence': evidence,
+        })
+        row['state'] = 'retired'
+        # Atomic durable journal state change: release slot/name and fence
+        # stale operation in the SAME rename+fsync transaction.
+        _save_create_operations(directory_fd, operations)
+        return result
+
+
 def pending_profile_creates(creator, profiles=None):
     """Only the original HA creator may see/resume their pending intents.
 
@@ -588,7 +676,8 @@ def pending_profile_creates(creator, profiles=None):
     return [{'operation': item['operation'], 'name': item['name'],
              'recoverable': item['id'] is not None}
             for item in _load_create_operations()
-            if item['created_by'] == creator and item['key'] not in complete_keys]
+            if item['created_by'] == creator and item['state'] == 'pending'
+            and item['key'] not in complete_keys]
 
 
 def _web_name(ha_id):
@@ -1395,8 +1484,31 @@ def _operator_recovery_cli(argv):
                       'native_uid': result['id']}))
 
 
+def _operator_retire_cli(argv):
+    parser = argparse.ArgumentParser(
+        description='Root-only no-effect retirement; independent proof required; dry-run default')
+    parser.add_argument('--operation', required=True)
+    parser.add_argument('--confirm-operation', required=True)
+    parser.add_argument('--creator', required=True)
+    parser.add_argument('--evidence', required=True,
+                        help='Non-secret independent proof that native user creation did NOT complete and cannot complete late')
+    parser.add_argument('--apply', action='store_true',
+                        help='Audit and permanently tombstone a proven no-effect intent; releases reserved slot/name')
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        raise ValueError('Operator profile retirement requires root')
+    result = retire_no_effect_profile_create(
+        args.operation, args.creator, confirmed_operation=args.confirm_operation,
+        evidence=args.evidence, apply=args.apply)
+    print(json.dumps({'status': 'retired' if args.apply else 'verified-only',
+                      'operation': result['operation'],
+                      'creator': result['created_by']}))
+
+
 if __name__ == '__main__':
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and sys.argv[1] == 'retire-no-effect':
+        _operator_retire_cli(sys.argv[2:])
+    elif len(sys.argv) > 1:
         _operator_recovery_cli(sys.argv[1:])
     else:
         main()

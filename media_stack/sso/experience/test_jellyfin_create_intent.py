@@ -441,6 +441,198 @@ class AddProfileIntentTests(unittest.TestCase):
                 self.module._operator_recovery_cli(common + ['--apply'])
             self.assertEqual(json.loads(out.getvalue())['status'], 'bound')
             self.assertTrue(recovery.call_args.kwargs['apply'])
+    def _new_uncertain_intent_without_native_side_effect(self, *, label='Alice',
+                                                      owner=ALICE, operation=OP1):
+        native = self.module._jellyfin_request
+
+        def no_native_create(method, path, token=None, payload=None, **kwargs):
+            if method == 'POST' and path == '/Users/New':
+                raise OSError('synthetic process stopped before native POST')
+            return native(method, path, token=token, payload=payload, **kwargs)
+
+        with patch.object(self.module, '_jellyfin_request', side_effect=no_native_create):
+            with self.assertRaisesRegex(OSError, 'before native POST'):
+                self.module.create_profile(label, owner, operation)
+        self.assertIsNone(self.persisted_ops()[-1]['id'])
+
+    def test_no_effect_retirement_fences_stale_operation_and_releases_name(self):
+        self._new_uncertain_intent_without_native_side_effect()
+        self.assertEqual(self.native_posts(), 0)
+        before = self.module.pending_profile_creates(ALICE)
+        self.assertEqual(before, [
+            {'operation': OP1, 'name': 'Alice', 'recoverable': False}])
+        params = {
+            'confirmed_operation': OP1,
+            'evidence': 'Independent proof native create stopped before sending HTTP POST'
+        }
+        summary = self.module.retire_no_effect_profile_create(OP1, ALICE, **params)
+        self.assertTrue(summary['verified_no_matching_name'])
+        self.assertEqual(self.persisted_ops()[0]['state'], 'pending')
+        self.assertFalse(self.module.PROFILE_CREATE_AUDIT_FILE.exists())
+        summary = self.module.retire_no_effect_profile_create(
+            OP1, ALICE, **params, apply=True)
+        self.assertEqual(summary['operation'], OP1)
+        row = self.persisted_ops()[0]
+        self.assertEqual(row['state'], 'retired')
+        self.assertEqual(row['id'], None)
+        self.assertEqual(json.loads(self.module.PROFILE_CREATE_OPS_FILE.read_text())['version'], 2)
+        self.assertEqual(self.module.pending_profile_creates(ALICE), [])
+        audit = json.loads(self.module.PROFILE_CREATE_AUDIT_FILE.read_text().strip())
+        self.assertEqual(audit['event'], 'operator-approved-no-effect-retirement')
+        self.assertEqual(audit['operation'], OP1)
+        self.assertEqual(audit['creator'], ALICE)
+        self.assertEqual(self.module.PROFILE_CREATE_AUDIT_FILE.stat().st_mode & 0o777,
+                         0o600)
+        with self.assertRaisesRegex(ValueError, 'permanently retired'):
+            self.module.create_profile('Alice', ALICE, OP1)
+        with self.assertRaisesRegex(ValueError, 'permanently retired'):
+            self.module.create_profile('Anything', BOB, OP1)
+        with self.assertRaisesRegex(ValueError, 'already retired'):
+            self.module.retire_no_effect_profile_create(
+                OP1, ALICE, **params, apply=True)
+        new = self.module.create_profile('Alice', BOB, OP2)
+        self.assertEqual(new['id'], '0' * 31 + '1')
+        self.assertNotEqual(new['key'], row['key'])
+        self.assertEqual(self.native_posts(), 1)
+        self.assertEqual(self.persisted_ops()[0]['state'], 'retired')
+        self.assertEqual(self.persisted_ops()[1]['state'], 'pending')
+        with self.assertRaisesRegex(ValueError, 'permanently retired'):
+            self.module.create_profile('Alice', ALICE, OP1)
+
+    def test_no_effect_retirement_releases_capacity_at_limit(self):
+        for i in range(15):
+            self.module.create_profile(f'User{i}', ALICE, chr(ord('D') + i) * 43)
+        self._new_uncertain_intent_without_native_side_effect()
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            self.module.create_profile('Extra', BOB, OP2)
+        self.module.retire_no_effect_profile_create(
+            OP1, ALICE, confirmed_operation=OP1,
+            evidence='Independent request log shows no native POST was sent',
+            apply=True)
+        result = self.module.create_profile('Extra', BOB, OP2)
+        self.assertEqual(result['name'], 'Extra')
+        self.assertEqual(len(self.module.list_profiles()), 16)
+        self.assertEqual(self.native_posts(), 16)
+        with self.assertRaisesRegex(ValueError, 'permanently retired'):
+            self.module.create_profile('Alice', ALICE, OP1)
+
+    def test_no_effect_retirement_rejects_weak_proof_foreign_and_wrong_confirmation(self):
+        self._new_uncertain_intent_without_native_side_effect()
+        params = {
+            'confirmed_operation': OP1,
+            'evidence': 'Independent server logs prove that the POST did not run'
+        }
+        for owner, confirmation, evidence in [
+            (BOB, OP1, params['evidence']),
+            (ALICE, OP2, params['evidence']),
+            (ALICE, OP1, 'name not found')
+        ]:
+            with self.subTest(owner=owner, confirmation=confirmation):
+                with self.assertRaises(ValueError):
+                    self.module.retire_no_effect_profile_create(
+                        OP1, owner, confirmed_operation=confirmation,
+                        evidence=evidence, apply=True)
+        self.assertEqual(self.persisted_ops()[0]['state'], 'pending')
+        self.assertEqual(self.module.pending_profile_creates(ALICE)[0]['operation'], OP1)
+        self.assertFalse(self.module.PROFILE_CREATE_AUDIT_FILE.exists())
+
+    def test_no_effect_retirement_refuses_known_native_identity_or_name(self):
+        self.module.create_profile('Alice', ALICE, OP1)
+        with self.assertRaisesRegex(ValueError, 'recorded native UID'):
+            self.module.retire_no_effect_profile_create(
+                OP1, ALICE, confirmed_operation=OP1, apply=True,
+                evidence='Independent proof native user already has an identity')
+        self._new_uncertain_intent_without_native_side_effect(
+            label='Bob', owner=BOB, operation=OP2)
+        uid = 'f' * 32
+        self.users[uid] = {
+            'Id': uid, 'Name': 'Media Stack - Bob',
+            'Policy': {'IsAdministrator': False, 'IsDisabled': False}}
+        with self.assertRaisesRegex(ValueError, 'still exists'):
+            self.module.retire_no_effect_profile_create(
+                OP2, BOB, confirmed_operation=OP2, apply=True,
+                evidence='Independent request logs claim this was never sent')
+        self.assertEqual(self.persisted_ops()[1]['state'], 'pending')
+        self.assertFalse(self.module.PROFILE_CREATE_AUDIT_FILE.exists())
+
+    def test_no_effect_retirement_audit_or_journal_failure_fails_closed(self):
+        self._new_uncertain_intent_without_native_side_effect()
+        params = {'confirmed_operation': OP1,
+                  'evidence': 'Independent proof native client never sent create'}
+        with patch.object(self.module, '_recovery_audit',
+                          side_effect=OSError('audit persistence failure')):
+            with self.assertRaisesRegex(OSError, 'audit persistence failure'):
+                self.module.retire_no_effect_profile_create(
+                    OP1, ALICE, **params, apply=True)
+        self.assertEqual(self.persisted_ops()[0]['state'], 'pending')
+        original = self.module._save_create_operations
+        with patch.object(self.module, '_save_create_operations',
+                          side_effect=OSError('journal persistence failure')):
+            with self.assertRaisesRegex(OSError, 'journal persistence failure'):
+                self.module.retire_no_effect_profile_create(
+                    OP1, ALICE, **params, apply=True)
+        self.assertEqual(self.persisted_ops()[0]['state'], 'pending')
+        self.assertTrue(self.module.PROFILE_CREATE_AUDIT_FILE.exists())
+        self.assertEqual(self.module.pending_profile_creates(ALICE)[0]['operation'], OP1)
+        self.module.retire_no_effect_profile_create(OP1, ALICE, **params, apply=True)
+        self.assertEqual(self.persisted_ops()[0]['state'], 'retired')
+        self.assertEqual(self.module.pending_profile_creates(ALICE), [])
+
+    def test_legacy_v1_create_journal_migrates_on_next_write(self):
+        existing = self.module.create_profile('Alice', ALICE, OP1)
+        path = self.module.PROFILE_CREATE_OPS_FILE
+        raw = json.loads(path.read_text())
+        self.assertEqual(raw['version'], 2)
+        old = {'version': 1,
+               'operations': [{k: v for k, v in record.items() if k != 'state'}
+                              for record in raw['operations']]}
+        path.write_text(json.dumps(old))
+        self.assertEqual(self.module.create_profile('Alice', ALICE, OP1), existing)
+        self.assertEqual(self.module._load_create_operations()[0]['state'], 'pending')
+        self.module.create_profile('Bob', BOB, OP2)
+        migrated = json.loads(path.read_text())
+        self.assertEqual(migrated['version'], 2)
+        self.assertTrue(all(row['state'] == 'pending' for row in migrated['operations']))
+        self.assertEqual(self.native_posts(), 2)
+
+    def test_malformed_retired_record_cannot_be_accepted(self):
+        self._new_uncertain_intent_without_native_side_effect()
+        p = self.module.PROFILE_CREATE_OPS_FILE
+        raw = json.loads(p.read_text())
+        raw['operations'][0]['state'] = 'retired'
+        raw['operations'][0]['id'] = 'f' * 32
+        p.write_text(json.dumps(raw))
+        with self.assertRaisesRegex(ValueError, 'Invalid profile creation record'):
+            self.module.create_profile('Bob', BOB, OP2)
+        self.assertEqual(self.native_posts(), 0)
+
+    def test_operator_retirement_cli_is_root_only_and_dry_run_by_default(self):
+        uid = 'not exposed'
+        params = ['--operation', OP1, '--confirm-operation', OP1,
+                  '--creator', ALICE, '--evidence',
+                  'Independent complete native request-log proof of no effect']
+        response = {'operation': OP1, 'created_by': ALICE,
+                    'name': 'Alice', 'verified_no_matching_name': True}
+        with (patch.object(self.module.os, 'geteuid', return_value=1001),
+              patch.object(self.module, 'retire_no_effect_profile_create',
+                           return_value=response) as retire):
+            with self.assertRaisesRegex(ValueError, 'requires root'):
+                self.module._operator_retire_cli(params + ['--apply'])
+            retire.assert_not_called()
+        with (patch.object(self.module.os, 'geteuid', return_value=0),
+              patch.object(self.module, 'retire_no_effect_profile_create',
+                           return_value=response) as retire):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.module._operator_retire_cli(params)
+            self.assertEqual(json.loads(out.getvalue())['status'], 'verified-only')
+            self.assertFalse(retire.call_args.kwargs['apply'])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.module._operator_retire_cli(params + ['--apply'])
+            self.assertEqual(json.loads(out.getvalue())['status'], 'retired')
+            self.assertTrue(retire.call_args.kwargs['apply'])
+
     def test_pair_page_escapes_operation_and_label(self):
         page = self.module.pair_page('', create_token='csrfvalue',
                                       create_operation='op-token',

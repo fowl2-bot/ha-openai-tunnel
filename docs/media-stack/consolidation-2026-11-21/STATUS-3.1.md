@@ -412,3 +412,20 @@ full wrapper attempts lost their remote shell job, so only the
 individually executed native runtime checks are recorded PASS.
 No real users, HAOS or production ingress modified.
 More: BONFIRE-211-JELLYFIN-124-NATIVE-LOAD-2026-11-25.md.
+
+### 2026-11-25 — ISSUE171 no-effect cancellation with permanent stale replay fence
+
+Added root-only dry-run-by-default retire-no-effect CLI requiring
+original operation repeated, exact HA creator and independent
+non-secret evidence confirming native POST had no effect and cannot
+finish late. Pending id:null only. Explicit --apply fsyncs audit
+attempt and writes state=retired atomically into the protected v2
+create journal; v1 journals migrate safely. Tombstones permanently
+deny the old operation but free 16-profile capacity and display
+name; no name-based automatic cancel/adopt. Unknown native outcome
+still requires manual proof; name absence alone is insufficient.
+Journal 64-record lifetime cap remains fail-closed with no unsafe
+tombstone deletion. New focused unit and real localhost HTTP broker
+tests cover stale browser form rejection, creator isolation and
+safe same-name reuse. No HAOS or native user changes.
+Details: ISSUE-171-IDEMPOTENT-ADD-PROFILE-2026-11-25.md.

@@ -189,3 +189,75 @@ NOT sufficient proof of no side effect. This retirement path
 is NOT implemented or executed; until then, an id:null intent
 must remain reserved. Do not change the established
 recover-existing-UID path or relax the 16-profile limit.
+
+## 2026-11-25 — audited no-effect retirement and durable tombstones
+
+Implemented a **separate** root-only operator command for the case
+where an id:null creation intent demonstrably did NOT cause a native
+Jellyfin account to be created and cannot later finish creating one.
+This is NOT suitable for timeout/unknown-outcome cases where the
+request might still be running; use the existing UID reconciliation
+tool only when exact creation provenance is independently confirmed.
+
+Dry-run, which changes no journal or audit state:
+
+    python3 media_stack/sso/jellyfin-login.py retire-no-effect \
+      --operation <original-opaque-id> \
+      --confirm-operation <same-original-opaque-id> \
+      --creator <exact-trusted-HA-identity> \
+      --evidence "Independent, complete proof of no native POST and no late completion"
+
+After independently verifying the evidence, explicitly add --apply.
+Do not put credentials or other secrets in the evidence note.
+This CLI is **not** exposed via the HA browser.
+
+The implementation holds the same POSIX registry lock, checks the
+exact operation/owner, requires pending state with id:null, refuses
+existing registered identities, validates native user inventory and
+refuses any account with the expected full managed name. Native
+inventory absence is only a conservative check, NEVER sufficient
+proof of no side effect, because a native account could have been
+renamed or an in-flight POST could complete later. The operator
+must independently establish a final no-effect outcome.
+
+Successful --apply first appends an fsynced, root-only audit event
+including the explicit evidence, then atomically replaces and
+fsyncs the **same** creation journal entry with state=retired and
+id:null. The operation's opaque ID, creator, name and immutable key
+remain as a permanent tombstone. Creation admission excludes retired
+keys from the 16-profile capacity calculation and their names from
+the current-name reservation; owner-only pending lists omit them.
+But a submitted old form token is NEVER reusable: it is rejected
+before any native Jellyfin POST, even after another owner creates a
+profile with that same display name.
+
+Journal schema now writes version 2 with state=pending|retired.
+Existing version-1 root-only journals are read and normalized as
+pending records; a subsequent durable save upgrades them to v2
+without deleting prior mappings. A retired record must have id:null,
+and malformed/duplicated operation IDs or keys fail closed.
+Every tombstone is retained; the maximum 64-operation journal limit
+still applies even after retirement. No pruning/compaction is
+implemented: discarding tombstones would re-enable stale replay
+unless an equally durable permanent denylist replaced them.
+
+If auditing fails, the state is unchanged. If the journal's atomic
+replace succeeds but its directory fsync reports failure, the
+operator may see an error although the retirement exists: re-read
+the journal, never retry/create using the old operation and never
+delete the tombstone.
+
+Offline tests cover fail-before-native-POST, separate dry-run
+and --apply, proof/owner mismatches, unknown versus known UID,
+native-name collision, audit and journal failures, capacity
+release at 16 slots, a new owner creating the former name with a
+new operation, stale replay rejection, legacy-v1 upgrade and
+malformed state refusal. The real local broker HTTP test also
+proves owner-only pending warning disappears on retirement, the
+old operation returns HTTP503 without native creation, and a
+different fresh operation creates exactly one new mock user.
+
+**No operation was retired against live Jellyfin**, and this
+source-only workflow does not prove the external no-effect
+evidence itself. Independent security review and live acceptance
+are still required before deployment.

@@ -85,6 +85,7 @@ class ProfileTests(unittest.TestCase):
         directory = Path(self.temp.name)
         self.file = directory / 'jellyfin.profiles.json'
         self.create_ops_file = directory / 'jellyfin.profile-creates.json'
+        self.create_audit_file = directory / 'jellyfin.profile-create-recovery.log'
         self.viewer = directory / 'jellyfin.viewer-id'
         self.password = directory / 'admin-password'
         self.viewer.write_text(SHARED + '\n', encoding='ascii')
@@ -95,6 +96,7 @@ class ProfileTests(unittest.TestCase):
         self.patchers = [
             patch.object(BROKER, 'PROFILES_FILE', self.file),
             patch.object(BROKER, 'PROFILE_CREATE_OPS_FILE', self.create_ops_file),
+            patch.object(BROKER, 'PROFILE_CREATE_AUDIT_FILE', self.create_audit_file),
             patch.object(BROKER, 'VIEWER_ID', self.viewer),
             patch.object(BROKER, 'PASSWORD', self.password),
             patch.object(BROKER, '_admin_token', return_value='test-admin-session'),
@@ -355,6 +357,63 @@ class ProfileTests(unittest.TestCase):
             self.assertIn('Profile created', replay_page)
             self.assertEqual(len(self.jellyfin.created), posts_before + 1)
             self.assertEqual(len(BROKER.list_profiles()), 2)
+
+            # Another native POST may have definitely failed before sending
+            # any bytes. It must remain owner-only pending until a root
+            # operator audits independent no-effect evidence. Afterwards the
+            # browser's stale operation must NEVER create a native account.
+            status, page = send('GET', '/pair')
+            old_csrf = re.findall(r'name="csrf" value="([^"]+)"', page)[1]
+            retired_op = re.search(r'name="operation" value="([^"]+)"', page).group(1)
+            native = self.jellyfin.request
+
+            def fail_pre_send(method, path, token=None, payload=None, expected=200):
+                if method == 'POST' and path == '/Users/New':
+                    raise OSError('synthetic native POST never started')
+                return native(method, path, token=token, payload=payload, expected=expected)
+
+            with patch.object(BROKER, '_jellyfin_request', side_effect=fail_pre_send):
+                status, error_page = send('POST', '/pair', data={
+                    'csrf': old_csrf, 'action': 'create',
+                    'name': 'NeverCreated', 'operation': retired_op})
+            self.assertEqual(status, 503)
+            self.assertIn('Creation not confirmed', error_page)
+            status, page = send('GET', '/pair')
+            self.assertIn('needs administrator recovery', page)
+            self.assertNotIn('Resume profile: NeverCreated', page)
+            status, other_page = send('GET', '/pair', user='ha-other')
+            self.assertNotIn('NeverCreated', other_page)
+            original_creations = len(self.jellyfin.created)
+            evidence = 'Independent transport audit proves native POST was never sent'
+            preflight = BROKER.retire_no_effect_profile_create(
+                retired_op, 'ha-admin', confirmed_operation=retired_op,
+                evidence=evidence)
+            self.assertTrue(preflight['verified_no_matching_name'])
+            self.assertEqual(BROKER._load_create_operations()[-1]['state'], 'pending')
+            BROKER.retire_no_effect_profile_create(
+                retired_op, 'ha-admin', confirmed_operation=retired_op,
+                evidence=evidence, apply=True)
+            self.assertEqual(BROKER._load_create_operations()[-1]['state'], 'retired')
+            self.assertTrue(self.create_audit_file.exists())
+            status, page = send('GET', '/pair')
+            self.assertNotIn('NeverCreated', page)
+            csrf_create = re.findall(r'name="csrf" value="([^"]+)"', page)[1]
+            self.assertEqual(send('POST', '/pair', data={
+                'csrf': csrf_create, 'action': 'create',
+                'name': 'NeverCreated', 'operation': retired_op})[0], 503)
+            self.assertEqual(len(self.jellyfin.created), original_creations)
+            status, fresh_page = send('GET', '/pair')
+            fresh_op = re.search(r'name="operation" value="([^"]+)"', fresh_page).group(1)
+            self.assertNotEqual(fresh_op, retired_op)
+            fresh_csrf = re.findall(r'name="csrf" value="([^"]+)"', fresh_page)[1]
+            status, result_page = send('POST', '/pair', data={
+                'csrf': fresh_csrf, 'action': 'create',
+                'name': 'NeverCreated', 'operation': fresh_op})
+            self.assertEqual(status, 200)
+            self.assertIn('Profile created', result_page)
+            self.assertEqual(len(self.jellyfin.created), original_creations + 1)
+            with self.assertRaisesRegex(ValueError, 'permanently retired'):
+                BROKER.create_profile('NeverCreated', 'ha-admin', retired_op)
 
             status, page = send('GET', '/pair', user='')
             self.assertEqual(status, 403)
