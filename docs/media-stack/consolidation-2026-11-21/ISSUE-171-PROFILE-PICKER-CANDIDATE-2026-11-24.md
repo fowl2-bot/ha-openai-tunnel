@@ -598,3 +598,26 @@ Required acceptance before claiming true Add Profile:
    or shared pending supported-client acceptance.
 
 No Add Profile or Bonfire link API was changed in this turn.
+
+### 2026-11-25 — verified actual Bonfire 2.1.1 plugin startup
+
+Bonfire v2.1.1 official released DLL (published SHA256 verified)
+was installed only in a rootless, network-none, disposable Jellyfin
+12.4 container. Jellyfin logs explicitly confirmed plugin loaded
+and Bonfire bootstrap completed under .NET10.0.14, plus sign-in
+listener registration; generated plugin metadata Active/ABI12.4.
+Real unauthenticated API probes: public Jellyfin and Bonfire info,
+and Bonfire's 1 MB Web script HTTP200; protected startup/list/
+linked-accounts/status API each HTTP401. Fresh Bonfire remains OFF
+by default with RequireMainPin enabled, as tagged source specifies.
+No accounts, PINs, persistent volumes or HAOS settings touched.
+The individual runtime probes passed. Optional source-controlled
+standalone smoke runner has shell-syntax PASS only; devLaptop remote
+job execution repeatedly returned lost without a completion record.
+The temporary native test pod and downloaded ZIP were removed.
+Details: BONFIRE-211-JELLYFIN-124-NATIVE-LOAD-2026-11-25.md.
+
+Binary loading and unauthenticated API validation do not establish
+Bonfire's *enabled* profile-linking, Web bearer containment, native
+client UI, playback/HLS/WebSocket or cross-client Add Profile behavior.
+Those remain STOP-SHIP.

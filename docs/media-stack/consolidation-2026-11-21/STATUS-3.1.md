@@ -399,3 +399,16 @@ Operator recovery and pending-capacity regression currently have
 and audit-fsync fail-closed behavior. Neither the operator recovery
 command nor any real account creation has been executed against
 live Jellyfin.
+
+### 2026-11-25 — Bonfire 2.1.1 actual plugin startup on Jellyfin12.4
+
+Official SHA256-verified Bonfire2.1.1 DLL loaded and bootstrapped
+under rootless isolated Jellyfin12.4.0/.NET10.0.14. Plugin metadata
+Active/targetAbi12.4; public JS/info HTTP200, protected
+startup/list/links/status HTTP401 without login. New install
+defaults Bonfire off (intentional, tagged-source BonfireOn=false).
+Added optional test-only Bonfire load smoke runner (syntax verified);
+full wrapper attempts lost their remote shell job, so only the
+individually executed native runtime checks are recorded PASS.
+No real users, HAOS or production ingress modified.
+More: BONFIRE-211-JELLYFIN-124-NATIVE-LOAD-2026-11-25.md.

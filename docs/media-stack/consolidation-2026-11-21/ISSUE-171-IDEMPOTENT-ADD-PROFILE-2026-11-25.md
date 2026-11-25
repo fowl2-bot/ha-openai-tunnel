@@ -169,3 +169,23 @@ and parent directory before the UID journal is mutated; a failed
 audit aborts the binding. The recovery command does not prove
 account-to-operation provenance; independent operator evidence
 remains mandatory.
+
+## Further security review: uncommitted, definitely no-effect intents
+
+After b84950e, an independent reviewer noted that a durable
+id:null intent may be left even if the native POST never ran
+(e.g. a crash immediately after writing the intent) or its
+failure was proven to have had no effect. Such an operation still
+reserves a slot/name, appropriately fail-closed.
+
+A future explicit root-only, independently evidenced **no-effect
+retirement** workflow must release the capacity without allowing
+a stale browser request to replay the old operation. It requires
+a durable tombstone, fsynced operator audit, trusted independent
+evidence that the native create could not complete late, exact
+original operation/owner, and no name-based automatic adoption.
+Simply not finding a native account of the expected name is
+NOT sufficient proof of no side effect. This retirement path
+is NOT implemented or executed; until then, an id:null intent
+must remain reserved. Do not change the established
+recover-existing-UID path or relax the 16-profile limit.
