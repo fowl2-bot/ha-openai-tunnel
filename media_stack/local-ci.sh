@@ -11,6 +11,7 @@ bash -n media_stack/sso/smoke-test.sh
 bash -n media_stack/sso/experience/native-scoped-proxy-smoke.sh
 bash -n media_stack/sso/experience/native-scoped-proxy-observer.sh
 bash -n media_stack/sso/experience/native-bonfire-211-load-smoke.sh
+bash -n media_stack/sso/experience/native-web-menu-nginx-observer.sh
 bash -n media_stack/experiments/subtitles/docker-smoke.sh
 bash -n media_stack/experiments/books/run-disposable.sh
 bash -n media_stack/experiments/tizen/prepare-offline.sh

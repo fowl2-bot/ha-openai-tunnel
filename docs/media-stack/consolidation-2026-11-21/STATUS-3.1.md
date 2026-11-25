@@ -444,3 +444,18 @@ CI also checks the source. This is stock desktop/mobile navigation
 once deployed, not an automatic profile overlay, native linked
 client, or authenticated HLS/WS acceptance.
 See ISSUE-171-STOCK-WEB-PROFILE-MENU-2026-11-25.md.
+
+### 2026-11-25 — ISSUE171 actual nginx profile-menu route
+
+The exact ingress source location ran under rootless zero-network
+nginx with private Unix observing broker: 14/14 real HTTP checks
+PASS for HA role/identity/ingress gating, rejection of unwanted
+method/query/paths, and no synthetic browser bearer/cookie
+forwarding. Fresh pinned Jellyfin12.4 served its anonymous stock
+/web/config.json HTTP200 JSON with menuLinks:[] after first-run
+startup (temporary HTTP503 during migrations). Reusable optional
+source-extracted nginx+Node fixture added, shell syntax tested.
+Whole-script remote job returned lost; manual individual steps PASS.
+No production/HAOS or real account actions. New-tab UX, HLS/WS,
+Bonfire enabled-mode, Seerr two-user still STOP-SHIP.
+Details: ISSUE-171-WEB-MENU-NGINX-NATIVE-HTTP-2026-11-25.md.
