@@ -9,6 +9,7 @@ binds every backend API request to Supervisor's current HA user identity.
 Neither the admin token nor any native Jellyfin bearer enters HA browser storage.
 Native clients use Jellyfin's independently authenticated port and accounts.
 """
+import argparse
 from http.server import BaseHTTPRequestHandler
 import http.client
 import hashlib
@@ -22,6 +23,7 @@ import re
 import secrets
 import stat
 import socketserver
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
@@ -31,6 +33,7 @@ PASSWORD = DATA / 'internal/jellyfin.admin-password'
 VIEWER_ID = DATA / 'internal/jellyfin.viewer-id'
 PROFILES_FILE = DATA / 'internal/jellyfin.profiles.json'
 PROFILE_CREATE_OPS_FILE = DATA / 'internal/jellyfin.profile-creates.json'
+PROFILE_CREATE_AUDIT_FILE = DATA / 'internal/jellyfin.profile-create-recovery.log'
 WEB_USERS_FILE = DATA / 'internal/jellyfin.web-users.json'
 WEB_LINKS_FILE = DATA / 'internal/jellyfin.web-links.json'
 SOCKET_PATH = Path('/run/media-stack-jellyfin-login.sock')
@@ -407,7 +410,14 @@ def create_profile(label, creator, operation=None):
                                      existing['created_by'] != creator):
             raise ValueError('Profile create operation belongs to a different request')
         if existing is None:
-            if len(profiles) >= 16 or len(operations) >= 64:
+            # The native account may already exist for an uncommitted intent.
+            # Reserve a slot for EVERY unresolved operation (including
+            # id:null) so another owner cannot consume its last slot and
+            # permanently strand recovery. Count completed operations by
+            # their profile key ONCE, not once per registry+ledger entry.
+            occupied_keys = {profile['key'] for profile in profiles}
+            occupied_keys.update(record['key'] for record in operations)
+            if len(occupied_keys) >= 16 or len(operations) >= 64:
                 raise ValueError('Household profile creation limit reached')
             if any(p['name'].casefold() == label.casefold() for p in profiles):
                 raise ValueError('A profile with this name already exists')
@@ -465,6 +475,101 @@ def create_profile(label, creator, operation=None):
         if len(profiles) >= 16:
             raise ValueError('Household profile limit reached')
         _save_profiles(directory_fd, profiles + [result])
+        return result
+
+
+def _recovery_audit(directory_fd, event):
+    """Durable root-only append of an *attempt* before operator identity binding.
+
+    The event proves an approved recovery was attempted, not that it
+    completed; the operation journal remains the canonical outcome.
+    """
+    name = PROFILE_CREATE_AUDIT_FILE.name
+    fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW |
+                 os.O_CLOEXEC, 0o600, dir_fd=directory_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError('Unsafe profile recovery audit log')
+        raw = (json.dumps(event, ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii')
+        if os.write(fd, raw) != len(raw):
+            raise OSError('Partial operator recovery audit')
+        os.fsync(fd)
+        # When the audit log was created for the first time, its directory
+        # entry must also be durable before committing the UID journal.
+        os.fsync(directory_fd)
+    finally:
+        os.close(fd)
+
+
+def reconcile_profile_create(operation, creator, user_id, *,
+                             confirmed_uid, evidence, apply=False):
+    """Explicit operator-bound recovery for a creation whose native UID was lost.
+
+    There is NO automated name-based adoption. The operator must use
+    independent evidence identifying the exact native Jellyfin UID
+    originating in this previously submitted operation. This checks
+    the candidate's exact native identity and policy, and refuses
+    duplicates, but it CANNOT prove provenance by itself. Never call
+    from an unprivileged HA HTTP endpoint.
+    """
+    if (not isinstance(operation, str) or not PROFILE_CREATE_OPERATION.fullmatch(operation) or
+            not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator) or
+            not _user_id(user_id) or
+            not isinstance(confirmed_uid, str) or
+            confirmed_uid != user_id or
+            not isinstance(evidence, str) or not 16 <= len(evidence) <= 512 or
+            any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+        raise ValueError('Recovery requires exact operation, creator, repeated UID and evidence')
+    with _profiles_lock() as directory_fd:
+        profiles = _load_profiles()
+        operations = _load_create_operations()
+        row = next((item for item in operations
+                    if item['operation'] == operation), None)
+        if row is None or row['created_by'] != creator:
+            raise ValueError('Unknown recovery operation or owner')
+        if row['id'] is not None:
+            raise ValueError('Recovery operation already has a recorded native UID')
+        if len(profiles) >= 16:
+            raise ValueError('Household profile limit reached')
+        normalized_uid = user_id.lower().replace('-', '')
+        if (any(p['key'] == row['key'] or
+                p['name'].casefold() == row['name'].casefold() or
+                p['id'].lower().replace('-', '') == normalized_uid for p in profiles) or
+                any(item is not row and item['id'] is not None and
+                    item['id'].lower().replace('-', '') == normalized_uid
+                    for item in operations)):
+            raise ValueError('Recovery native UID conflicts with an existing profile')
+        token = _admin_token()
+        users = _jellyfin_request('GET', '/Users', token=token)
+        expected_name = 'Media Stack - ' + row['name']
+        if not isinstance(users, list) or any(
+                not isinstance(u, dict) or not isinstance(u.get('Name'), str) or
+                not _user_id(u.get('Id')) for u in users):
+            raise ValueError('Cannot verify native account inventory')
+        matching_names = [u for u in users if u['Name'].casefold() == expected_name.casefold()]
+        if (len(matching_names) != 1 or
+                matching_names[0]['Id'].lower().replace('-', '') != normalized_uid):
+            raise ValueError('Native recovery candidate not uniquely identified')
+        native = _verified_user(token, user_id)
+        if native.get('Name') != expected_name:
+            raise ValueError('Native recovery name mismatch')
+        result = {'operation': operation, 'created_by': creator,
+                  'name': row['name'], 'id': user_id, 'verified': True}
+        if not apply:
+            return result
+        # This is an explicit human decision. If audit persistence fails,
+        # do not mutate the identity journal. Neither approval nor the
+        # readback is sufficient to infer provenance automatically.
+        _recovery_audit(directory_fd, {
+            'event': 'operator-approved-uid-binding',
+            'time_unix': int(time.time()), 'operation': operation,
+            'creator': creator, 'native_uid': user_id, 'evidence': evidence,
+        })
+        row['id'] = user_id
+        _save_create_operations(directory_fd, operations)
         return result
 
 
@@ -1266,5 +1371,32 @@ def main():
         server.serve_forever()
 
 
+def _operator_recovery_cli(argv):
+    parser = argparse.ArgumentParser(
+        description='Root-only, exact UID profile-create reconciliation; dry-run by default')
+    parser.add_argument('--operation', required=True)
+    parser.add_argument('--creator', required=True)
+    parser.add_argument('--native-uid', required=True)
+    parser.add_argument('--confirm-native-uid', required=True)
+    parser.add_argument('--evidence', required=True,
+                        help='Non-secret explanation of independently verified native creation provenance')
+    parser.add_argument('--apply', action='store_true',
+                        help='Explicitly bind UID into the existing pending creation intent')
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        raise ValueError('Operator profile recovery requires root')
+    result = reconcile_profile_create(
+        args.operation, args.creator, args.native_uid,
+        confirmed_uid=args.confirm_native_uid, evidence=args.evidence,
+        apply=args.apply)
+    print(json.dumps({'status': 'bound' if args.apply else 'verified-only',
+                      'operation': result['operation'],
+                      'creator': result['created_by'],
+                      'native_uid': result['id']}))
+
+
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1:
+        _operator_recovery_cli(sys.argv[1:])
+    else:
+        main()

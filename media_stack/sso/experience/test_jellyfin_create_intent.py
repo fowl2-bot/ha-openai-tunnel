@@ -4,6 +4,8 @@ No real Jellyfin requests/accounts; native API calls are fully mocked and
 all protected broker files live under a newly created private temp dir.
 """
 import importlib.util
+import io
+from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import tempfile
@@ -29,6 +31,7 @@ class AddProfileIntentTests(unittest.TestCase):
         base.chmod(0o700)
         self.module.PROFILES_FILE = base / 'jellyfin.profiles.json'
         self.module.PROFILE_CREATE_OPS_FILE = base / 'jellyfin.profile-creates.json'
+        self.module.PROFILE_CREATE_AUDIT_FILE = base / 'jellyfin.profile-create-recovery.log'
         self.module._admin_token = lambda: 'fake-nonprod-admin-token-32-chars'
         self.users = {}
         self.calls = []
@@ -281,6 +284,163 @@ class AddProfileIntentTests(unittest.TestCase):
         self.assertNotIn('name="operation" value="' + OP1 + '"', page)
         self.assertEqual(self.module.pending_profile_creates(BOB), [])
 
+    def test_pending_known_uid_reserves_last_capacity_slot(self):
+        # 15 committed users + 1 native user whose private registry save
+        # failed must occupy all 16 slots, so an unrelated new create cannot
+        # strand the recoverable original behind the capacity check.
+        for i in range(15):
+            self.module.create_profile(f"User{i}", ALICE,
+                                       chr(ord("D") + i) * 43)
+        with patch.object(self.module, '_save_profiles',
+                          side_effect=OSError('registry not committed')):
+            with self.assertRaises(OSError):
+                self.module.create_profile('Pending', BOB, OP1)
+        self.assertEqual(len(self.module.list_profiles()), 15)
+        self.assertEqual(self.native_posts(), 16)
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            self.module.create_profile('Intruder', ALICE, OP2)
+        self.assertEqual(self.native_posts(), 16)
+        recovered = self.module.create_profile('Pending', BOB, OP1)
+        self.assertEqual(recovered['name'], 'Pending')
+        self.assertEqual(len(self.module.list_profiles()), 16)
+        self.assertEqual(self.native_posts(), 16)
+
+    def test_unknown_native_uid_reserves_slot_until_operator_recovery(self):
+        for i in range(15):
+            self.module.create_profile(f"User{i}", ALICE,
+                                       chr(ord("D") + i) * 43)
+        self.fail_after_post = True
+        with self.assertRaisesRegex(ValueError, 'Lost native'):
+            self.module.create_profile('Pending', BOB, OP1)
+        self.assertEqual(self.native_posts(), 16)
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            self.module.create_profile('Intruder', ALICE, OP2)
+        self.assertEqual(self.native_posts(), 16)
+        with self.assertRaisesRegex(ValueError, 'trusted recovery'):
+            self.module.create_profile('Pending', BOB, OP1)
+
+    def test_completed_journal_records_do_not_double_reserve_slots(self):
+        for i in range(16):
+            self.module.create_profile(f"User{i}", ALICE,
+                                       chr(ord("D") + i) * 43)
+        self.assertEqual(len(self.module.list_profiles()), 16)
+        self.assertEqual(len(self.persisted_ops()), 16)
+        with self.assertRaisesRegex(ValueError, 'limit reached'):
+            self.module.create_profile('Next', BOB, OP1)
+        existing = self.module.create_profile('User0', ALICE, "D" * 43)
+        self.assertEqual(existing['name'], 'User0')
+        self.assertEqual(self.native_posts(), 16)
+
+    def test_operator_reconcile_unknown_uid_requires_exact_attested_identity(self):
+        self.fail_after_post = True
+        with self.assertRaises(ValueError):
+            self.module.create_profile('Alice', ALICE, OP1)
+        uid = next(iter(self.users))
+        self.fail_after_post = False
+        evidence = 'Manually verified Jellyfin create POST operation correlation'
+        helper = self.module.reconcile_profile_create
+        kwargs = {'confirmed_uid': uid, 'evidence': evidence}
+        with self.assertRaisesRegex(ValueError, 'owner'):
+            helper(OP1, BOB, uid, **kwargs)
+        with self.assertRaisesRegex(ValueError, 'repeated UID'):
+            helper(OP1, ALICE, uid, confirmed_uid='f' * 32,
+                   evidence=evidence)
+        with self.assertRaisesRegex(ValueError, 'repeated UID'):
+            helper(OP1, ALICE, uid, confirmed_uid=uid, evidence='weak')
+        summary = helper(OP1, ALICE, uid, **kwargs)
+        self.assertTrue(summary['verified'])
+        self.assertEqual(self.persisted_ops()[0]['id'], None)
+        self.assertFalse(self.module.PROFILE_CREATE_AUDIT_FILE.exists())
+        result = helper(OP1, ALICE, uid, **kwargs, apply=True)
+        self.assertEqual(result['id'], uid)
+        self.assertEqual(self.persisted_ops()[0]['id'], uid)
+        audit = json.loads(self.module.PROFILE_CREATE_AUDIT_FILE.read_text().strip())
+        self.assertEqual(audit['native_uid'], uid)
+        self.assertEqual(audit['operation'], OP1)
+        self.assertEqual(audit['creator'], ALICE)
+        self.assertEqual(audit['event'], 'operator-approved-uid-binding')
+        self.assertEqual(self.module.PROFILE_CREATE_AUDIT_FILE.stat().st_mode & 0o777,
+                         0o600)
+        with self.assertRaisesRegex(ValueError, 'already has'):
+            helper(OP1, ALICE, uid, **kwargs, apply=True)
+        recovered = self.module.create_profile('Alice', ALICE, OP1)
+        self.assertEqual(recovered['id'], uid)
+        self.assertEqual(self.native_posts(), 1)
+
+    def test_operator_recovery_rejects_wrong_name_duplicate_and_admin(self):
+        self.fail_after_post = True
+        with self.assertRaises(ValueError):
+            self.module.create_profile('Alice', ALICE, OP1)
+        uid = next(iter(self.users))
+        self.fail_after_post = False
+        kwargs = {'confirmed_uid': uid,
+                  'evidence': 'Independent Jellyfin creation log and exact UID confirmed',
+                  'apply': True}
+        self.rename = 'Different name'
+        with self.assertRaisesRegex(ValueError, 'name mismatch'):
+            self.module.reconcile_profile_create(OP1, ALICE, uid, **kwargs)
+        self.rename = None
+        self.admin = True
+        with self.assertRaisesRegex(ValueError, 'non-admin'):
+            self.module.reconcile_profile_create(OP1, ALICE, uid, **kwargs)
+        self.admin = False
+        self.users['2' * 32] = {
+            'Id': '2' * 32, 'Name': 'Media Stack - Alice',
+            'Policy': {'IsAdministrator': False, 'IsDisabled': False}}
+        with self.assertRaisesRegex(ValueError, 'uniquely identified'):
+            self.module.reconcile_profile_create(OP1, ALICE, uid, **kwargs)
+        self.assertIsNone(self.persisted_ops()[0]['id'])
+        self.assertFalse(self.module.PROFILE_CREATE_AUDIT_FILE.exists())
+
+    def test_operator_recovery_audit_failure_cannot_bind_uid(self):
+        self.fail_after_post = True
+        with self.assertRaises(ValueError):
+            self.module.create_profile('Alice', ALICE, OP1)
+        self.fail_after_post = False
+        uid = next(iter(self.users))
+        audit = self.module.PROFILE_CREATE_AUDIT_FILE
+        audit.symlink_to(self.module.PROFILES_FILE)
+        with self.assertRaises(OSError):
+            self.module.reconcile_profile_create(
+                OP1, ALICE, uid, confirmed_uid=uid,
+                evidence='Independent creation logs and UID verification', apply=True)
+        self.assertIsNone(self.persisted_ops()[0]['id'])
+        audit.unlink()
+        with patch.object(self.module, '_recovery_audit',
+                          side_effect=OSError('failed append fsync')):
+            with self.assertRaises(OSError):
+                self.module.reconcile_profile_create(
+                    OP1, ALICE, uid, confirmed_uid=uid,
+                    evidence='Independent creation logs and UID verification', apply=True)
+        self.assertIsNone(self.persisted_ops()[0]['id'])
+
+    def test_root_only_operator_cli_dry_run_and_explicit_apply(self):
+        uid = '1' * 32
+        summary = {'operation': OP1, 'created_by': ALICE,
+                   'id': uid, 'verified': True}
+        common = ['--operation', OP1, '--creator', ALICE,
+                  '--native-uid', uid, '--confirm-native-uid', uid,
+                  '--evidence', 'Independent Jellyfin creation event proof and UID']
+        with (patch.object(self.module, 'reconcile_profile_create',
+                           return_value=summary) as recovery,
+              patch.object(self.module.os, 'geteuid', return_value=1001)):
+            with self.assertRaisesRegex(ValueError, 'requires root'):
+                self.module._operator_recovery_cli(common + ['--apply'])
+            recovery.assert_not_called()
+        with (patch.object(self.module, 'reconcile_profile_create',
+                           return_value=summary) as recovery,
+              patch.object(self.module.os, 'geteuid', return_value=0)):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.module._operator_recovery_cli(common)
+            self.assertEqual(json.loads(out.getvalue())['status'],
+                             'verified-only')
+            self.assertFalse(recovery.call_args.kwargs['apply'])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.module._operator_recovery_cli(common + ['--apply'])
+            self.assertEqual(json.loads(out.getvalue())['status'], 'bound')
+            self.assertTrue(recovery.call_args.kwargs['apply'])
     def test_pair_page_escapes_operation_and_label(self):
         page = self.module.pair_page('', create_token='csrfvalue',
                                       create_operation='op-token',

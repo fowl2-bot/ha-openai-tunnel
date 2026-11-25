@@ -378,3 +378,24 @@ operation resume; cross-creator disclosure denied. Focused fault
 injection now 17 PASS, full host suite PASS. No HAOS deployment;
 unknown native response operator path and Bonfire cross-client
 link remain STOP-SHIP.
+
+### 2026-11-25 — ISSUE171 capacity reservation and root-only reconciliation
+
+Fixed peer-reproduced race: 15 committed + one pending native create
+now reserve all 16 slots, even when pending UID is unknown; old
+completed intents count once by immutable profile key. Added
+root-only dry-run-by-default operator recovery CLI for unknown native
+UID: exact operation+creator+UID (repeated) and evidence required;
+native inventory unique full name, exact UID, active/nonadmin policy,
+journal/registry conflict guards, root-only fsynced audit event
+before --apply UID binding. No name-only auto-adoption, no native
+create or external accounts touched. Pending owner then resumes
+through existing HA UI with fresh CSRF. Real operator provenance
+verification is still an explicit human responsibility and
+production rollout remains STOP-SHIP pending independent review.
+
+Operator recovery and pending-capacity regression currently have
+24 focused offline tests passing, including dry-run-by-default CLI
+and audit-fsync fail-closed behavior. Neither the operator recovery
+command nor any real account creation has been executed against
+live Jellyfin.

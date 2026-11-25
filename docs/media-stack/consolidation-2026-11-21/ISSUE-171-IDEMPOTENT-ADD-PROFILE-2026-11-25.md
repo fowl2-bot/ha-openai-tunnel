@@ -67,7 +67,7 @@ make unknown-outcome native POST automatically reconcilable.
 ## Test evidence
 
 New test_jellyfin_create_intent.py entirely mocks Jellyfin and
-uses a new private temporary filesystem per test: 17 PASS covering
+uses a new private temporary filesystem per test: 24 PASS covering
 same-operation replay, cross-owner/changed-name denial, lost native
 response, untrusted name drift/UID, disabled/admin policy, journal
 write failure, registry pre-replace failure, ambiguous post-replace
@@ -99,3 +99,73 @@ regression passes. No real native user created and no HAOS changed.
 4. Actual Jellyfin12.4 authenticated HLS/WS and stale in-flight
    streams, Bonfire runtime and Seerr two-user CSRF/logout acceptance
    remain unrun. HAOS/ingress unchanged; /seerr/* stays HTTP503.
+
+## 2026-11-25 capacity reservations and operator-only recovery
+
+An independent review reproduced an over-capacity orphan: 15
+committed profiles plus one known-UID pending create were 16 native
+users, but another creator could start an additional operation and
+consume the final *registered* slot. The originally pending profile
+then failed to commit. Creation admission now counts the set-union
+of committed profile keys and ALL outstanding durable intent keys
+under the same POSIX lock. Unknown-UID intents reserve their slot
+until trusted recovery, while completed intent+registry entries
+are counted only once. Tests reproduced failure before the fix
+and verify both known/unknown pending reservations and a full
+registry's original-operation replay.
+
+Added an explicit operator-only, root-only recovery entry point for
+pending intents where the remote native POST may have succeeded but
+the UID was not saved:
+
+    python3 media_stack/sso/jellyfin-login.py \
+      --operation <opaque-original-operation> \
+      --creator <exact-supervisor-ha-id> \
+      --native-uid <operator-verified-native-uid> \
+      --confirm-native-uid <same-native-uid-again> \
+      --evidence "Independent creation-log evidence identifying this UID"
+
+This form is **read-only verification by default**. With an explicit
+additional --apply flag, the operator confirms that independent
+evidence establishes the exact native UID belongs to the pending
+operation. The broker locks the canonical protected state, verifies
+the matching creator and original operation with unknown native UID,
+checks for conflicts with any existing profile or known operation,
+requires exactly ONE native Jellyfin account of the expected full
+name, and independently verifies that account's exact UID, enabled
+status and non-admin policy.
+
+Successful approval first appends a root-only, symlink/hardlink/mode
+checked, fsynced recovery-attempt audit event to
+internal/jellyfin.profile-create-recovery.log (operation, creator,
+UID, evidence note and timestamp). It then persists the UID into
+the existing operation journal. The trusted original owner can
+subsequently resume the same operation through the ordinary HA
+pairing page with a newly issued CSRF. The operator command does
+not create native users, promote accounts, grant rights, delete
+unmanaged accounts or change stored native passwords.
+
+**Important limitation:** Native UID/name/policy checks do not
+cryptographically prove that the account was created by this exact
+prior operation. That provenance must be independently established
+by the trusted operator before supplying --apply. The audit record
+means recovery was *attempted*, not that the journal commit
+necessarily succeeded. The operator must inspect state after an
+error and may reattempt only after verifying it. Never use the
+recovery command simply because a username matches.
+
+New offline fault-injection cases cover unknown UID recovery,
+dry-run no mutation, repeated UID/creator attestation, native
+name drift, admin policy, duplicate name, an unsafe audit symlink,
+and audit fsync failure blocking journal changes. Source-only
+tests do not prove live Jellyfin first-run compatibility, HAOS
+privilege separation or actual account provenance.
+
+The CLI is invoked only by a trusted root operator, not an HA
+endpoint, and has explicit dry-run / --apply separation. Operator
+CLI unit tests confirm non-root execution is rejected and that
+--apply never runs implicitly. The recovery audit fsyncs both file
+and parent directory before the UID journal is mutated; a failed
+audit aborts the binding. The recovery command does not prove
+account-to-operation provenance; independent operator evidence
+remains mandatory.
