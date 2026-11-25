@@ -43,6 +43,31 @@ Existing host tests (rc0) command SHA256
 `bb9be86dea7297789e8d5da3f99e00b9b799d7a5c4dd4f6e4b88abfc1adb286d`.
 No user credentials, Podman/WSL, HAOS or peer write used.
 
+
+## 2026-11-25 factual correction (supersedes steps 2–3 below where inconsistent)
+
+This historical audit established a real CSRF-disabled fixture gap at
+peer `f324e29`. Its requirement for per-user/session-bound or
+independently expiring *CSRF tokens* is **not a property of the exact
+shipped Seerr 3.5.2** `@dr.pogodin/csurf` 1.16.9 double-submit flow.
+The native isolated middleware returned HTTP204 with an entire valid
+cookie-secret/header pair transplanted to a different session.
+Missing header or mismatched secret/header returned HTTP403.
+There is no native token time-to-live guarantee. This does **not**
+bypass `connect.sid` authentication or account RBAC; those must
+be tested independently, especially after logout and rotation.
+
+Peer source `4d806863508471d00496dc9e9c91d6857ef0173a`
+introduced readback of CSRF-on settings and native pair transport.
+`4abb32926192ff63ee73c08a748d867b977743cd`
+corrected the final admin POST/PUT path and added mutation AST
+coverage. ISSUE-169 was independently approved DONE for its
+bounded source finding. Real native two-user Seerr session,
+CSRF/role176/role32 differential and HA/nginx remains **UNRUN**.
+Only require wrong-user/expiry denials for the *authenticated
+Seerr session*; demand CSRF 403 for missing or mismatched
+double-submit pairs. Preserve STOP-SHIP and browser HTTP503.
+
 ## Minimum native acceptance change
 
 1. In the *approved disposable Seerr fixture*, **explicitly enable**

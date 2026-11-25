@@ -11,7 +11,7 @@ actual Jellyfin, WebKit, iOS or TV tests.
 | JE/Reco+ native plugins | 3.0 + 3.1 | No browser injection; JE JSON public-config; Reco+ two-profile native recommendations and restart |
 | Subtitles, intro and metadata | 3.0 | Real scoped download, actual skip segment, metadata safety and temporary admin token revocation |
 | Household profiles and HA Web SSO | 3.1 + 3.0 | Two users, native Quick Connect, Web unlink/logout without native token revocation, history isolation |
-| Seerr household permissions (approved design, not native acceptance) | 3.1 + 3.0 | Unmodified pinned Seerr 3.5.2, dedicated trusted household only; exact member mask 176 = REQUEST(32) + AUTO_APPROVE(128) + MANAGE_REQUESTS(16), no ADMIN(2)/MANAGE_USERS(8) or extra bits; admin owner separate; defaultPermissions=176 and newPlexLogin=false; reject unknown/unapproved/duplicate/mislinked members, no guest auto-create. **Explicitly enable and verify native `network.csrfProtection`** (fresh install default is **false** in pinned image), pass genuine per-user CSRF tokens for mutations and reject missing/wrong/expired tokens. Native real user-cookie roles, two sessions, denied settings/user admin, HA/nginx CSRF and per-request binding required |
+| Seerr household permissions (approved design, not native acceptance) | 3.1 + 3.0 | Unmodified pinned Seerr 3.5.2, dedicated trusted household only; exact member mask 176 = REQUEST(32) + AUTO_APPROVE(128) + MANAGE_REQUESTS(16), no ADMIN(2)/MANAGE_USERS(8) or extra bits; admin owner separate; defaultPermissions=176 and newPlexLogin=false; reject unknown/unapproved/duplicate/mislinked members, no guest auto-create. **Explicitly enable and verify native `network.csrfProtection`** (fresh install default is **false** in pinned image), pass matching native `_csrf` cookie and `X-XSRF-TOKEN` header pairs for mutations and reject missing/mismatched pairs; enforce authenticated native session rights, logout/rotation/expiry independently, since a full valid CSRF pair is neither user-bound nor independently time-expiring. Native real user-cookie roles, two sessions, denied settings/user admin, HA/nginx CSRF and per-request binding required |
 | TV Tizen | deferred 3.2 | User-approved sideload, source/signing risk reviewed, Q70A playback/skip and pairing |
 | BookPlayer iOS | deferred 3.2 | User-approved actual downloads, chapter/offline and read-back resume or user-accepted limitation |
 | Operability | 3.0 | Backup/restore, resources, correct auth/exposure, preview/stable not concurrent |
@@ -221,3 +221,80 @@ real native availability evidence, **not** two genuine Seerr user sessions,
 per-request Jellyfin owner revocation, CSRF/logout, HA/nginx route, six-service
 image, or feature release proof. `/seerr/*` remains HTTP 503 until those
 separate gates are accepted.
+
+## 2026-11-25 peer 3.1 native evidence and CSRF gate correction
+
+**Seerr CSRF native contract:** The 2026-11-24 ISSUE-169 requirement
+that a CSRF token itself reject a wrong user or expire was over-specific.
+The pinned Seerr 3.5.2 `@dr.pogodin/csurf` 1.16.9 double-submit
+middleware accepts a valid `_csrf` secret-cookie and matching
+`X-XSRF-TOKEN` header with **no binding to a Seerr login principal
+and no independent token TTL**. In an actual isolated rootless
+`--network none` middleware test, valid pair gave HTTP204, omitted
+header HTTP403, mismatched pair HTTP403, and a complete pair
+transplanted together still HTTP204. Browser release acceptance must
+independently prove separate real `connect.sid` principals,
+role32 negative versus role176 positive, logout/rotation/expiry,
+and HA/nginx origin, **even if a valid complete CSRF pair is reused**.
+Explicitly enable `network.csrfProtection` (fresh native default
+**false**) and verify true after restart. Peer source
+`4d806863508471d00496dc9e9c91d6857ef0173a` added native
+CSRF-on assertions, paired cookie/header flow and HTTP probes;
+`4abb32926192ff63ee73c08a748d867b977743cd` fixed the
+final admin mutation and introduced all-mutations AST coverage.
+Host tests passed; genuine authenticated two-user Seerr+HA nginx
+acceptance was **not run**. See original reviewer memo's dated
+factual correction and peer `SEERR-352-REAL-CSRF-FIXTURE-2026-11-24.md`.
+
+**Actual component HTTP, not six-service acceptance:** Peer
+`72d0c6d5997325c48c9c225f66053d63a7f5537e` probed
+pinned Jellyfin 12.4 and nginx 1.28 in a rootless network-none
+pod: **15/15 actual basic HTTP** scoped prefix checks; protected
+Jellyfin HLS had no authenticated user. Peer
+`c5fa4ccfeafba9c2b307a852ad29aab7a67e8431` fixed
+an actual synthetic browser credential forwarding leak in the
+TEST-ONLY proxy and achieved **25/25 observing-upstream HTTP**
+tests including *synthetic* ranged HLS and WS101; not real
+authenticated Jellyfin HLS/WS. Peer
+`384e0320426ac0194b5f5ab4c3594b958413b832` added a
+source-only Jellyfin Web `menuLinks` entry to existing trusted
+`/jellyfin/pair`; follow-up
+`50fc979cc2143b5b4e842db974d25bf5ac4b5d90`
+recorded **14/14 manual actual isolated nginx-to-UNIX HTTP**
+tests, with the standalone wrapper's whole-run result **lost**.
+Fresh Jellyfin 12.4 returned stock `/web/config.json` JSON.
+The stock menu opens a NEW TAB; it is **not** a startup
+Netflix-like profile picker, and actual HA Supervisor trust,
+iOS WebView/Tizen and per-browser generation-stale stream
+cutoff remain unverified.
+
+**Bonfire and Add Profile:** Peer
+`3bc7a75d4a0d08a43fca012607ad12f7d3030f8d`
+pinned real Bonfire 2.1.1 source and released ZIP SHA256
+`77c72c047048a404f978127d55f51f69db8aeaa6ec2099ddd8a569f464ead6be`.
+Peer `f499013905c139f7d3a3e33c3c2eff7cbc477bfe`
+actually loaded the DLL on isolated pinned Jellyfin 12.4:
+public info/JS HTTP200, privileged endpoints HTTP401;
+plugin was **disabled** at first install. This is native load
+proof, not enabled linked-account or playback proof. Pinned
+source distinguishes consent-based Linked Accounts from
+disruptive make-profile conversion (password rotation/native
+session revocation); never replace an existing Jellyfin identity
+just to render profiles. Peer
+`a5be556d1ddd7e8996ca401a028ba846e1106787`
+added source-only durable, owner-scoped Add Profile intents,
+known-UID recovery, root-audited unknown-effect retirement and
+permanent tombstones. No real Jellyfin user was created in
+these host fixtures. Independent 3.0 source-focused test on
+`50fc979cc2143b5b4e842db974d25bf5ac4b5d90`:
+**71/71 passed** (profile create/recovery, menu and broker session).
+Bonfire linked-client adoption and real HA browser generation
+bindings remain unverified.
+
+**Full release stays STOP-SHIP:** ISSUE-13 still OPEN; none of
+these separate pods, test-only proxies, source tests or plugin
+load checks proves exact six-service Nix/HAOS image startup,
+restart/rollback, media volumes and backups, genuine Seerr
+cookie/CSRF/logout, real authenticated media HLS/WS or actual
+user-approved iOS/TV acceptance. Retain `/seerr/*` **HTTP503**;
+no production enablement or release approval.
