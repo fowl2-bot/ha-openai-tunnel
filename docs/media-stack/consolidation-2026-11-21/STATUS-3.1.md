@@ -349,3 +349,19 @@ Note live Jellyfin Web ApiKey placeholder currently intentionally
 HTTP400 until proper backend sanitization/replacement; real
 two-user streaming/WebSocket/Bonfire and ISSUE14 Seerr acceptance
 remain STOP-SHIP.
+
+### 2026-11-25 — ISSUE171 canonical broker Add Profile idempotency
+
+Created owner-bound durable operation journal BEFORE native POST and
+recorded exact native UID before canonical registry commit. Replays
+validate native exact ID/name/nonadmin/active policy and can resume
+known-UID creation after ambiguous local persistence without a
+second native POST. Unknown native response remains fail-closed
+for trusted operator reconciliation; never auto-adopt by name.
+HA form carries distinct operation ID and one-time CSRF, retains
+operation with refreshed CSRF after HTTP error. Fifteen new
+offline fault-injection tests and real localhost HTTP broker retry
+case PASS; full host CI PASS. No actual accounts or HAOS changed.
+STOP-SHIP for linked Bonfire cross-device creation, operator
+recovery UI and real Web/Seerr acceptance. Detailed in
+ISSUE-171-IDEMPOTENT-ADD-PROFILE-2026-11-25.md.

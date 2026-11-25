@@ -30,6 +30,7 @@ DATA = Path(os.environ.get('MEDIA_STACK_DATA_DIR', '/data'))
 PASSWORD = DATA / 'internal/jellyfin.admin-password'
 VIEWER_ID = DATA / 'internal/jellyfin.viewer-id'
 PROFILES_FILE = DATA / 'internal/jellyfin.profiles.json'
+PROFILE_CREATE_OPS_FILE = DATA / 'internal/jellyfin.profile-creates.json'
 WEB_USERS_FILE = DATA / 'internal/jellyfin.web-users.json'
 WEB_LINKS_FILE = DATA / 'internal/jellyfin.web-links.json'
 SOCKET_PATH = Path('/run/media-stack-jellyfin-login.sock')
@@ -38,6 +39,7 @@ DEVICE = re.compile(r'^[a-zA-Z0-9._:-]{8,100}$')
 PAIR_CODE = re.compile(r'^[1-9][0-9]{5}$')
 PROFILE_LABEL = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,30}[A-Za-z0-9])?$')
 PROFILE_KEY = re.compile(r'^p-[0-9a-f]{24}$')
+PROFILE_CREATE_OPERATION = re.compile(r'^[A-Za-z0-9_-]{32,128}$')
 USER_ID = re.compile(r'^[0-9a-fA-F]{32}$|^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
 PAIR_TOKENS = {}
 PAIR_LOCK = threading.Lock()
@@ -298,41 +300,172 @@ def _resolve_profile(profile_key, profiles):
     return matches[0]['id'], 'Media Stack - ' + matches[0]['name']
 
 
-def create_profile(label, creator):
-    """Create one Jellyfin non-admin; never adopt an unmanaged name collision."""
+def _validate_create_operations(data):
+    """Owner-bound create intents; never infer identity from display name."""
+    if (not isinstance(data, dict) or type(data.get('version')) is not int or
+            data['version'] != 1 or set(data) != {'version', 'operations'} or
+            not isinstance(data['operations'], list) or
+            len(data['operations']) > 64):
+        raise ValueError('Unsupported profile creation operation state')
+    seen_ops, seen_keys, seen_names, seen_ids = set(), set(), set(), set()
+    for entry in data['operations']:
+        if not isinstance(entry, dict) or set(entry) != {
+                'operation', 'name', 'created_by', 'key', 'id'}:
+            raise ValueError('Invalid profile creation record')
+        op, name, creator, key, uid = (entry[field] for field in (
+            'operation', 'name', 'created_by', 'key', 'id'))
+        if (not isinstance(op, str) or not PROFILE_CREATE_OPERATION.fullmatch(op) or
+                not isinstance(name, str) or not PROFILE_LABEL.fullmatch(name) or
+                not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+                any(ord(c) < 32 or ord(c) == 127 for c in creator) or
+                not isinstance(key, str) or not PROFILE_KEY.fullmatch(key) or
+                (uid is not None and not _user_id(uid))):
+            raise ValueError('Invalid profile creation record')
+        normalized = name.casefold()
+        normalized_uid = uid.lower().replace('-', '') if uid else None
+        if (op in seen_ops or key in seen_keys or normalized in seen_names or
+                (normalized_uid is not None and normalized_uid in seen_ids)):
+            raise ValueError('Duplicate profile creation record')
+        seen_ops.add(op)
+        seen_keys.add(key)
+        seen_names.add(normalized)
+        if normalized_uid is not None:
+            seen_ids.add(normalized_uid)
+    return data['operations']
+
+
+def _load_create_operations():
+    try:
+        content = _read_private(PROFILE_CREATE_OPS_FILE, maximum=65536)
+    except FileNotFoundError:
+        return []
+    try:
+        data = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Corrupt profile creation operation state') from exc
+    return _validate_create_operations(data)
+
+
+def _save_create_operations(directory_fd, operations):
+    """Durable intent *before* Jellyfin create; durable UID before registry."""
+    _validate_create_operations({'version': 1, 'operations': operations})
+    name = PROFILE_CREATE_OPS_FILE.name
+    try:
+        existing = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=directory_fd)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            info = os.fstat(existing)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('Unsafe create operation destination')
+        finally:
+            os.close(existing)
+    temp_name = '.jellyfin.create-' + secrets.token_hex(12) + '.tmp'
+    fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory_fd)
+    try:
+        raw = (json.dumps({'version': 1, 'operations': operations},
+                          separators=(',', ':'), ensure_ascii=True) + '\n').encode('ascii')
+        with os.fdopen(fd, 'wb', closefd=True) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.fsync(directory_fd)
+    finally:
+        try:
+            os.unlink(temp_name, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+
+
+def create_profile(label, creator, operation=None):
+    """Idempotent creator-bound native profile create, with durable fail-closed intent.
+
+    A lost native create response leaves an intent without a UID. NEVER
+    automatically create again or adopt by name. Only an administrator
+    may reconcile that ambiguous operation using verified native evidence.
+    """
     if not isinstance(label, str) or not PROFILE_LABEL.fullmatch(label):
         raise ValueError('Profile name must be 1-32 letters, numbers, spaces, dots, underscores or hyphens')
-    if not isinstance(creator, str) or not 1 <= len(creator) <= 128:
+    if (not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator)):
         raise ValueError('Invalid Home Assistant identity')
-    # Name collisions and a single local state transaction are checked under
-    # a process-wide POSIX lock, including any simultaneous provisioning calls.
+    if operation is None:
+        operation = secrets.token_urlsafe(32)
+    if not isinstance(operation, str) or not PROFILE_CREATE_OPERATION.fullmatch(operation):
+        raise ValueError('Invalid profile create operation')
     with _profiles_lock() as directory_fd:
         profiles = _load_profiles()
+        operations = _load_create_operations()
+        existing = next((record for record in operations
+                         if record['operation'] == operation), None)
+        if existing is not None and (existing['name'] != label or
+                                     existing['created_by'] != creator):
+            raise ValueError('Profile create operation belongs to a different request')
+        if existing is None:
+            if len(profiles) >= 16 or len(operations) >= 64:
+                raise ValueError('Household profile creation limit reached')
+            if any(p['name'].casefold() == label.casefold() for p in profiles):
+                raise ValueError('A profile with this name already exists')
+            if any(entry['name'].casefold() == label.casefold()
+                   for entry in operations):
+                raise ValueError('Profile create requires original operation or trusted recovery')
+
+        # Never reissue POST if a previous external create may have run.
+        if existing is not None and existing['id'] is None:
+            raise ValueError('Profile creation uncertain; trusted recovery required')
+        token = _admin_token()
+        expected_name = 'Media Stack - ' + label
+        if existing is None:
+            users = _jellyfin_request('GET', '/Users', token=token)
+            if not isinstance(users, list) or any(
+                    not isinstance(u, dict) or not isinstance(u.get('Name'), str)
+                    for u in users):
+                raise ValueError('Cannot verify Jellyfin user names')
+            if any(u['Name'].casefold() == expected_name.casefold() for u in users):
+                raise ValueError('Jellyfin account name belongs to an unmanaged user')
+            reserved = {record['key'] for record in operations}
+            key = 'p-' + secrets.token_hex(12)
+            while key in reserved or any(p['key'] == key for p in profiles):
+                key = 'p-' + secrets.token_hex(12)
+            existing = {'operation': operation, 'name': label,
+                        'created_by': creator, 'key': key, 'id': None}
+            operations.append(existing)
+            # Stop BEFORE native side effect unless the intent is durable.
+            _save_create_operations(directory_fd, operations)
+            created = _jellyfin_request(
+                'POST', '/Users/New', token=token,
+                payload={'Name': expected_name, 'Password': secrets.token_urlsafe(36)})
+            uid = created.get('Id') if isinstance(created, dict) else None
+            if not _user_id(uid):
+                raise ValueError('Native user creation returned unknown identity')
+            existing['id'] = uid
+            # An error here may leave the last intent (UID unknown).
+            # Never blindly retry native POST after any such error.
+            _save_create_operations(directory_fd, operations)
+
+        uid = existing['id']
+        user = _verified_user(token, uid)
+        if user.get('Name') != expected_name:
+            raise ValueError('Native profile name changed; trusted recovery required')
+        result = {'key': existing['key'], 'name': label,
+                  'id': uid, 'created_by': creator}
+        matches = [p for p in profiles
+                   if (p['key'] == result['key'] or
+                       p['name'].casefold() == label.casefold() or
+                       p['id'].lower().replace('-', '') == uid.lower().replace('-', ''))]
+        if matches:
+            if len(matches) != 1 or matches[0] != result:
+                raise ValueError('Profile registry conflicts with durable create intent')
+            return result
         if len(profiles) >= 16:
             raise ValueError('Household profile limit reached')
-        if any(p['name'].casefold() == label.casefold() for p in profiles):
-            raise ValueError('A profile with this name already exists')
-        jellyfin_name = 'Media Stack - ' + label
-        token = _admin_token()
-        users = _jellyfin_request('GET', '/Users', token=token)
-        if not isinstance(users, list) or any(
-                not isinstance(u, dict) or not isinstance(u.get('Name'), str) for u in users):
-            raise ValueError('Cannot verify Jellyfin user names')
-        if any(u['Name'].casefold() == jellyfin_name.casefold() for u in users):
-            raise ValueError('Jellyfin account name belongs to an unmanaged user')
-        # Jellyfin owns passwords for direct native login. They are generated
-        # only once, never persisted or shown to the HA browser.
-        created = _jellyfin_request(
-            'POST', '/Users/New', token=token,
-            payload={'Name': jellyfin_name, 'Password': secrets.token_urlsafe(36)})
-        user_id = created.get('Id') if isinstance(created, dict) else None
-        if not _user_id(user_id):
-            raise ValueError('Jellyfin did not create a valid managed user')
-        _verified_user(token, user_id)
-        profile = {'key': 'p-' + secrets.token_hex(12), 'name': label,
-                   'id': user_id, 'created_by': creator}
-        _save_profiles(directory_fd, profiles + [profile])
-        return profile
+        _save_profiles(directory_fd, profiles + [result])
+        return result
 
 
 def _web_name(ha_id):
@@ -771,7 +904,8 @@ def authorize_viewer(code, profile='shared'):
 
 def pair_page(prefix, token=None, message=None, success=False, profiles=None,
               create_token=None, selected='shared', owner=None,
-              web_link_token=None, linked_key=None, unlink_token=None):
+              web_link_token=None, linked_key=None, unlink_token=None,
+              create_operation=None, create_label=''):
     heading = 'Device linked' if success else 'Connect a phone or TV'
     profiles = profiles or []
     selections = [('shared', 'Media Stack Viewer (shared history)')] + [
@@ -792,6 +926,8 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
              pattern="[1-9][0-9]{{5}}" maxlength="6" required autofocus>
       <button type="submit">Connect device</button>
     </form>"""
+    if create_token is not None and create_operation is None:
+        create_operation = secrets.token_urlsafe(32)
     create = '' if create_token is None else f"""
     <h2>Add a household profile</h2>
     <p>Each profile has separate watch history, playback progress, and favourites.
@@ -799,8 +935,10 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
     <form method="post" action="pair" autocomplete="off">
       <input type="hidden" name="csrf" value="{html.escape(create_token, quote=True)}">
       <input type="hidden" name="action" value="create">
+      <input type="hidden" name="operation" value="{html.escape(create_operation, quote=True)}">
       <label for="name">Profile name</label>
-      <input id="name" name="name" type="text" maxlength="32" required
+      <input id="name" name="name" type="text" maxlength="32"
+             value="{html.escape(create_label, quote=True)}" required
              pattern="[A-Za-z0-9][A-Za-z0-9 _.-]*">
       <button type="submit">Add profile</button>
     </form>"""
@@ -954,14 +1092,14 @@ class Handler(BaseHTTPRequestHandler):
                         'application/x-www-form-urlencoded' or not 1 <= count <= 512):
                     return self.respond(400)
                 params = parse_qs(self.rfile.read(count).decode('ascii'), strict_parsing=True,
-                                  max_num_fields=4)
+                                  max_num_fields=5)
                 purpose = params.get('action', [''])[0]
                 if purpose not in ('pair', 'create', 'web-link', 'web-unlink'):
                     return self.respond(400)
                 allowed = ({'csrf', 'action', 'profile', 'code'} if purpose == 'pair'
                            else {'csrf', 'action', 'profile'} if purpose == 'web-link'
                            else {'csrf', 'action'} if purpose == 'web-unlink'
-                           else {'csrf', 'action', 'name'})
+                           else {'csrf', 'action', 'name', 'operation'})
                 if set(params) != allowed or any(len(values) != 1 for values in params.values()):
                     return self.respond(400)
                 token = params['csrf'][0]
@@ -988,7 +1126,23 @@ class Handler(BaseHTTPRequestHandler):
                         unlink_token=new_pair_token(user, 'web-unlink'), profiles=profiles,
                         message='Web profile linked. Open Jellyfin Web again to use the same profile as your devices.'))
                 if purpose == 'create':
-                    profile = create_profile(params['name'][0], user)
+                    create_operation = params['operation'][0]
+                    create_name = params['name'][0]
+                    try:
+                        profile = create_profile(create_name, user, create_operation)
+                    except (OSError, ValueError):
+                        # The same durable operation ID MUST be retained when
+                        # refreshing the one-shot CSRF after an ambiguous
+                        # native POST or directory fsync failure. A new ID
+                        # must NEVER silently adopt a colliding user by name.
+                        return self.html_response(pair_page(
+                            '', token=new_pair_token(user, 'pair'),
+                            create_token=new_pair_token(user, 'create'),
+                            create_operation=create_operation, create_label=create_name,
+                            profiles=list_profiles(), owner=user,
+                            message=('Creation not confirmed. Retry this same form. '
+                                     'If still pending, ask an administrator to reconcile '
+                                     'the account before starting a new profile.')), 503)
                     profiles = list_profiles()
                     return self.html_response(pair_page(
                         '', token=new_pair_token(user, 'pair'),
