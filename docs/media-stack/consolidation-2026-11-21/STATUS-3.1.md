@@ -429,3 +429,18 @@ tombstone deletion. New focused unit and real localhost HTTP broker
 tests cover stale browser form rejection, creator isolation and
 safe same-name reuse. No HAOS or native user changes.
 Details: ISSUE-171-IDEMPOTENT-ADD-PROFILE-2026-11-25.md.
+
+### 2026-11-25 — stock Jellyfin Web menu entry for Add Profile
+
+Added source-only ingress-scoped Jellyfin Web config.json override:
+nginx exact /jellyfin/web/config.json checks HA admin/subject,
+permits GET only and strips untrusted browser headers before
+private UNIX broker /web-config. Broker preserves native stock
+config and appends one ingress-qualified "Profiles & devices"
+menuLinks entry to existing HA owner/CSRF-protected /jellyfin/pair.
+Direct/native Jellyfin config and all other proxy routes untouched.
+Six focused unit/real localhost broker HTTP tests PASS; full host
+CI also checks the source. This is stock desktop/mobile navigation
+once deployed, not an automatic profile overlay, native linked
+client, or authenticated HLS/WS acceptance.
+See ISSUE-171-STOCK-WEB-PROFILE-MENU-2026-11-25.md.

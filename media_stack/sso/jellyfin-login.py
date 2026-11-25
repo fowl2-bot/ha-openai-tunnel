@@ -1218,6 +1218,32 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
     </body></html>""".encode('utf-8')
 
 
+def jellyfin_web_menu_config(ingress, stock_config):
+    """Stock Jellyfin Web menu entry; never include native tokens or HA IDs.
+
+    Only the Supervisor-verified HA ingress may request this response.
+    All other stock Web config keys and native/direct client behavior stay
+    untouched. The linked page requires fresh HA user/CSRF on actions.
+    """
+    if not isinstance(ingress, str) or not INGRESS.fullmatch(ingress):
+        raise ValueError('Invalid trusted ingress path')
+    if not isinstance(stock_config, dict):
+        raise ValueError('Missing native Jellyfin Web config')
+    links = stock_config.get('menuLinks')
+    if (not isinstance(links, list) or len(links) > 32 or
+            any(not isinstance(link, dict) for link in links)):
+        raise ValueError('Unexpected native Jellyfin Web menu links')
+    url = ingress + '/jellyfin/pair'
+    result = dict(stock_config)
+    # Preserve native menu entries; avoid duplicate broker entries on replay.
+    result['menuLinks'] = [dict(link) for link in links]
+    if not any(link.get('url') == url for link in result['menuLinks']):
+        result['menuLinks'].append({
+            'name': 'Profiles & devices', 'url': url, 'icon': 'people',
+        })
+    return result
+
+
 def new_pair_token(user, purpose='pair'):
     now = time.monotonic()
     token = secrets.token_urlsafe(30)
@@ -1242,6 +1268,28 @@ class Handler(BaseHTTPRequestHandler):
         return bool(INGRESS.fullmatch(self.headers.get('X-Ingress-Path', '')))
 
     def do_GET(self):
+        if self.path == '/web-config' and self.check_ingress():
+            user = self.headers.get('X-Media-Ha-User-Id', '')
+            if (not isinstance(user, str) or not 1 <= len(user) <= 128 or
+                    any(ord(c) < 32 or ord(c) == 127 for c in user)):
+                return self.respond(403)
+            try:
+                stock = _jellyfin_request('GET', '/web/config.json')
+                config = jellyfin_web_menu_config(
+                    self.headers['X-Ingress-Path'], stock)
+                body = json.dumps(config, ensure_ascii=True,
+                                  separators=(',', ':')).encode('utf-8')
+            except (OSError, ValueError, KeyError, TypeError):
+                return self.respond(503)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == '/authorize' and self.check_ingress():
             user = self.headers.get('X-Media-Ha-User-Id', '')
             method = self.headers.get('X-Media-Request-Method', '')
