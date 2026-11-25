@@ -251,6 +251,36 @@ class AddProfileIntentTests(unittest.TestCase):
             self.module.create_profile('Alice', ALICE, OP1)
         self.assertEqual(self.native_posts(), 1)
 
+    def test_pending_uid_known_visible_only_to_creator_and_removed_on_recovery(self):
+        with patch.object(self.module, '_save_profiles',
+                          side_effect=OSError('registry not committed')):
+            with self.assertRaises(OSError):
+                self.module.create_profile('Alice', ALICE, OP1)
+        self.assertEqual(
+            self.module.pending_profile_creates(ALICE), [
+                {'operation': OP1, 'name': 'Alice', 'recoverable': True}])
+        self.assertEqual(self.module.pending_profile_creates(BOB), [])
+        self.assertNotIn('id', self.module.pending_profile_creates(ALICE)[0])
+        self.module.create_profile('Alice', ALICE, OP1)
+        self.assertEqual(self.module.pending_profile_creates(ALICE), [])
+        self.assertEqual(self.native_posts(), 1)
+
+    def test_pending_unknown_uid_is_not_user_retryable(self):
+        self.fail_after_post = True
+        with self.assertRaises(ValueError):
+            self.module.create_profile('Alice', ALICE, OP1)
+        self.assertEqual(
+            self.module.pending_profile_creates(ALICE), [
+                {'operation': OP1, 'name': 'Alice', 'recoverable': False}])
+        page = self.module.pair_page(
+            '', create_token='csrf', owner=ALICE, pending_creates=[
+                {'operation': OP1, 'name': 'Alice', 'recoverable': False}]
+        ).decode()
+        self.assertIn('needs administrator recovery', page)
+        self.assertNotIn('Resume profile: Alice', page)
+        self.assertNotIn('name="operation" value="' + OP1 + '"', page)
+        self.assertEqual(self.module.pending_profile_creates(BOB), [])
+
     def test_pair_page_escapes_operation_and_label(self):
         page = self.module.pair_page('', create_token='csrfvalue',
                                       create_operation='op-token',

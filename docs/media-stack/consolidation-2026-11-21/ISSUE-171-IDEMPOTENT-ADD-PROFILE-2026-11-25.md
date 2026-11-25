@@ -42,10 +42,32 @@ despite correct ID and nonadmin policy, making later pairing fail.
 - Legacy internal calls without an operation still mint a fresh ID;
   idempotent replay requires the original operation ID.
 
+## Creator-only recovery after browser reload
+
+The HA /pair GET now lists only operations whose created_by exactly
+matches the Supervisor-trusted HA user and which are not already in
+the canonical profile registry. A pending operation with a durably
+known UID gets a Resume profile button with a FRESH one-time CSRF;
+POST reuses the exact saved operation, re-verifies the Jellyfin user
+and commits/reports the same UID without creating another native
+account. Another HA user never sees that operation.
+
+If native UID is unknown, the user instead sees a brief
+administrator-reconciliation-required status and NO blind retry
+button. The UI does not expose the native UID, private journal
+contents or any Jellyfin bearer.
+
+The actual local HTTP integration test simulates losing the error
+response, refreshes GET /pair, confirms the original creator sees
+the Resume button and a foreign creator does not, then completes
+the original operation with a fresh CSRF and one native POST total.
+This resolves the safe-known-UID browser reload case but does not
+make unknown-outcome native POST automatically reconcilable.
+
 ## Test evidence
 
 New test_jellyfin_create_intent.py entirely mocks Jellyfin and
-uses a new private temporary filesystem per test: 15 PASS covering
+uses a new private temporary filesystem per test: 17 PASS covering
 same-operation replay, cross-owner/changed-name denial, lost native
 response, untrusted name drift/UID, disabled/admin policy, journal
 write failure, registry pre-replace failure, ambiguous post-replace
@@ -64,10 +86,10 @@ regression passes. No real native user created and no HAOS changed.
 1. Unknown native POST outcome requires a separately reviewed
    operator tool verifying an EXACT UID and provenance. Do not
    recover by account name or delete an unmanaged native user.
-2. A browser reload after a completely lost HTTP response may
-   lose its operation ID. The new operation fails closed on name
-   collision; a trusted pending-operation recovery UI is not
-   yet provided. CSRF cannot simply be reused.
+2. Browser reload now has a creator-only Resume option when an
+   exact native UID is durably recorded. If the native response
+   was lost before UID capture, there is no safe user retry; an
+   explicit operator audit/recovery tool is still missing.
 3. Cross-client Add Profile is still incomplete: Bonfire native
    Add Profile provisions independently managed accounts. Linked
    Accounts exposes existing users in its Web switcher but does

@@ -468,6 +468,24 @@ def create_profile(label, creator, operation=None):
         return result
 
 
+def pending_profile_creates(creator, profiles=None):
+    """Only the original HA creator may see/resume their pending intents.
+
+    A known exact native UID can be reverified on POST. Unknown native
+    result remains operator-only; do not offer a blind retry button.
+    """
+    if (not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator)):
+        raise ValueError('Invalid trusted HA identity')
+    if profiles is None:
+        profiles = list_profiles()
+    complete_keys = {p['key'] for p in profiles}
+    return [{'operation': item['operation'], 'name': item['name'],
+             'recoverable': item['id'] is not None}
+            for item in _load_create_operations()
+            if item['created_by'] == creator and item['key'] not in complete_keys]
+
+
 def _web_name(ha_id):
     # Stable account name avoids exposing HA usernames and forbids an HA
     # attacker from selecting a Jellyfin admin/user by name.
@@ -905,7 +923,7 @@ def authorize_viewer(code, profile='shared'):
 def pair_page(prefix, token=None, message=None, success=False, profiles=None,
               create_token=None, selected='shared', owner=None,
               web_link_token=None, linked_key=None, unlink_token=None,
-              create_operation=None, create_label=''):
+              create_operation=None, create_label='', pending_creates=None):
     heading = 'Device linked' if success else 'Connect a phone or TV'
     profiles = profiles or []
     selections = [('shared', 'Media Stack Viewer (shared history)')] + [
@@ -942,6 +960,21 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
              pattern="[A-Za-z0-9][A-Za-z0-9 _.-]*">
       <button type="submit">Add profile</button>
     </form>"""
+    pending_html = ''
+    for pending in pending_creates or []:
+        escaped_name = html.escape(pending['name'])
+        if pending['recoverable']:
+            pending_html += f"""
+    <form method="post" action="pair" autocomplete="off">
+      <input type="hidden" name="csrf" value="{html.escape(pending['csrf'], quote=True)}">
+      <input type="hidden" name="action" value="create">
+      <input type="hidden" name="operation" value="{html.escape(pending['operation'], quote=True)}">
+      <input type="hidden" name="name" value="{html.escape(pending['name'], quote=True)}">
+      <button type="submit">Resume profile: {escaped_name}</button>
+    </form>"""
+        else:
+            pending_html += f"""<p role="status">Profile {escaped_name}
+    needs administrator recovery. Native creation could not be confirmed.</p>"""
     owned = [profile for profile in profiles if owner and profile['created_by'] == owner]
     owned_options = ''.join(
         f'<option value="{html.escape(p["key"], quote=True)}"'
@@ -985,7 +1018,7 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
     <p>Open Jellyfin on your device and select <b>Quick Connect</b>.
     Choose the non-admin playback profile and enter the code shown on that device.
     The default shared profile is <b>Media Stack Viewer</b>.</p>
-    {feedback}{form}{create}{web_link}{unlink}
+    {feedback}{form}{create}{pending_html}{web_link}{unlink}
     <p><small>Codes expire after 10 minutes. Only pair devices you recognise.
     All Home Assistant administrators can pair any household profile.</small></p>
     </body></html>""".encode('utf-8')
@@ -1050,6 +1083,10 @@ class Handler(BaseHTTPRequestHandler):
                                    if link['ha_id'] == user), None)
                 token = new_pair_token(user, 'pair')
                 create = new_pair_token(user, 'create')
+                pending_creates = pending_profile_creates(user, profiles)
+                for pending in pending_creates:
+                    if pending['recoverable']:
+                        pending['csrf'] = new_pair_token(user, 'create')
                 web_link_token = (new_pair_token(user, 'web-link') if any(
                     p['created_by'] == user for p in profiles) else None)
                 unlink_token = (new_pair_token(user, 'web-unlink') if linked_key else None)
@@ -1060,7 +1097,8 @@ class Handler(BaseHTTPRequestHandler):
                                                profiles=profiles, owner=user,
                                                linked_key=linked_key,
                                                web_link_token=web_link_token,
-                                               unlink_token=unlink_token))
+                                               unlink_token=unlink_token,
+                                               pending_creates=pending_creates))
         if self.path != '/entry' or not self.check_ingress():
             return self.respond(403)
         nonce = secrets.token_urlsafe(20)

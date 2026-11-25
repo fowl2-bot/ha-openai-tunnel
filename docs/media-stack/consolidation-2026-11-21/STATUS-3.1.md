@@ -365,3 +365,16 @@ case PASS; full host CI PASS. No actual accounts or HAOS changed.
 STOP-SHIP for linked Bonfire cross-device creation, operator
 recovery UI and real Web/Seerr acceptance. Detailed in
 ISSUE-171-IDEMPOTENT-ADD-PROFILE-2026-11-25.md.
+
+### 2026-11-25 — ISSUE171 creator-only Add Profile reload recovery
+
+Added owner-filtered pending create status to GET /pair. A stored
+known native UID can be resumed via a new purpose-scoped one-use
+CSRF without reissuing native user POST; an unknown UID displays
+admin-reconciliation-required information without an unsafe retry
+button. Local HTTP broker test simulates losing original create
+response, GET reload under original and foreign HA users, and same
+operation resume; cross-creator disclosure denied. Focused fault
+injection now 17 PASS, full host suite PASS. No HAOS deployment;
+unknown native response operator path and Bonfire cross-client
+link remain STOP-SHIP.

@@ -335,8 +335,21 @@ class ProfileTests(unittest.TestCase):
             refreshed_csrf = re.findall(
                 r'name="csrf" value="([^"]+)"', error_page)[1]
             self.assertNotEqual(refreshed_csrf, csrf_create)
+            # Simulate a completely lost error response / browser reload:
+            # the owner gets a new purpose-scoped one-use CSRF for the
+            # SAME persisted operation, not a fresh native create.
+            status, other_page = send('GET', '/pair', user='ha-other')
+            self.assertEqual(status, 200)
+            self.assertNotIn('Resume profile: Recoverable', other_page)
+            status, refreshed = send('GET', '/pair')
+            self.assertEqual(status, 200)
+            self.assertIn('Resume profile: Recoverable', refreshed)
+            self.assertIn('name="operation" value="' + creation_op + '"', refreshed)
+            csrf_resume = re.findall(
+                r'name="csrf" value="([^"]+)"', refreshed)[2]
+            self.assertNotEqual(csrf_resume, refreshed_csrf)
             status, replay_page = send('POST', '/pair', data={
-                'csrf': refreshed_csrf, 'action': 'create',
+                'csrf': csrf_resume, 'action': 'create',
                 'operation': creation_op, 'name': 'Recoverable'})
             self.assertEqual(status, 200)
             self.assertIn('Profile created', replay_page)
