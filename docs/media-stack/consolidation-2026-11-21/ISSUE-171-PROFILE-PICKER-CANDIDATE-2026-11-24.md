@@ -466,3 +466,135 @@ BONFIRE-211-ACCOUNT-OWNERSHIP-AUDIT-2026-11-25.md.
 No Bonfire plugin was installed or run, no account was converted/
 linked. Real Jellyfin12.4 runtime compatibility, native UI and HA
 browser generation/Seerr 2-user acceptance remain STOP-SHIP.
+
+### 2026-11-25 — observing-upstream token-boundary red-team (native nginx)
+
+Coordinated peer source review after 72d0c6d found that the original
+synthetic test-only nginx route forwarded raw query arguments and all
+unspecified browser headers, so its comment that credentials were
+stripped was incomplete. This is a concrete vulnerability in
+the *test fixture*, not evidence of leaking real production accounts.
+
+Reproduced with actual official nginx1.28 inside rootless Podman
+--network none, using an ordinary Node HTTP observing backend
+(staged cached Seerr3.5.2 OCI; no real user accounts): a
+synthetic ApiKey=synthetic-secret reached the backend in its URL and
+X-Emby-Token: alternate-test-value reached the backend as a
+forwarded header. The synthetic Authorization and Cookie were
+successfully stripped.
+
+Changed only native-scoped-proxy.nginx.conf (still TEST ONLY):
+- proxy_pass_request_headers off rejects wholesale propagation of
+  unreviewed alternate authentication headers, with a narrow
+  explicit allowlist of Host, Accept, Range, If-Range,
+  Content-Type/Length, and required WebSocket Upgrade/Key/Version.
+- Vanilla nginx core cannot safely remove unknown credential query
+  values while preserving arbitrary Jellyfin query parameters. This
+  fixture now fails closed HTTP400 on case-insensitive common native
+  bearer query keys (ApiKey, api_key, apikey, access_token,
+  token, Authorization, X-Emby-Token, etc.) and percent-encoded
+  parameter NAMES. Harmless percent-encoded query VALUES remain
+  supported. This deliberately makes real Jellyfin Web requests
+  carrying even placeholder ApiKey fail: a future production broker
+  must replace these credentials safely, not copy this test-only rule.
+- Early server-level guard rejects any percent-encoded raw PATH
+  byte before nginx's normalised location selection; encoded
+  traversal escaped the scoped location and returned HTTP404 in an
+  earlier candidate test before this guard, now HTTP400.
+  This is restrictive and may also reject legitimate encoded image
+  paths; it is a test boundary, not production URL policy.
+- Retains separate exact generation validation against raw
+  request_uri and a synthetic cookie, but the cookie is NOT HA SSO
+  authority, so user impersonation, duplicate cookies, cross-origin
+  CSRF and real browser rights remain untested.
+
+Added a repeatable optional native test runner:
+native-scoped-proxy-observer.sh and
+native-scoped-proxy-observer.js. It uses a prestaged pinned
+nginx1.28 OCI plus prestaged pinned Seerr3.5.2 OCI as a synthetic
+Node HTTP backend inside a fresh network-none rootless Podman pod.
+The backend observes its actual URL and header values; the script
+performs 25 real nginx HTTP assertions, including:
+- harmless query value preserved; synthetic credential headers
+  NEVER observed downstream, while Range/Accept remain usable;
+- 11 sensitive/encoded query-name variations rejected HTTP400;
+- stale/missing browser generation HTTP403, unscoped HTTP404;
+- encoded generation/path/traversal HTTP400;
+- backend 302 Location rewritten to generation-scoped path;
+- synthetic HLS manifest relative segment HTTP200, byte-range
+  segment HTTP206 with Content-Range;
+- synthetic WebSocket upgrade HTTP101 with proper handshake,
+  old generation HTTP403.
+
+Initial test detected a path-normalisation edge (encoded traversal
+escaped the scoped location into HTTP404) and was hardened; final
+25/25 PASS. Replayed original 15/15 real nginx->pinned
+Jellyfin12.4 unauthenticated HTTP tests, also PASS after changes.
+Both scripts validate no published pod ports/no external network and
+clean up their disposable pods. Source CI checks shell syntax; native
+HTTP tests remain opt-in on an approved Podman test worker.
+
+40 actual nginx HTTP assertions, still NOT authentication
+acceptance. In particular, the HLS/WS 206/101 checks use a
+synthetic observer; the real Jellyfin HLS route still returned
+unauthenticated HTTP401 and its unauthenticated WebSocket returned
+HTTP403. The generated route remains incompatible with actual Web
+ApiKey without a secure replacement mechanism. More work required
+for real server-issued StreamUrl, browser multi-tabs and in-flight
+video/WebSocket cancellation on profile switch, and for Bonfire
+Linked Accounts identity validation with real synthetic sessions.
+Do NOT wire the fixture into HAOS or enable /seerr/*.
+
+### 2026-11-25 — Add Profile lifecycle is distinct from Linked Accounts
+
+Independent 3.1 reviewer correctly noted that the original product goal
+is a Netflix-like *Add Profile* action from the home/switcher screen
+that yields the SAME stable Jellyfin user/history on every authorized
+client, not just linking or switching among pre-existing users.
+
+Existing HA broker create_profile(label, creator) in
+media_stack/sso/jellyfin-login.py:
+- Under its POSIX registry lock, validates HA creator and label,
+  rejects collisions in its private (key, name, id, created_by)
+  registry and refuses a same-name user found in native Jellyfin
+  unless already registered.
+- Creates a native Jellyfin user with an opaque random password,
+  checks its non-admin policy, then writes an immutable local
+  profile registry record. It never exposes the native user password
+  to an HA browser and never silently adopts unmanaged accounts.
+- If Jellyfin POST /Users/New succeeded but the verification or
+  private registry save subsequently fails, a native user can remain
+  outside the canonical registry. Retry by name refuses to adopt it.
+  This is currently *fail-closed* but not automatically recoverable:
+  a trusted operator must reconcile the verified orphaned user ID,
+  without deleting unknown accounts or bypassing ownership rules.
+
+Bonfire native Add Profile creates its own accounts, not our broker
+registry entries. Linked Accounts can grant a switcher tile for a
+broker-managed ordinary Jellyfin account but does not automatically
+import/create the broker's matching registry entry, nor make Bonfire
+a trusted HA identity authority. An owner-approved canonical
+cross-client creation flow is therefore still UNIMPLEMENTED.
+
+Required acceptance before claiming true Add Profile:
+1. Pick one source of identity creation. Prefer broker creates the
+   native Jellyfin account and durable (opaque key, UID, HA creator)
+   mapping. Only then a separately authorized Bonfire admin-link for
+   direct/native clients; never auto-import by display name, scan
+   users or use Make Profile credential-reset conversion.
+2. Make provisioning idempotent with a durable prepare/commit/reconcile
+   record or explicit recovery for partial native create, policy
+   verification, registry save and Bonfire link failure. Repeated
+   Add Profile must not create duplicates or silently seize a user.
+3. The authorized HA Web picker and supported native Jellyfin/Bonfire
+   switchers must display the same exact UID and preserve resume,
+   watched items and per-user permissions. Revoking a Bonfire link
+   must block future switches and have an explicit, tested policy
+   for previously issued linked-session native tokens without
+   revoking unrelated legitimate native devices.
+4. Reject profile creation/delegation by another HA identity and
+   enforce explicit parental policy, admin/PIN safeguards and quota.
+   Product UI must say whether the profile is Web-only, native-only
+   or shared pending supported-client acceptance.
+
+No Add Profile or Bonfire link API was changed in this turn.

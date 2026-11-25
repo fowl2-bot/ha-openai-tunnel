@@ -330,3 +330,22 @@ boundary. Source-and-archive SHA-pinned independent audit script
 included. No live/native plugin/runtime user changes. Full acceptance
 still STOP-SHIP pending actual Jellyfin12.4 plugin behavior, user
 sessions, HLS/WebSocket/in-flight and Seerr HA nginx.
+
+### 2026-11-25 — ISSUE171 observing-backend HTTP credential containment
+
+3.0 reviewer correctly noted test-only nginx fixture forwarded raw
+args and unspecified alternate native authentication headers.
+Reproduced synthetically with official nginx against isolated
+observing Node: ApiKey query + X-Emby-Token reached backend.
+Hardened TEST-ONLY config by allowlisting request headers, rejecting
+credential-shaped query keys/encoded parameter names and any raw
+encoded PATH, including decoding that escaped initial scoped
+location. Optional native-scoped-proxy-observer.sh/.js runs actual
+nginx+Node observer 25/25 PASS (no forwarded synthetic credentials,
+status/302/HLS-range206/WebSocket101/stale403); original
+native-scoped-proxy-smoke.sh real Jellyfin12.4 HTTP15/15 PASS.
+No live accounts, no HAOS ingress modification or public ports.
+Note live Jellyfin Web ApiKey placeholder currently intentionally
+HTTP400 until proper backend sanitization/replacement; real
+two-user streaming/WebSocket/Bonfire and ISSUE14 Seerr acceptance
+remain STOP-SHIP.
