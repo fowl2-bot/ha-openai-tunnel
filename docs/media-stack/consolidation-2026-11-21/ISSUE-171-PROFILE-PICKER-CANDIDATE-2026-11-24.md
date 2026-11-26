@@ -647,3 +647,43 @@ and duplicate cookies, and prove propagation through assets, HLS,
 WebSocket, cache and in-flight requests. Browser restart, same-cookie tabs,
 and native stream cutoff remain runtime gates. StreamFlix source audit
 remains blocked; no UI expansion or live wiring.
+
+### 2026-11-26 — revised nonce + generation native transport fixture
+
+Updated the **test-only** nginx fixture and both smoke runners for the
+new lifetime nonce / generation path. Synthetic marker a1 and a2
+represent two generations of the same lifetime; b1 represents a new
+session at generation 1. The route is distinct from its cookie marker.
+Reject literal path traversal, doubled separators, noncanonical
+generation/nonce, encoded paths and ambiguous repeated cookie keys.
+Redirects preserve both route components. The static cookie map accepts
+only one fixture marker (nginx string map keys are case-insensitive);
+it is NOT a production cookie parser or security authority. Node's
+Cookie array can coalesce headers; this is repeated-key coverage, not
+proof of every possible duplicate-header representation.
+
+Executed on the cached rootless devLaptop WSL Podman runner, using
+pinned nginx 1.28, Node from cached Seerr 3.5.2 OCI and Jellyfin 12.4
+images; network-none, no published ports, no downloads or real accounts.
+
+* Observer: nginx -t succeeded; all 43 actual HTTP assertions printed
+  PASS including stale lifetime across generic API, HLS and socket paths,
+  repeated cookie keys, raw aliases, redirect, range and synthetic 101.
+  Shell tool timed out during teardown after assertions; own pod removed
+  explicitly and verified gone.
+* Real Jellyfin: 16 of 18 assertions printed PASS, including Web assets,
+  401 on unauthenticated HLS, both directions of lifetime mismatch,
+  matching fresh lifetime and encoded generation/nonce rejection.
+  Tool timed out before remaining two traversal probes; wrapper exit
+  not a pass. Earlier observer raw traversal probes passed. No residual
+  test pod or containers. Existing unrelated exited pod untouched.
+* Fixture SHA256 nginx 7a30276c65916700305b729c5f469487dedef4f0fb977f95542685a1587c31e8;
+  observer JS 9c4ddca16d7205982d44a438765a0803e2f906af69f1709ac812e9a83aea77df;
+  native smoke shell ff7a8d2f8200c1342eb46f0b9f0ea9e47438c5747c5ae7e7c006ba4a36048c1d.
+  WSL logical session s_a9dfa5f06ef225475bd11177, observer call
+  32d37940f2c8426381a892db83933a4b, smoke call
+  8ecb63bf612742e4afca4db24666b9b2.
+
+No proof of real authentication, HLS/WS cutoff, canonical native
+client URL propagation, or production readiness. No production changes.
+The StreamFlix exact source decision remains open.

@@ -55,10 +55,15 @@ get_status() {
 # The public-info endpoint may briefly answer while the initial Jellyfin
 # DB/startup wizard is still warming up. Require three consecutive polls
 # for BOTH generation paths before executing assertions.
+nonce_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+nonce_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+g1="/jellyfin/_profile_route/$nonce_a/1"
+g2="/jellyfin/_profile_route/$nonce_a/2"
+reopened="/jellyfin/_profile_route/$nonce_b/1"
 stable=0
 for _ in {1..45}; do
-  a="$(get_status g1 /jellyfin/_profile_route/g1/System/Info/Public)"
-  b="$(get_status g2 /jellyfin/_profile_route/g2/System/Info/Public)"
+  a="$(get_status fixture-a1 "$g1/System/Info/Public")"
+  b="$(get_status fixture-a2 "$g2/System/Info/Public")"
   if [[ "$a" == 200 && "$b" == 200 ]]; then
     stable=$((stable+1))
     if ((stable >= 3)); then
@@ -81,21 +86,24 @@ expect() {
   tests=$((tests+1))
   printf 'PASS %3s cookie=%s %s\n' "$want" "$cookie" "$route"
 }
-expect 200 g1 /jellyfin/_profile_route/g1/System/Info/Public
-expect 200 g2 /jellyfin/_profile_route/g2/System/Info/Public
-expect 403 g2 /jellyfin/_profile_route/g1/System/Info/Public
-expect 403 g1 /jellyfin/_profile_route/g2/System/Info/Public
-expect 403 "" /jellyfin/_profile_route/g1/System/Info/Public
-expect 404 g1 /jellyfin/System/Info/Public
-expect 200 g1 /jellyfin/_profile_route/g1/web/
-expect 200 g1 /jellyfin/_profile_route/g1/web/index.html
-expect 200 g1 /jellyfin/_profile_route/g1/web/main.jellyfin.bundle.js
-expect 200 g1 /jellyfin/_profile_route/g1/web/node_modules.jellyfin-apiclient.bundle.js
+expect 200 fixture-a1 "$g1/System/Info/Public"
+expect 200 fixture-a2 "$g2/System/Info/Public"
+expect 403 fixture-a2 "$g1/System/Info/Public"
+expect 403 fixture-a1 "$g2/System/Info/Public"
+expect 403 "" "$g1/System/Info/Public"
+expect 404 fixture-a1 /jellyfin/System/Info/Public
+expect 200 fixture-a1 "$g1/web/"
+expect 200 fixture-a1 "$g1/web/index.html"
+expect 200 fixture-a1 "$g1/web/main.jellyfin.bundle.js"
+expect 200 fixture-a1 "$g1/web/node_modules.jellyfin-apiclient.bundle.js"
 # Genuine Jellyfin HLS endpoint rejects absent authentication (401).
-expect 401 g1 /jellyfin/_profile_route/g1/Videos/nonexistent/master.m3u8
-expect 400 g1 /jellyfin/_profile_route/g%31/System/Info/Public
-expect 400 g1 /jellyfin/_profile_route/%67%31/System/Info/Public
-expect 400 g1 /jellyfin/_profile_route/g1%2F..%2Fg2/System/Info/Public
-expect 400 g1 /jellyfin/_profile_route/g1/..%2Fg2/System/Info/Public
+expect 401 fixture-a1 "$g1/Videos/nonexistent/master.m3u8"
+expect 200 fixture-b1 "$reopened/System/Info/Public"
+expect 403 fixture-b1 "$g1/System/Info/Public"
+expect 403 fixture-a1 "$reopened/System/Info/Public"
+expect 400 fixture-a1 "/jellyfin/_profile_route/$nonce_a/%31/System/Info/Public"
+expect 400 fixture-a1 "/jellyfin/_profile_route/%61${nonce_a:1}/1/System/Info/Public"
+expect 400 fixture-a1 "$g1/..%2F2/System/Info/Public"
+expect 400 fixture-a1 "$g1/../2/System/Info/Public"
 printf 'PASS: %s actual nginx + Jellyfin HTTP assertions; zero egress/host ports.\n' "$tests"
 echo 'LIMIT: Authenticated playback, HLS segments, WebSockets and in-flight stream revocation NOT tested.'

@@ -84,9 +84,12 @@ async function probe() {
         cases++;
         console.log('PASS', result.code, path);
     }
-    const g1 = prefix + 'g1/';
-    const g2 = prefix + 'g2/';
-    const cookie = {Cookie: 'media171=g1; extra=marker'};
+    const nonceA = 'a'.repeat(32);
+    const nonceB = 'b'.repeat(32);
+    const g1 = prefix + nonceA + '/1/';
+    const g2 = prefix + nonceA + '/2/';
+    const reopened = prefix + nonceB + '/1/';
+    const cookie = {Cookie: 'media171=fixture-a1'};
     const suspiciousHeaders = {
         ...cookie, Authorization: 'Bearer synthetic-browser-secret',
         'X-Emby-Token': 'synthetic-legacy-secret',
@@ -117,11 +120,27 @@ async function probe() {
     await expect(200, g1 + 'Users/Me?SearchTerm=Hello%20World', cookie,
         result => assert.equal(JSON.parse(result.body).url,
             '/Users/Me?SearchTerm=Hello%20World'));
-    await expect(403, g1 + 'Users/Me', {Cookie: 'media171=g2'});
+    await expect(403, g1 + 'Users/Me', {Cookie: 'media171=fixture-a2'});
     await expect(403, g1 + 'Users/Me');
-    await expect(200, g2 + 'Users/Me', {Cookie: 'media171=g2'});
+    await expect(200, g2 + 'Users/Me', {Cookie: 'media171=fixture-a2'});
+    await expect(200, reopened + 'Users/Me', {Cookie: 'media171=fixture-b1'});
+    for (const resource of ['Users/Me', 'Items', 'Videos/test/master.m3u8', 'socket']) {
+        await expect(403, g1 + resource, {Cookie: 'media171=fixture-b1'});
+        await expect(403, reopened + resource, cookie);
+    }
+    for (const bad of [
+        'media171=fixture-a1; media171=fixture-a2',
+        'media171=fixture-a2; media171=fixture-a1',
+        'media171=fixture-a1; media171=fixture-a1',
+    ]) await expect(403, g1 + 'Users/Me', {Cookie: bad});
+    await expect(403, g1 + 'Users/Me', {Cookie: ['media171=fixture-a1', 'media171=fixture-a2']});
+    await expect(404, prefix + nonceA + '/01/Users/Me', cookie);
+    await expect(404, prefix + nonceA.toUpperCase() + '/1/Users/Me', cookie);
+    await expect(400, g1 + '../2/Users/Me', cookie);
+    await expect(400, g1 + '/Users/Me', cookie);
+    await expect(400, prefix + '%61' + nonceA.slice(1) + '/1/Users/Me', cookie);
     await expect(404, '/jellyfin/Users/Me', cookie);
-    await expect(400, prefix + 'g%31/Users/Me', cookie);
+    await expect(400, prefix + nonceA + '/%31/Users/Me', cookie);
     await expect(400, g1 + '%55sers/Me', cookie);
     await expect(400, g1 + '..%2FUsers/Me', cookie);
     const keys = [
@@ -150,7 +169,7 @@ async function probe() {
         Authorization: 'Bearer synthetic-should-not-forward'
     }, r => assert.ok(r.headers['sec-websocket-accept']));
     await expect(403, g1 + 'socket', {
-        Cookie: 'media171=g2', Connection: 'Upgrade', Upgrade: 'websocket',
+        Cookie: 'media171=fixture-a2', Connection: 'Upgrade', Upgrade: 'websocket',
         'Sec-WebSocket-Version': '13',
         'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ=='
     });
