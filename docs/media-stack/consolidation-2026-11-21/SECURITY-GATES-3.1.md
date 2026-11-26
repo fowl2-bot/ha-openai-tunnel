@@ -246,3 +246,37 @@ after fixing it. Focused native-fixture host suite 45/45 PASS.
 No actual account setup, real Seerr user-cookie role acceptance,
 CSRF HTTP or production ingress testing was run. Full ISSUE14
 release remains STOP-SHIP; /seerr/* remains HTTP503.
+
+## 2026-11-26 — ISSUE14 unwired browser CSRF transport contract
+
+The previous per-request session guard returns ONLY the verified native
+connect.sid. That is correct for whoami but insufficient for actual
+native CSRF-protected mutations. Added a separate, unwired
+seerr_browser_headers.py adapter contract; existing principal binder
+and postflight checks unchanged.
+
+The caller must supply trusted HA subject, configured external origin,
+confirmed native csrfProtection=true, and raw duplicate-preserving
+HTTP header pairs. No browser Host/forwarded-origin authority.
+Reject ambiguous Cookie/Origin/X-XSRF-TOKEN headers, protected-cookie
+aliases and duplicates, invalid shape/control characters and missing
+same-origin mutation proof. GET/HEAD preserve the native _csrf secret
+when present, but not the XSRF header; POST/PUT/PATCH/DELETE require
+both native _csrf secret and X-XSRF-TOKEN header. No browser-provided
+admin key, alternate identity header, unrelated HA cookie, or
+broker-created admin CSRF pair is forwarded. Only after the existing
+HA/Jellyfin/Seerr per-request principal and role guard succeeds can
+the server-only auth header mapping be returned.
+
+This checks transport shape, not CSRF cryptography: actual Seerr
+middleware must validate the native pair. A full pair is not inherently
+user-bound; the separate session guard is essential. No claim of
+native HTTP acceptance, automatic account provisioning, ingress
+integration or release. Adapter must separately implement safe
+Set-Cookie rewriting, trusted raw-header transport, forwarding
+allowlists, endpoint restrictions, cookie paths and logout/revocation
+and native two-user CSRF tests. /seerr/* stays 503.
+
+Host tests cover independent users, wrong HA and cookie, malformed
+and duplicate headers/cookies, cross-origin/forwarded-header spoof,
+native CSRF configuration and role loss. No live changes.
