@@ -68,6 +68,15 @@ class LocalAppsTests(unittest.TestCase):
                       (self.output / "media_stack_sso/Dockerfile").read_text())
         self.assertNotIn("image:", (self.output / "media_stack_sso/config.yaml").read_text())
 
+    def test_reject_host_network_even_without_ports(self):
+        config = self.source / "first/config.yaml"
+        config.write_text(config.read_text() + "host_network: true\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "unsafe host network")
+        with self.assertRaisesRegex(ValueError, "host-network"):
+            prepare(self.source, self.output, ["first"])
+        self.assertFalse(self.output.exists())
+
     def test_refuse_to_overwrite_and_dirty_source(self):
         prepare(self.source, self.output, ["first"])
         with self.assertRaises(FileExistsError):

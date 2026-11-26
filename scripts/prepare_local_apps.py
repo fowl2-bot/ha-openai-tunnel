@@ -78,6 +78,8 @@ def rewrite_manifest(source_text: str, app: str) -> tuple[str, str]:
         raise ValueError(f"{app}: suspended-account source reference remains")
     if re.search(r"(?m)^image:", result):
         raise ValueError(f"{app}: external image reference remains")
+    if re.search(r"(?m)^host_network:\s*true(?:\s|$)", result):
+        raise ValueError(f"{app}: cannot safely stage host-network app")
     return result, version
 
 

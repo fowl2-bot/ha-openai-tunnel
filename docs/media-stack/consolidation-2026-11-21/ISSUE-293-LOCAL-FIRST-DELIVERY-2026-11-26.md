@@ -61,6 +61,14 @@ The first staged catalogue includes:
 These are **staged on Dev Shell /data**, not in HAOS /local_apps. They
 have not been built, published, registered, installed or started.
 
+An additional separate staging directory at
+/data/workspace/ha-local-media-stage-20261126 contains image-less manifests
+and Dockerfile wrappers for local_media_stack and local_media_stack_sso;
+both use explicitly named LOCAL base tags. The underlying OCI images
+were NOT imported to HAOS and the staged apps are NOT currently
+installable. All six published ports are null in both manifests,
+auto_configure is false and boot is manual_only.
+
 Image-only Media Stack apps cannot be staged as installable candidates
 without an actual local OCI image. The tool requires an explicit LOCAL
 base tag for them. For example (staging only):
