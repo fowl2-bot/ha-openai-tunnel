@@ -77,6 +77,51 @@ class LocalAppsTests(unittest.TestCase):
             prepare(self.source, self.output, ["first"])
         self.assertFalse(self.output.exists())
 
+    def test_reject_inline_ports_and_yaml_truthy_network(self):
+        src = self.source / "first/config.yaml"
+        baseline = src.read_text()
+        for extra in (
+            'ports: {"8096/tcp": 8096}\nhost_network: yes\n',
+            'ports: {"8096/tcp": 8096}\nhost_network: True\n',
+            'ports: {"8096/tcp": 8096}\nhost_network: true\n',
+        ):
+            # Replace original block ports with hostile inline form.
+            changed = baseline.replace("ports:\n  8096/tcp: 8096\n", extra)
+            src.write_text(changed)
+            self.git("add", ".")
+            self.git("commit", "-qm", "hostile YAML")
+            with self.assertRaisesRegex(ValueError, "host-network|inline/other ports"):
+                prepare(self.source, self.output, ["first"])
+            self.assertFalse(self.output.exists())
+
+    def test_immutable_head_blob_guards_assume_unchanged_and_skip_worktree(self):
+        src = self.source / "first/config.yaml"
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            src.write_text(src.read_text() + "host_network: true\n")
+            self.git("update-index", flag, "first/config.yaml")
+            # Git's cached-status flags must not defeat source provenance.
+            with self.assertRaisesRegex(ValueError, "uncommitted source"):
+                prepare(self.source, self.output, ["first"])
+            self.assertFalse(self.output.exists())
+            clear = "--no-assume-unchanged" if flag == "--assume-unchanged" else "--no-skip-worktree"
+            self.git("update-index", clear, "first/config.yaml")
+            src.write_bytes(self.git("show", "HEAD:first/config.yaml"))
+
+    def test_reject_duplicate_keys_and_inline_options(self):
+        src = self.source / "first/config.yaml"
+        baseline = src.read_text()
+        for change in (
+            baseline + "ports:\n  8096/tcp: null\n",
+            baseline.replace("options:\n  auto_configure: true\n",
+                             "options: {auto_configure: true}\n")
+        ):
+            src.write_text(change)
+            self.git("add", ".")
+            self.git("commit", "-qm", "invalid configuration")
+            with self.assertRaisesRegex(ValueError, "duplicate|inline options"):
+                prepare(self.source, self.output, ["first"])
+            self.assertFalse(self.output.exists())
+
     def test_refuse_to_overwrite_and_dirty_source(self):
         prepare(self.source, self.output, ["first"])
         with self.assertRaises(FileExistsError):

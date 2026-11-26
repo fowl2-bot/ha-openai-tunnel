@@ -4,12 +4,22 @@
 
 ## Decision
 
-Use **Forgejo**, rather than inventing Git hosting, PRs, issues, CI or an
-OCI image registry. Its built-in OCI package registry and Forgejo Actions
-can replace GitHub/GHCR once an authenticated HTTPS endpoint and isolated
-runner are available. Keep the existing bare Git remotes as the operational
-source of truth until Forgejo is tested. Do not fetch/push the suspended
-GitHub origin or assume old GHCR images can still be pulled.
+**Simplified primary path (26 November review): Home Assistant Supervisor
+can build local app Dockerfiles itself using Docker BuildKit**, so local
+app delivery does not need an image registry, GitHub, Forgejo Actions or a
+separate container build runner. Keep the existing bare Git remotes as the
+operational source of truth. Forgejo remains an OPTIONAL future source
+forge for PR/issue UX; its OCI package registry is OPTIONAL if distributed
+prebuilt images become desirable. Never fetch/push the suspended account
+or rely on old GHCR images.
+
+Docker automatically shares identical image layers. Supervisor building
+locally avoids the transport/cache duplication of separate build host +
+registry, but it does not automatically eliminate duplicate contents:
+layer reuse requires identical digests. A local Nix store plus resulting
+Docker image can temporarily consume MORE host disk. No measured savings
+have yet been demonstrated. Rebuild and old cache pruning must be deliberate,
+not untested attempts on the live HAOS host.
 
 Use Home Assistant Supervisor's **Local apps** catalogue for local app
 discovery. Its files live on HAOS under /local_apps (formerly /addons);
@@ -47,7 +57,16 @@ Run from the local repository's worktree:
 
 The script only copies clean, committed, Git-tracked source files; it
 preserves file modes, rejects unsafe app paths and symlinks, refuses to
-overwrite an existing output, and does not contact any remote. It strips
+overwrite an existing output, and does not contact any remote.
+**Peer review found and required fixes** for YAML inline-ports and
+host_network yes/True bypasses and Git assume-unchanged false provenance:
+the corrected script now rejects unsupported/inline/doubled YAML keys,
+requires host_network absent or literal false, validates and replaces
+every block port, and copies exact immutable HEAD blobs while comparing
+on-disk bytes. No lazy Git blob fetch is allowed. Re-run stage under a
+NEW output directory; earlier candidates are unreviewed and must not
+be installed. It supports a deliberately restricted subset of YAML,
+not arbitrary Home Assistant app manifests. It strips
 suspended-account manifest URLs and remote image fields, disables all
 published host ports, makes auto_configure false by default and sets
 boot: manual_only. An independent SOURCE-MANIFEST.json records exact
@@ -66,7 +85,12 @@ An additional separate staging directory at
 and Dockerfile wrappers for local_media_stack and local_media_stack_sso;
 both use explicitly named LOCAL base tags. The underlying OCI images
 were NOT imported to HAOS and the staged apps are NOT currently
-installable. All six published ports are null in both manifests,
+installable. Our flake.nix uses pkgs.dockerTools.buildLayeredImage, which
+produces an OCI/Docker image archive; a wrapper Dockerfile starting from
+haos-media-stack:sso-ci cannot build that archive from flake.nix by itself.
+A real local-only source Dockerfile would need a separately designed and
+tested Nix build stage/closure installation, or a preloaded matching local
+OCI base. Do NOT present an unbuilt wrapper as a working self-build path. All six published ports are null in both manifests,
 auto_configure is false and boot is manual_only.
 
 Image-only Media Stack apps cannot be staged as installable candidates
@@ -90,28 +114,31 @@ authenticated HTTPS OCI registry.
 1. Protect installed custom app data and credentials, plus current
    Tailscale and independent admin paths. Take and verify a full HA
    backup before changing any running app. Preserve existing app slugs.
-2. Deploy Forgejo as a dedicated, persistent, backed-up service (not
-   a subprocess of Dev Shell). Disable public account signup. Keep web,
-   Git and packages private on LAN/Tailscale. Mirror branches/tags from
-   local bare Git using verified local transport. Forgejo issues are
-   NOT a replacement for the orchestration SQLite control plane.
-3. Run Nix/Docker/Playwright builds on an isolated laptop/WSL runner,
-   not with privileged CI access to the HAOS host Docker socket. Use
-   exact pinned source and image digests, required release tests and
-   immutable OCI tags. Publish successful images to Forgejo's OCI
-   registry over TLS.
-4. Confirm the actual HAOS *Docker daemon* resolves the registry
-   hostname, validates the HTTPS certificate and is authenticated.
-   HA ingress authentication by itself does not make a Docker
-   registry; do not weaken TLS or expose an unauthenticated registry.
-5. Only then transfer reviewed app source to HAOS /local_apps using
-   a separately approved Terminal/SSH or Samba path, reload the app
-   store, and inspect new local_* entries. First canary: new slug,
-   no published ports, no auto-provisioning, explicit manual startup,
-   read back real trusted HA ingress headers and credentials boundary.
-6. Keep 2bd78627_* running until new copies pass state migration,
+2. Run host-only source regressions and a lightweight local Dockerfile
+   canary on non-production HAOS, or an explicitly approved isolated
+   new local_* slug. Verify actual Supervisor BuildKit behavior and
+   shared layer/cache accounting. DO NOT build the large Nix closure on
+   the HAOS host until memory, disk, build cache and failure/recovery
+   limits are proven.
+3. Use a source-build Dockerfile for each app wherever practical.
+   Existing tunnel and Dev Shell Dockerfiles support this; their pinned
+   third-party base images still need downloads/mirroring. For the
+   six-service Nix media image, choose between a validated multi-stage
+   Nix Dockerfile build (more HAOS CPU/disk pressure) and offline Nix
+   archive build on the laptop followed by local import into HAOS.
+   Neither route has been tested end to end.
+4. Transfer reviewed app source to HAOS /local_apps using a separately
+   approved Terminal/SSH or Samba path, reload the app store, and
+   inspect new local_* entries. First canary: new slug, no published
+   ports, no auto-provisioning, explicit manual startup, read back
+   trusted HA ingress headers and credentials boundary.
+5. Keep 2bd78627_* running until new copies pass state migration,
    client pairing, recovery and tunnel/Dev Shell reconnect tests.
    Roll back the canary without destroying the old app or its volume.
+6. Optionally deploy Forgejo later for local PR review/issues, without
+   coupling app installation or builds to its OCI registry. An
+   external registry becomes worthwhile only for multi-host deployment
+   or publishing prebuilt immutable, test-gated images.
 7. Media Stack remains STOP-SHIP until genuine two-user Seerr
    cookie/CSRF/role/logout, native Jellyfin browser sessions and
    authenticated HLS/WebSocket/in-flight revocation, and exact
@@ -120,8 +147,9 @@ authenticated HTTPS OCI registry.
 
 ## Explicit limitations
 
-This removes dependence on the **suspended user account**, not all
-third-party downloads. Existing source Dockerfiles still reference
+This staging removes manifest pull dependencies on the **suspended
+user account**. It does NOT yet provide a fully working image build
+or eliminate all third-party downloads. Existing source Dockerfiles still reference
 external pinned base images and third-party distributions; fully
 offline rebuilds require independently mirrored, verified base
 images and language dependencies. A Forgejo instance/registry has
