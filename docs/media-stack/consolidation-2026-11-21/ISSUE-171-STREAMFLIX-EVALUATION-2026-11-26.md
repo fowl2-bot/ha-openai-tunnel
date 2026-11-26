@@ -108,3 +108,35 @@ and actual Tizen clients separately from TV browser claims.
 
 Do not install StreamFlix or Bonfire on live HAOS. The current
 admin gate remains; no production changes or new native accounts.
+
+## 2026-11-26 — provisional implementation recommendation
+
+Exact StreamFlix source remains unavailable for the required audit.
+No matching source checkout was found in the immediate local workspace.
+Do not let that uncertainty force a permanent custom replacement UI
+or count the upstream claims as accepted functionality.
+
+Recommend option C as the reversible baseline for the next isolated
+acceptance: Bonfire 2.1.1 Linked Accounts for direct Jellyfin clients,
+with the small existing broker-owned HA profile picker and stock
+menuLinks entry. This is a proposed architecture, not authorization
+to install/enable either on live services. Keep StreamFlix A/B as
+deferred alternatives if an authorized pinned source and matching
+artifact become available; no upstream code copied. Do not combine
+the two injection stacks.
+
+Bonfire linking is a continuing access grant, not mere decoration:
+verify explicit consent, PIN/revocation, existing stable native IDs,
+history and regular sign-in. Do not use Make Profile conversion on
+existing users. Bonfire SwitchProfile returns a real native bearer;
+never forward that API through HA ingress. The canonical broker
+remains the sole HA Web session authority. Direct-client linkage
+must not imply HA identity ownership, and TV/iOS remain unproven.
+
+The next material work is shared native acceptance, not more mock UI.
+ISSUE13 owns the disposable runner and supported operator bootstrap;
+ISSUE14 is blocked on actual native accounts/sessions. ISSUE171
+needs that same controlled environment for authenticated playback,
+route generation and in-flight revocation, plus isolated Bonfire
+link/switch/unlink and client compatibility. Native account setup
+must use the accepted operator process; no production changes.

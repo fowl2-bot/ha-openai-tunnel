@@ -484,3 +484,13 @@ evaluation or broker-owned reusable UI only after immutable source
 review. Keep existing candidate, Bonfire evidence, HA admin gate and
 /seerr/*503; no live deployment.
 See ISSUE-171-STREAMFLIX-EVALUATION-2026-11-26.md.
+
+### 2026-11-26 — provisional profile direction and shared runner gate
+
+Recommend reversible Bonfire Linked Accounts for direct clients plus
+existing minimal broker-owned HA picker, pending review and native
+acceptance. StreamFlix remains deferred pending authorized exact
+source/artifact; no additional bespoke UI or live enablement.
+ISSUE13 release owner must resolve approved operator-only disposable
+runner access, and ISSUE14 remains blocked on genuine native sessions.
+See the StreamFlix evaluation decision addendum for constraints.
