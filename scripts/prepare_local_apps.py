@@ -144,7 +144,14 @@ def prepare(source: Path, output: Path, apps: list[str],
             image_bases: dict[str, str] | None = None) -> dict:
     source = source.resolve(strict=True)
     output = output.absolute()
-    if output.is_relative_to(source):
+    # Resolve the full parent rather than comparing lexical paths: an
+    # apparently external symlink can target the protected source tree.
+    # Do not implicitly create output parents or follow their symlinks.
+    resolved_parent = output.parent.resolve(strict=True)
+    if (not resolved_parent.is_dir() or resolved_parent != output.parent or
+            output.is_symlink()):
+        raise ValueError("Output parent must be an existing nonsymlink directory")
+    if resolved_parent.is_relative_to(source):
         raise ValueError("Output must be outside the source worktree")
     image_bases = image_bases or {}
     if not apps or len(apps) != len(set(apps)) or any(not APP.fullmatch(a) for a in apps):
@@ -153,13 +160,16 @@ def prepare(source: Path, output: Path, apps: list[str],
         raise ValueError("Image base supplied for an app that is not selected")
     if output.exists():
         raise FileExistsError("Refusing to overwrite an existing candidate")
-    sha = git(source, "rev-parse", "HEAD").decode().strip()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temp = Path(tempfile.mkdtemp(prefix=".local-apps-", dir=output.parent))
+    # Freeze one immutable tree ID. Never dereference the mutable HEAD
+    # during the rest of the transaction.
+    sha = git(source, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        raise ValueError("Invalid local Git commit identity")
+    temp = Path(tempfile.mkdtemp(prefix=".local-apps-", dir=resolved_parent))
     manifest = {"local_git_commit": sha, "installed": False, "apps": []}
     try:
         for app in apps:
-            tracked = git(source, "ls-tree", "-r", "-z", "HEAD", "--", app).split(b"\0")
+            tracked = git(source, "ls-tree", "-r", "-z", sha, "--", app).split(b"\0")
             blobs: dict[str, tuple[bytes, int]] = {}
             for entry in tracked:
                 if not entry:
@@ -173,7 +183,7 @@ def prepare(source: Path, output: Path, apps: list[str],
                         not relative.parts or relative.parts[0] != app or
                         kind != b"blob" or mode not in (b"100644", b"100755")):
                     raise ValueError(f"{app}: unsafe Git tree object")
-                data = git(source, "show", f"HEAD:{relative}")
+                data = git(source, "show", f"{sha}:{relative}")
                 on_disk = source.joinpath(*relative.parts)
                 if (not on_disk.is_file() or on_disk.is_symlink() or
                         on_disk.read_bytes() != data):

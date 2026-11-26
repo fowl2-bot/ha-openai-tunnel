@@ -62,8 +62,11 @@ overwrite an existing output, and does not contact any remote.
 host_network yes/True bypasses and Git assume-unchanged false provenance:
 the corrected script now rejects unsupported/inline/doubled YAML keys,
 requires host_network absent or literal false, validates and replaces
-every block port, and copies exact immutable HEAD blobs while comparing
-on-disk bytes. No lazy Git blob fetch is allowed. Re-run stage under a
+every block port, and copies exact immutable commit-pinned Git blobs
+while comparing on-disk bytes. Every tree/blob lookup uses the initial
+captured SHA, even if HEAD changes during staging. The output parent
+must be an existing non-symlink directory outside the source worktree.
+No lazy Git blob fetch is allowed. Re-run stage under a
 NEW output directory; earlier candidates are unreviewed and must not
 be installed. It supports a deliberately restricted subset of YAML,
 not arbitrary Home Assistant app manifests. It strips

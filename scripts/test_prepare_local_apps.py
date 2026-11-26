@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+import prepare_local_apps as local_app_module
 from prepare_local_apps import prepare
 
 
@@ -121,6 +123,54 @@ class LocalAppsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate|inline options"):
                 prepare(self.source, self.output, ["first"])
             self.assertFalse(self.output.exists())
+
+    def test_reject_symlink_output_parent_pointing_into_source(self):
+        # Previously the lexical check accepted this and wrote inside Git.
+        protected = self.source / "first"
+        linked = Path(self.tmp.name) / "outside-looking-link"
+        linked.symlink_to(protected, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "parent|source worktree"):
+            prepare(self.source, linked / "would-write-inside-git", ["first"])
+        self.assertFalse((protected / "would-write-inside-git").exists())
+
+        # An existing dangling final-component symlink is not safe either.
+        dangling = Path(self.tmp.name) / "dangling-candidate"
+        dangling.symlink_to(Path(self.tmp.name) / "missing-target")
+        with self.assertRaisesRegex(ValueError, "parent"):
+            prepare(self.source, dangling, ["first"])
+
+    def test_snapshot_sha_pinned_even_if_head_moves_during_prepare(self):
+        # After rev-parse, a competing worker commits a different file.
+        # Staging must not associate that new blob with the OLD SHA.
+        config = self.source / "first/config.yaml"
+        original_git = local_app_module.git
+        before_sha = self.git("rev-parse", "HEAD").decode().strip()
+        seen = []
+        moved = False
+
+        def race_git(root, *args):
+            nonlocal moved
+            data = original_git(root, *args)
+            seen.append(args)
+            if args[:2] == ("rev-parse", "--verify") and not moved:
+                moved = True
+                config.write_text(config.read_text() + "\n# competing commit\n")
+                self.git("add", "first/config.yaml")
+                self.git("commit", "-qm", "concurrent source change")
+            return data
+
+        with patch.object(local_app_module, "git", side_effect=race_git):
+            with self.assertRaisesRegex(ValueError, "uncommitted source"):
+                prepare(self.source, self.output, ["first"])
+        self.assertFalse(self.output.exists())
+        self.assertTrue(moved)
+        self.assertNotEqual(self.git("rev-parse", "HEAD").decode().strip(), before_sha)
+        # Confirm HEAD is not consulted for content after snapshot.
+        self.assertTrue(any(args[:4] == ("ls-tree", "-r", "-z", before_sha)
+                            for args in seen), seen)
+        self.assertTrue(any(args[0] == "show" and
+                            args[1] == f"{before_sha}:first/config.yaml"
+                            for args in seen), seen)
 
     def test_refuse_to_overwrite_and_dirty_source(self):
         prepare(self.source, self.output, ["first"])
