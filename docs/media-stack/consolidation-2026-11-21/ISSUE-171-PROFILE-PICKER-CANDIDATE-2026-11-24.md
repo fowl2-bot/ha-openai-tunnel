@@ -621,3 +621,29 @@ Binary loading and unauthenticated API validation do not establish
 Bonfire's *enabled* profile-linking, Web bearer containment, native
 client UI, playback/HLS/WebSocket or cross-client Add Profile behavior.
 Those remain STOP-SHIP.
+
+### 2026-11-26 — route lifetime isolation
+
+Independent 2.2 collaborator reproduced a generation collision: an old
+tab's generation-1 URL was identical to a newly opened session's URL.
+A replacement browser cookie could authorize the new profile for an old
+tab's generic media request. The failing-first picker regression confirmed it.
+
+The unwired candidate now emits
+`/_profile_route/<32 lowercase hex public nonce>/<generation>/...`.
+Each new session gets a random independent 128-bit route nonce; switches
+retain it and increment the generation. Every bound operation (including
+authorization postflight, picker, switch and close) requires exact nonce,
+generation, trusted HA identity and private cookie equality. Neither the
+route nonce nor the independently generated native device ID contains the
+cookie secret. A route nonce is NOT authentication. Stale/missing/foreign
+routes fail before calling the native URI guard; invalid routes do not
+revoke the new valid session.
+
+The older native generation-only nginx fixture is historical evidence,
+NOT acceptance of this revised URL contract. A future adapter must parse
+the raw canonical nonce and generation, reject malformed/encoded aliases
+and duplicate cookies, and prove propagation through assets, HLS,
+WebSocket, cache and in-flight requests. Browser restart, same-cookie tabs,
+and native stream cutoff remain runtime gates. StreamFlix source audit
+remains blocked; no UI expansion or live wiring.

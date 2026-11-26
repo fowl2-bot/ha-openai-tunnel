@@ -60,7 +60,7 @@ class Fake:
         return self.session.authorize(
             ha, receipt['session'],
             gen if gen is not None else receipt['generation'],
-            assert_uri=lambda expected: self.assert_uri(expected, uri_id))
+            assert_uri=lambda expected: self.assert_uri(expected, uri_id), route_nonce=receipt['route_nonce'])
 
     @staticmethod
     def assert_uri(expected, selected):
@@ -74,47 +74,76 @@ class BrowserProfileCandidateTests(unittest.TestCase):
 
     def test_new_handle_has_no_jellyfin_bearer_and_default_owned(self):
         a = self.f.open()
-        self.assertEqual(set(a), {'session', 'generation', 'csrf', 'user_id'})
+        self.assertEqual(set(a), {'session', 'generation', 'csrf', 'user_id', 'route_nonce'})
         self.assertEqual(a['user_id'], A)
         self.assertEqual(self.f.authorize(a), next(iter(self.f.tokens)))
         self.assertTrue(len(a['session']) >= 32)
         self.assertNotIn('private-native-token-', repr(a))
+
+    def test_route_nonce_required_for_all_bound_operations(self):
+        a = self.f.open()
+        for nonce in (None, '', 'F' * 32, 'a' * 31, a['session'], '0' * 32):
+            with self.subTest(nonce=nonce):
+                for call in (
+                    lambda: self.f.session.authorize(H1, a['session'], 1,
+                        route_nonce=nonce, assert_uri=lambda _: self.fail('URI guard reached')),
+                    lambda: self.f.session.picker_context(H1, a['session'], 1, route_nonce=nonce),
+                    lambda: self.f.session.switch(H1, a['session'], 1, a['csrf'], PB, route_nonce=nonce),
+                    lambda: self.f.session.close(H1, a['session'], 1, a['csrf'], route_nonce=nonce),
+                ):
+                    with self.assertRaises(ProfileSessionDenied):
+                        call()
+        self.assertEqual(self.f.revoked, [])
+        self.assertIsInstance(self.f.authorize(a), str)
+
+    def test_logout_reopen_and_restart_do_not_alias_route(self):
+        a = self.f.open()
+        self.f.session.close(H1, a['session'], 1, a['csrf'], route_nonce=a['route_nonce'])
+        b = self.f.open(profile=PB)
+        restarted = Fake()
+        c = restarted.open(profile=PB)
+        self.assertEqual(len({a['route_nonce'], b['route_nonce'], c['route_nonce']}), 3)
+        for fake, receipt in ((self.f, b), (restarted, c)):
+            with self.assertRaises(ProfileSessionDenied):
+                fake.session.authorize(H1, receipt['session'], 1, route_nonce=a['route_nonce'],
+                    assert_uri=lambda _: self.fail('Stale route accepted'))
+            self.assertIsInstance(fake.authorize(receipt, uri_id=B), str)
 
     def test_independent_two_browsers_same_ha_can_switch_separately(self):
         left = self.f.open(device='browser--1')
         right = self.f.open(device='browser--2')
         token_right = self.f.authorize(right)
         switched = self.f.session.switch(
-            H1, left['session'], left['generation'], left['csrf'], PB)
+            H1, left['session'], left['generation'], left['csrf'], PB, route_nonce=left['route_nonce'])
         self.assertEqual(switched['user_id'], B)
         self.assertEqual(self.f.authorize(right), token_right)
         self.assertFalse(any(t == token_right for t, _ in self.f.revoked))
         self.assertEqual(self.f.session.session_count(), 2)
         self.assertEqual(self.f.session.authorize(
             H1, left['session'], switched['generation'],
-            assert_uri=lambda id: self.assertEqual(id, B)),
+            assert_uri=lambda id: self.assertEqual(id, B), route_nonce=left['route_nonce']),
             next(token for token, (id, _) in self.f.tokens.items() if id == B))
 
     def test_stale_tab_generation_cannot_access_changed_profile(self):
         receipt = self.f.open()
         new = self.f.session.switch(
-            H1, receipt['session'], receipt['generation'], receipt['csrf'], PB)
+            H1, receipt['session'], receipt['generation'], receipt['csrf'], PB, route_nonce=receipt['route_nonce'])
         with self.assertRaisesRegex(ProfileSessionDenied, 'Stale'):
             self.f.authorize(receipt, uri_id=B)
         self.assertNotEqual(new['csrf'], receipt['csrf'])
         with self.assertRaisesRegex(ProfileSessionDenied, 'Stale'):
             self.f.session.switch(
                 H1, receipt['session'], receipt['generation'],
-                receipt['csrf'], PA)
+                receipt['csrf'], PA, route_nonce=receipt['route_nonce'])
 
     def test_old_generation_cannot_access_generic_users_me_or_media(self):
         receipt = self.f.open()
-        self.f.session.switch(H1, receipt['session'], 1, receipt['csrf'], PB)
+        self.f.session.switch(H1, receipt['session'], 1, receipt['csrf'], PB, route_nonce=receipt['route_nonce'])
         for uri in ('/Users/Me', '/Videos/abc/stream', '/Items', '/socket'):
             with self.subTest(uri=uri), self.assertRaises(ProfileSessionDenied):
                 self.f.session.authorize(
                     H1, receipt['session'], 1,
-                    assert_uri=lambda _: self.fail('Not authorized: ' + uri))
+                    assert_uri=lambda _: self.fail('Not authorized: ' + uri), route_nonce=receipt['route_nonce'])
 
     def test_foreign_ha_subject_denied_even_if_handle_known(self):
         receipt = self.f.open()
@@ -126,7 +155,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         receipt = self.f.open()
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.switch(
-                H1, receipt['session'], 1, receipt['csrf'], 'p-' + 'c' * 24)
+                H1, receipt['session'], 1, receipt['csrf'], 'p-' + 'c' * 24, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.revoked, [])
         self.assertIsInstance(self.f.authorize(receipt), str)
 
@@ -134,7 +163,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         receipt = self.f.open()
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.switch(
-                H1, receipt['session'], 1, 'not-the-real-csrf', PB)
+                H1, receipt['session'], 1, 'not-the-real-csrf', PB, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.revoked, [])
         self.assertIsInstance(self.f.authorize(receipt), str)
 
@@ -144,7 +173,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.f.revoke_error = True
         with self.assertRaises(RuntimeError):
             self.f.session.switch(
-                H1, first['session'], 1, first['csrf'], PB)
+                H1, first['session'], 1, first['csrf'], PB, route_nonce=first['route_nonce'])
         self.assertEqual(self.f.session.session_count(), 1)
         with self.assertRaises(ProfileSessionDenied):
             self.f.authorize(first)
@@ -155,7 +184,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.f.issue_error = True
         with self.assertRaises(RuntimeError):
             self.f.session.switch(
-                H1, original['session'], 1, original['csrf'], PB)
+                H1, original['session'], 1, original['csrf'], PB, route_nonce=original['route_nonce'])
         with self.assertRaises(ProfileSessionDenied):
             self.f.authorize(original)
         self.assertEqual(self.f.session.session_count(), 0)
@@ -165,7 +194,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.f.policy_drift_during_issue = True
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.switch(
-                H1, original['session'], 1, original['csrf'], PB)
+                H1, original['session'], 1, original['csrf'], PB, route_nonce=original['route_nonce'])
         self.assertEqual(self.f.session.session_count(), 0)
         self.assertEqual(len(self.f.revoked), 2)
 
@@ -187,7 +216,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
     def test_logout_only_this_browser(self):
         first = self.f.open(device='browser--1')
         second = self.f.open(device='browser--2')
-        self.f.session.close(H1, first['session'], 1, first['csrf'])
+        self.f.session.close(H1, first['session'], 1, first['csrf'], route_nonce=first['route_nonce'])
         with self.assertRaises(ProfileSessionDenied):
             self.f.authorize(first)
         self.assertIsInstance(self.f.authorize(second), str)
@@ -225,7 +254,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.f.session._resolve = revoked_during_preflight
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.switch(
-                H1, receipt['session'], 1, receipt['csrf'], PB)
+                H1, receipt['session'], 1, receipt['csrf'], PB, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.session.session_count(), 0)
         self.assertEqual(self.f.tokens, {})
         self.assertTrue(any(t == old_token for t, _ in self.f.revoked))
@@ -243,7 +272,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.f.session._issue = revoked_mid_issue
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.switch(
-                H1, receipt['session'], 1, receipt['csrf'], PB)
+                H1, receipt['session'], 1, receipt['csrf'], PB, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.session.session_count(), 0)
         self.assertEqual(self.f.tokens, {})
 
@@ -260,7 +289,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         self.f.session._issue = slow_new_login
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.switch(
-                H1, receipt['session'], 1, receipt['csrf'], PB)
+                H1, receipt['session'], 1, receipt['csrf'], PB, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.session.session_count(), 0)
         self.assertEqual(self.f.tokens, {})
 
@@ -268,9 +297,9 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         receipt = self.f.open()
         for csrf in (None, True, '', 'not-a-valid-secret', 'A' * 128 + 'x'):
             with self.subTest(csrf=csrf), self.assertRaises(ProfileSessionDenied):
-                self.f.session.switch(H1, receipt['session'], 1, csrf, PB)
+                self.f.session.switch(H1, receipt['session'], 1, csrf, PB, route_nonce=receipt['route_nonce'])
             with self.subTest(csrf=csrf), self.assertRaises(ProfileSessionDenied):
-                self.f.session.close(H1, receipt['session'], 1, csrf)
+                self.f.session.close(H1, receipt['session'], 1, csrf, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.revoked, [])
         self.assertIsInstance(self.f.authorize(receipt), str)
 
@@ -299,13 +328,13 @@ class BrowserProfileCandidateTests(unittest.TestCase):
             self.assertEqual(user_id, A)
             changed.append(self.f.session.switch(
                 H1, receipt['session'], receipt['generation'],
-                receipt['csrf'], PB))
+                receipt['csrf'], PB, route_nonce=receipt['route_nonce']))
             return None
 
         with self.assertRaisesRegex(ProfileSessionDenied, 'Stale'):
             self.f.session.authorize(
                 H1, receipt['session'], receipt['generation'],
-                assert_uri=reentrant_uri_guard)
+                assert_uri=reentrant_uri_guard, route_nonce=receipt['route_nonce'])
         self.assertEqual(changed[0]['user_id'], B)
         self.assertTrue(any(token == old_token
                             for token, _ in self.f.revoked))
@@ -313,7 +342,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         with self.assertRaises(ProfileSessionDenied):
             self.f.session.authorize(
                 H1, receipt['session'], changed[0]['generation'],
-                assert_uri=lambda uid: self.assertEqual(uid, B))
+                assert_uri=lambda uid: self.assertEqual(uid, B), route_nonce=receipt['route_nonce'])
 
     def test_explicit_false_uri_guard_fails_closed(self):
         receipt = self.f.open()
@@ -321,7 +350,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(ProfileSessionDenied, 'URI guard denied'):
             self.f.session.authorize(
                 H1, receipt['session'], receipt['generation'],
-                assert_uri=lambda uid: False)
+                assert_uri=lambda uid: False, route_nonce=receipt['route_nonce'])
         self.assertEqual(self.f.session.session_count(), 0)
         self.assertTrue(any(item == token for item, _ in self.f.revoked))
         with self.assertRaises(ProfileSessionDenied):
@@ -385,7 +414,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
             return base_revoke(token, device)
 
         self.f.session._revoke = callback_revoke
-        self.f.session.close(H1, old['session'], 1, old['csrf'])
+        self.f.session.close(H1, old['session'], 1, old['csrf'], route_nonce=old['route_nonce'])
         self.assertEqual(len(nested), 1)
         self.assertEqual(sum(token == old_token
                              for token, _ in self.f.revoked), 1)
@@ -516,7 +545,7 @@ class BrowserProfileCandidateTests(unittest.TestCase):
         first = registry.open(H1, PA, device='browser--1')
         with self.assertRaisesRegex(ProfileSessionDenied, 'Maximum'):
             registry.open(H1, PB, device='browser--2')
-        registry.close(H1, first['session'], first['generation'], first['csrf'])
+        registry.close(H1, first['session'], first['generation'], first['csrf'], route_nonce=first['route_nonce'])
         second = registry.open(H1, PB, device='browser--2')
         self.assertNotEqual(first['session'], second['session'])
         self.f.now += 121

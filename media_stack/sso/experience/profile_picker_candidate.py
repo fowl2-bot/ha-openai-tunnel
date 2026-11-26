@@ -2,7 +2,7 @@
 
 A future trusted ingress adapter MUST authenticate the HA subject, enforce
 same-origin POST, validate a unique HttpOnly browser cookie and extract the
-generation from the canonical request path. Never pass a form-supplied HA
+public route nonce and generation from the canonical request path. Never pass a form-supplied HA
 subject or cookie handle to this controller. This is not a deployed route.
 """
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ class Selection:
     # Server-side response instructions. Do not serialize to browser JSON.
     session_cookie: str
     generation: int
+    route_nonce: str
     location: str
 
 
@@ -63,20 +64,20 @@ class ProfilePicker:
             raise ProfileSessionDenied('Invalid picker CSRF')
         return value
 
-    def render(self, trusted_ha, ingress, *, handle=None, generation=None):
+    def render(self, trusted_ha, ingress, *, handle=None, generation=None, route_nonce=None):
         root = self._root(ingress)
         owned = self._owned(trusted_ha)
         selected = None
-        if handle is None and generation is None:
+        if handle is None and generation is None and route_nonce is None:
             csrf = self._csrf(self.issue_open_csrf(trusted_ha))
             action = root + '/profiles'
         elif handle is not None and type(generation) is int:
-            context = self.sessions.picker_context(trusted_ha, handle, generation)
+            context = self.sessions.picker_context(trusted_ha, handle, generation, route_nonce=route_nonce)
             selected = context['profile']
             if selected not in owned:
                 raise ProfileSessionDenied('Selected profile no longer owned')
             csrf = self._csrf(context['csrf'])
-            action = root + '/_profile_route/' + str(generation) + '/profiles'
+            action = root + '/_profile_route/' + route_nonce + '/' + str(generation) + '/profiles'
         else:
             raise ProfileSessionDenied('Incomplete browser binding')
         cards = []
@@ -110,7 +111,7 @@ background:#284d64;font-size:2rem}a{color:#a7d8ff}footer{margin-top:2rem}
                 + '<footer><a href="' + escape(root + '/pair', quote=True)
                 + '">Profiles &amp; devices (administrator)</a></footer></main></body></html>')
 
-    def select(self, trusted_ha, ingress, fields, *, same_origin, handle=None, generation=None):
+    def select(self, trusted_ha, ingress, fields, *, same_origin, handle=None, generation=None, route_nonce=None):
         root = self._root(ingress)
         if same_origin is not True:
             raise ProfileSessionDenied('Picker requires same-origin POST')
@@ -120,17 +121,18 @@ background:#284d64;font-size:2rem}a{color:#a7d8ff}footer{margin-top:2rem}
         key = fields['profile']
         if not isinstance(key, str) or key not in self._owned(trusted_ha):
             raise ProfileSessionDenied('Profile not owned')
-        if handle is None and generation is None:
+        if handle is None and generation is None and route_nonce is None:
             if self.consume_open_csrf(csrf, trusted_ha) is not True:
                 raise ProfileSessionDenied('Invalid or used open CSRF')
             receipt = self.sessions.open(trusted_ha, key, device='ha-picker')
             handle = receipt['session']
         elif handle is not None and type(generation) is int:
-            receipt = self.sessions.switch(trusted_ha, handle, generation, csrf, key)
+            receipt = self.sessions.switch(trusted_ha, handle, generation, csrf, key, route_nonce=route_nonce)
         else:
             raise ProfileSessionDenied('Incomplete browser binding')
         gen = receipt['generation']
         # Native UID and bearer are deliberately absent. The adapter stores
         # the opaque handle in an ingress-path-scoped HttpOnly cookie and
         # MUST not use this experimental route until transport is accepted.
-        return Selection(handle, gen, root + '/_profile_route/' + str(gen) + '/web/index.html')
+        nonce = receipt['route_nonce']
+        return Selection(handle, gen, nonce, root + '/_profile_route/' + nonce + '/' + str(gen) + '/web/index.html')

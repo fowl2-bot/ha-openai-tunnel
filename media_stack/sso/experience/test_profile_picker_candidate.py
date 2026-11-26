@@ -55,7 +55,7 @@ class PickerTests(unittest.TestCase):
         html = self.picker.render(H1, ROOT)
         fields = {'csrf': self.csrf(html), 'profile': PA}
         selection = self.picker.select(H1, ROOT, fields, same_origin=True)
-        self.assertEqual(selection.location, ROOT + '/jellyfin/_profile_route/1/web/index.html')
+        self.assertEqual(selection.location, ROOT + '/jellyfin/_profile_route/' + selection.route_nonce + '/1/web/index.html')
         self.assertNotIn(selection.session_cookie, selection.location)
         self.assertNotIn('private-native-token-', repr(selection))
         self.assertNotIn(A, repr(selection))
@@ -66,21 +66,42 @@ class PickerTests(unittest.TestCase):
     def test_switch_generation_and_preserve_other_browser(self):
         left, right = self.open(), self.open()
         right_token = self.fake.session.authorize(H1, right.session_cookie, 1,
-                                                 assert_uri=lambda uid: uid == A)
-        html = self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1)
+                                                 assert_uri=lambda uid: uid == A, route_nonce=right.route_nonce)
+        html = self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1, route_nonce=left.route_nonce)
         self.assertIn('Current', html)
         self.assertNotIn(left.session_cookie, html)
-        self.assertIn('/_profile_route/1/profiles', html)
+        self.assertIn('/_profile_route/' + left.route_nonce + '/1/profiles', html)
         new = self.picker.select(H1, ROOT, {'csrf': self.csrf(html), 'profile': PB},
-                                 same_origin=True, handle=left.session_cookie, generation=1)
+                                 same_origin=True, handle=left.session_cookie, generation=1, route_nonce=left.route_nonce)
         self.assertEqual(new.session_cookie, left.session_cookie)
         self.assertEqual(new.generation, 2)
-        self.assertTrue(new.location.endswith('/_profile_route/2/web/index.html'))
+        self.assertTrue(new.location.endswith('/_profile_route/' + left.route_nonce + '/2/web/index.html'))
         with self.assertRaises(ProfileSessionDenied):
-            self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1)
+            self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1, route_nonce=left.route_nonce)
         self.assertEqual(self.fake.session.authorize(H1, right.session_cookie, 1,
-                                                    assert_uri=lambda uid: uid == A), right_token)
+                                                    assert_uri=lambda uid: uid == A, route_nonce=right.route_nonce), right_token)
         self.assertNotIn(right_token, repr(new))
+
+    def test_reopen_must_not_reuse_route_of_expired_tab(self):
+        old = self.open()
+        self.fake.now += 121
+        html = self.picker.render(H1, ROOT)
+        new = self.picker.select(H1, ROOT, {'csrf': self.csrf(html), 'profile': PB},
+                                 same_origin=True)
+        self.assertNotEqual(old.location, new.location)
+        self.assertNotEqual(old.route_nonce, new.route_nonce)
+        self.assertNotIn(new.session_cookie, new.location)
+        for uri in ('/Users/Me', '/Videos/abc/stream', '/Items', '/socket'):
+            with self.subTest(uri=uri), self.assertRaises(ProfileSessionDenied):
+                self.fake.session.authorize(
+                    H1, new.session_cookie, old.generation, route_nonce=old.route_nonce,
+                    assert_uri=lambda _: self.fail('Stale tab reached native URI guard'))
+        with self.assertRaises(ProfileSessionDenied):
+            self.picker.render(H1, ROOT, handle=new.session_cookie,
+                               generation=old.generation, route_nonce=old.route_nonce)
+        self.assertIsInstance(self.fake.session.authorize(
+            H1, new.session_cookie, new.generation, route_nonce=new.route_nonce,
+            assert_uri=lambda uid: uid == B), str)
 
     def test_cross_origin_foreign_and_extra_fields_no_native_calls(self):
         csrf = self.csrf(self.picker.render(H1, ROOT))
@@ -113,10 +134,10 @@ class PickerTests(unittest.TestCase):
         left = self.open()
         self.profiles = [self.profiles[1]]
         with self.assertRaises(ProfileSessionDenied):
-            self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1)
+            self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1, route_nonce=left.route_nonce)
         self.fake.now += 121
         with self.assertRaises(ProfileSessionDenied):
-            self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1)
+            self.picker.render(H1, ROOT, handle=left.session_cookie, generation=1, route_nonce=left.route_nonce)
 
     def test_bad_ingress_and_empty_inventory(self):
         for value in ('//host', ROOT + '/extra', ROOT + '?q=1', ROOT + '/..'):

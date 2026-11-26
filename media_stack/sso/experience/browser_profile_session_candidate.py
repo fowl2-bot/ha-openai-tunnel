@@ -2,7 +2,7 @@
 
 Not an endpoint, plugin or deployed proxy. All returned Jellyfin bearer tokens
 must remain private to the nginx internal-auth broker. A real integration MUST
-prove every Jellyfin Web/media/WebSocket path carries the requested generation
+prove every Jellyfin Web/media/WebSocket path carries the requested route nonce AND generation
 before this can replace the existing HA-subject-wide WEB_SESSIONS map.
 """
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ import threading
 import time
 
 SESSION = re.compile(r'^[A-Za-z0-9_-]{32,128}$')
+ROUTE_NONCE = re.compile(r'^[0-9a-f]{32}$')
 PROFILE = re.compile(r'^p-[0-9a-f]{24}$')
 DEVICE = re.compile(r'^[A-Za-z0-9._:-]{8,100}$')
 JELLYFIN_ID = re.compile(
@@ -32,6 +33,7 @@ class _Browser:
     device: str
     csrf: str
     generation: int
+    route_nonce: str
     expires_at: float
     active: bool = True
     revision: int = 0  # External revocation and in-flight switch fencing.
@@ -111,14 +113,16 @@ class BrowserProfileSessions:
             raise ProfileSessionDenied('Native Jellyfin issued wrong browser identity')
         return result['token']
 
-    def _get(self, ha_id, handle, generation, *, csrf=None):
+    def _get(self, ha_id, handle, generation, *, route_nonce=None, csrf=None):
         self._subject(ha_id)
         if (not isinstance(handle, str) or not SESSION.fullmatch(handle) or
-                type(generation) is not int or generation <= 0):
-            raise ProfileSessionDenied('Missing opaque browser generation')
+                type(generation) is not int or generation <= 0 or
+                not isinstance(route_nonce, str) or not ROUTE_NONCE.fullmatch(route_nonce)):
+            raise ProfileSessionDenied('Missing opaque browser route or generation')
         session = self._sessions.get(handle)
         if (not session or session.ha_id != ha_id or not session.active or
-                session.generation != generation):
+                session.generation != generation or
+                not secrets.compare_digest(session.route_nonce, route_nonce)):
             raise ProfileSessionDenied('Stale or foreign browser session')
         if session.expires_at <= self._clock():
             session.active = False
@@ -177,7 +181,9 @@ class BrowserProfileSessions:
             handle = self._secret()
             while handle in self._sessions:
                 handle = self._secret()
-            native_device = 'ha-browser-' + handle[:28]
+            native_device = 'ha-browser-' + secrets.token_hex(16)
+            # Public routing identifier is independent of the HttpOnly secret.
+            route_nonce = secrets.token_hex(16)
             uid, name = self._resolve_owned(trusted_ha, profile_key)
             token = self._issue_private(uid, native_device)
             try:
@@ -197,17 +203,17 @@ class BrowserProfileSessions:
             self._sessions[handle] = _Browser(
                 ha_id=trusted_ha, selected_key=profile_key, user_id=uid,
                 name=name, token=token, device=native_device, csrf=csrf,
-                generation=1, expires_at=self._clock() + self._ttl)
+                generation=1, route_nonce=route_nonce, expires_at=self._clock() + self._ttl)
             return {'session': handle, 'generation': 1, 'csrf': csrf,
-                    'user_id': uid}
+                    'user_id': uid, 'route_nonce': route_nonce}
 
-    def picker_context(self, trusted_ha, handle, generation):
+    def picker_context(self, trusted_ha, handle, generation, *, route_nonce=None):
         """Browser-safe form context, not authority to access native media."""
         with self._lock:
-            entry = self._get(trusted_ha, handle, generation)
+            entry = self._get(trusted_ha, handle, generation, route_nonce=route_nonce)
             return {'profile': entry.selected_key, 'csrf': entry.csrf}
 
-    def authorize(self, trusted_ha, handle, generation, *, assert_uri):
+    def authorize(self, trusted_ha, handle, generation, *, assert_uri, route_nonce=None):
         """Broker-only; NEVER return the private bearer to a browser.
 
         This postflight proof is limited to in-process authorization. A
@@ -216,7 +222,7 @@ class BrowserProfileSessions:
         a bearer under RLock does not keep it valid after lock release.
         """
         with self._lock:
-            entry = self._get(trusted_ha, handle, generation)
+            entry = self._get(trusted_ha, handle, generation, route_nonce=route_nonce)
             # Capture immutable authorization context BEFORE invoking any
             # callback. RLock is reentrant: a callback can switch this same
             # mutable entry and otherwise accidentally return a new user's
@@ -236,7 +242,7 @@ class BrowserProfileSessions:
                 # Postflight generation/expiry check is mandatory: callbacks
                 # can advance time or reentrantly mutate this session while
                 # the (process-local) RLock remains held.
-                current = self._get(trusted_ha, handle, generation)
+                current = self._get(trusted_ha, handle, generation, route_nonce=route_nonce)
                 if (current is not entry or
                         (current.selected_key, current.user_id, current.name,
                          current.token, current.generation, current.device,
@@ -254,7 +260,7 @@ class BrowserProfileSessions:
                 raise
             return original[3]
 
-    def switch(self, trusted_ha, handle, generation, csrf, profile_key):
+    def switch(self, trusted_ha, handle, generation, csrf, profile_key, *, route_nonce=None):
         """Switch only THIS browser; revoke its old Jellyfin token first.
 
         During remote logout/login work, this store's lock serializes all
@@ -264,7 +270,7 @@ class BrowserProfileSessions:
         if not isinstance(csrf, str) or not SESSION.fullmatch(csrf):
             raise ProfileSessionDenied('Missing valid profile-switch CSRF')
         with self._lock:
-            old = self._get(trusted_ha, handle, generation, csrf=csrf)
+            old = self._get(trusted_ha, handle, generation, route_nonce=route_nonce, csrf=csrf)
             revision = old.revision
             original = (old.selected_key, old.user_id, old.name,
                         old.token, old.device, old.generation)
@@ -272,7 +278,7 @@ class BrowserProfileSessions:
             # External policy callbacks can synchronously revoke/expire
             # this session despite the RLock: never resurrect a profile
             # revoked while target membership was being looked up.
-            if (self._get(trusted_ha, handle, generation) is not old or
+            if (self._get(trusted_ha, handle, generation, route_nonce=route_nonce) is not old or
                     old.revision != revision or
                     (old.selected_key, old.user_id, old.name,
                      old.token, old.device, old.generation) != original):
@@ -308,13 +314,13 @@ class BrowserProfileSessions:
             old.expires_at = self._clock() + self._ttl
             old.active = True
             return {'generation': old.generation, 'csrf': old.csrf,
-                    'user_id': new_uid}
+                    'user_id': new_uid, 'route_nonce': old.route_nonce}
 
-    def close(self, trusted_ha, handle, generation, csrf):
+    def close(self, trusted_ha, handle, generation, csrf, *, route_nonce=None):
         if not isinstance(csrf, str) or not SESSION.fullmatch(csrf):
             raise ProfileSessionDenied('Missing valid logout CSRF')
         with self._lock:
-            entry = self._get(trusted_ha, handle, generation, csrf=csrf)
+            entry = self._get(trusted_ha, handle, generation, route_nonce=route_nonce, csrf=csrf)
             # Logout callback may synchronously call open() / _prune().
             # Remove authority before invoking remote code.
             del self._sessions[handle]
