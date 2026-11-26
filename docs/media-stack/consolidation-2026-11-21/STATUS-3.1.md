@@ -470,3 +470,17 @@ bearer/UID in HTML or redirect. HTTP cookie/origin/CSRF adapter,
 actual browser rendering and generation/media transport remain
 unimplemented/unaccepted. Current HA admin gate unchanged; do not
 install outdated store versions or deploy live. /seerr/* HTTP503.
+
+### 2026-11-26 — StreamFlix prior-art architecture gate
+
+Pause bespoke picker UI expansion pending StreamFlix review. Public
+README/manifest confirm broad UI overlap, current 0.9.3.3 published
+Nov25. Historical release notes describe native admin token elevation,
+browser token sync and Seerr admin fallback: concrete incompatibility
+questions for our broker-held bearer and per-user fail-closed policy.
+No exact source/binary obtained (public source-tree fetch restricted);
+not a security audit or verified runtime. Prefer separate direct-native
+evaluation or broker-owned reusable UI only after immutable source
+review. Keep existing candidate, Bonfire evidence, HA admin gate and
+/seerr/*503; no live deployment.
+See ISSUE-171-STREAMFLIX-EVALUATION-2026-11-26.md.
