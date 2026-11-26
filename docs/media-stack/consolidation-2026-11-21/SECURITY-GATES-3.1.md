@@ -280,3 +280,30 @@ and native two-user CSRF tests. /seerr/* stays 503.
 Host tests cover independent users, wrong HA and cookie, malformed
 and duplicate headers/cookies, cross-origin/forwarded-header spoof,
 native CSRF configuration and role loss. No live changes.
+
+## 2026-11-26 — ISSUE14 loopback Quick Connect CSRF compatibility
+
+The existing unwired loopback Quick Connect HTTP adapter had no native
+CSRF pair on initiate/authenticate/logout POSTs. Updated its synthetic
+HTTP fixture to require the matching secret and header; the old adapter
+failed. Each POST now checks the native admin read-only network setting
+for literal csrfProtection=true, then fetches a native pair via the
+anonymous public settings GET or that specific user's /auth/me GET.
+Only the native _csrf cookie and X-XSRF-TOKEN header are added to the
+original request. No admin key is sent on any mutation; no admin CSRF
+pair or browser input substitutes for the native pair. Missing, malformed,
+duplicate or aliased pair fields deny before the mutation. No secret
+is persisted or printed. The existing post-auth principal check and
+logout attempt remain in place.
+
+Synthetic loopback HTTP tests cover two distinct users, post-auth
+rights change revocation, normal logout, disabled/missing/duplicate
+CSRF, and policy becoming disabled before logout. If the latter occurs,
+native logout is unconfirmed, not successful; the integration must
+withhold browser access and report revocation failure. The synthetic
+fixture does not prove that actual native endpoints return the expected
+status, issue the expected cookies, or accept the exact pair, and a
+configured setting is not proof of active native middleware after
+restart. Actual pinned two-user Quick Connect/CSRF/logout and ingress
+acceptance remain STOP-SHIP, pending operator bootstrap. /seerr/*
+remains 503. No native accounts or production service changed.

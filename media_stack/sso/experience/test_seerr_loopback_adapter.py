@@ -18,25 +18,34 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, code, data, *, cookie=None):
+    def reply(self, code, data, *, cookie=None, csrf=None):
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         if cookie is not None:
             self.send_header('Set-Cookie', cookie)
+        if csrf is not None:
+            self.send_header('Set-Cookie', '_csrf=' + csrf + '; Path=/')
+            self.send_header('Set-Cookie', 'XSRF-TOKEN=token-' + csrf + '; Path=/')
+            if self.server.duplicate_csrf:
+                self.send_header('Set-Cookie', '_csrf=duplicate-secret; Path=/')
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path in ('/api/v1/settings/main', '/api/v1/user?take=1000'):
+        if self.path in ('/api/v1/settings/main', '/api/v1/settings/network', '/api/v1/user?take=1000'):
             if self.headers.get('X-Api-Key') != KEY or self.headers.get('Cookie'):
                 return self.reply(403, {})
             if self.path == '/api/v1/settings/main':
                 return self.reply(200, {'newPlexLogin': False, 'defaultPermissions': HOUSEHOLD_PERMISSIONS})
+            if self.path == '/api/v1/settings/network':
+                return self.reply(200, {'csrfProtection': self.server.csrf_enabled})
             records = self.server.records
             return self.reply(200, {'results': records,
                                     'pageInfo': {'pages': 1, 'results': len(records)}})
+        if self.path == '/api/v1/settings/public':
+            return self.reply(200, {}, csrf='anonymous-csrf-secret' if not self.server.omit_csrf else None)
         if self.path == '/api/v1/auth/me':
             if self.headers.get('X-Api-Key'):
                 return self.reply(403, {})
@@ -44,12 +53,16 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
             record = next((r for r in self.server.records
                            if cookie == 'connect.sid=isolated-user-' + str(r['id']) + '-cookie'
                            and cookie not in self.server.revoked), None)
-            return self.reply(200, record) if record else self.reply(401, {})
+            return self.reply(200, record, csrf='user-' + str(record['id']) + '-csrf-secret') if record else self.reply(401, {})
         return self.reply(404, {})
 
     def do_POST(self):
+        parts = (self.headers.get('Cookie') or '').split('; ')
+        cookie = next((p for p in parts if p.startswith('connect.sid=')), None)
+        secret = 'anonymous-csrf-secret' if cookie is None else 'user-' + cookie.split('-')[-2] + '-csrf-secret'
+        if '_csrf=' + secret not in parts or self.headers.get('X-XSRF-TOKEN') != 'token-' + secret:
+            return self.reply(403, {})
         if self.path == '/api/v1/auth/logout':
-            cookie = self.headers.get('Cookie')
             if self.headers.get('X-Api-Key') or not cookie:
                 return self.reply(403, {})
             if cookie not in ('connect.sid=isolated-user-17-cookie',
@@ -57,7 +70,7 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
                 return self.reply(401, {})
             self.server.revoked.add(cookie)
             return self.reply(200, {'status': 'ok'})
-        if self.headers.get('X-Api-Key') or self.headers.get('Cookie'):
+        if self.headers.get('X-Api-Key') or cookie:
             return self.reply(403, {})
         if self.path == '/api/v1/auth/jellyfin/quickconnect/initiate':
             self.server.counter += 1
@@ -95,6 +108,9 @@ class LoopbackContractTests(unittest.TestCase):
         server.corrupt_cookie = False
         server.elevate_after_auth = False
         server.revoked = set()
+        server.csrf_enabled = True
+        server.omit_csrf = False
+        server.duplicate_csrf = False
         self.server = server
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -179,6 +195,34 @@ class LoopbackContractTests(unittest.TestCase):
             self.adapter._read('POST', '/auth/logout', actor='admin', cookie=cookie,
                                payload={})
         self.assertEqual(self.server.mutations, 0)
+
+    def test_disabled_native_csrf_denies_before_challenge(self):
+        self.server.csrf_enabled = False
+        with self.assertRaisesRegex(ExperienceError, 'CSRF'):
+            self.adapter.initiate()
+        self.assertEqual(self.server.counter, 0)
+
+    def test_missing_native_csrf_pair_denies_before_challenge(self):
+        self.server.omit_csrf = True
+        with self.assertRaisesRegex(ExperienceError, 'CSRF'):
+            self.adapter.initiate()
+        self.assertEqual(self.server.counter, 0)
+
+    def test_duplicate_csrf_response_denies_before_challenge(self):
+        self.server.duplicate_csrf = True
+        with self.assertRaisesRegex(ExperienceError, 'Ambiguous native Seerr CSRF'):
+            self.adapter.initiate()
+        self.assertEqual(self.server.counter, 0)
+
+    def test_csrf_disabled_after_login_refuses_unsafe_logout(self):
+        outcome = prepare_existing_qc_session(
+            'ha-alice', resolve_ha=self.identify('ha-alice', A, 'Media Stack - Alice'),
+            jellyfin=self.jellyfin(A, 'Media Stack - Alice'),
+            seerr=self.adapter, authorize=self.authorize)
+        self.server.csrf_enabled = False
+        with self.assertRaisesRegex(ExperienceError, 'CSRF'):
+            self.adapter.logout(outcome['cookie'])
+        self.assertNotIn(outcome['cookie'], self.server.revoked)
 
     def test_no_admin_mutation_api_and_no_remote_address(self):
         with self.assertRaisesRegex(ExperienceError, 'read-only'):

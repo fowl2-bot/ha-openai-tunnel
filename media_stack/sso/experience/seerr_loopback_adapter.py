@@ -7,12 +7,15 @@ The Seerr browser nginx config still unconditionally returns HTTP 503.
 import http.client
 import json
 import re
+from urllib.parse import unquote
 
 from je_seerr import ExperienceError
 from seerr_quickconnect_contract import COOKIE, SECRET
 
 API_KEY = re.compile(r'^[A-Za-z0-9+/]{24,256}={0,2}$')
-ADMIN_READ = frozenset(('/settings/main', '/user?take=1000'))
+ADMIN_READ = frozenset(('/settings/main', '/settings/network', '/user?take=1000'))
+PUBLIC_CSRF = '/settings/public'
+CSRF_VALUE = re.compile(r'[A-Za-z0-9%_.~-]{8,512}')
 QUICK = '/auth/jellyfin/quickconnect/'
 PATH_INITIATE = QUICK + 'initiate'
 PATH_AUTHENTICATE = QUICK + 'authenticate'
@@ -33,13 +36,13 @@ class LoopbackSeerr:
 
     def _read(self, method, path, *, payload=None, actor=None, cookie=None):
         if path not in ADMIN_READ | {PATH_INITIATE, PATH_AUTHENTICATE,
-                                     PATH_ME, PATH_LOGOUT}:
+                                     PATH_ME, PATH_LOGOUT, PUBLIC_CSRF}:
             raise ExperienceError('Unexpected Seerr API endpoint')
         if ((path in ADMIN_READ) != (actor == 'admin') or
                 ((path in {PATH_ME, PATH_LOGOUT}) != (cookie is not None)) or
                 (path not in ADMIN_READ and actor == 'admin')):
             raise ExperienceError('Invalid Seerr API actor')
-        if method not in ('GET', 'POST') or (path in ADMIN_READ | {PATH_ME}) != (method == 'GET'):
+        if method not in ('GET', 'POST') or (path in ADMIN_READ | {PATH_ME, PUBLIC_CSRF}) != (method == 'GET'):
             raise ExperienceError('Unexpected Seerr API method')
         headers = {'Accept': 'application/json'}
         if actor == 'admin':
@@ -50,6 +53,12 @@ class LoopbackSeerr:
             headers['Cookie'] = cookie
         body = None
         if method == 'POST':
+            # Native middleware is initialized at process startup; the
+            # configured setting alone is not proof of enforcement.
+            # Fetch a native pair for each mutation, never an admin pair.
+            secret, token = self._csrf_pair(cookie)
+            headers['Cookie'] = (cookie + '; ' if cookie else '') + '_csrf=' + secret
+            headers['X-XSRF-TOKEN'] = token
             if not isinstance(payload, dict):
                 raise ExperienceError('Invalid Seerr request body')
             body = json.dumps(payload, separators=(',', ':')).encode('ascii')
@@ -73,6 +82,31 @@ class LoopbackSeerr:
         if not isinstance(parsed, dict):
             raise ExperienceError('Unexpected Seerr JSON payload')
         return parsed, reply_headers
+
+    def _csrf_pair(self, cookie):
+        settings, _ = self._read('GET', '/settings/network', actor='admin')
+        if settings.get('csrfProtection') is not True:
+            raise ExperienceError('Native Seerr CSRF protection unconfirmed')
+        _, headers = self._read('GET', PATH_ME if cookie else PUBLIC_CSRF,
+                                cookie=cookie)
+        values = {}
+        for name, raw in headers:
+            if name.lower() != 'set-cookie':
+                continue
+            label, sep, value = raw.split(';', 1)[0].partition('=')
+            canonical = label.strip().lower()
+            if canonical not in ('_csrf', 'xsrf-token'):
+                continue
+            expected = 'XSRF-TOKEN' if canonical == 'xsrf-token' else '_csrf'
+            if not sep or label != expected or label in values:
+                raise ExperienceError('Ambiguous native Seerr CSRF cookie')
+            values[label] = value
+        if set(values) != {'_csrf', 'XSRF-TOKEN'}:
+            raise ExperienceError('Missing native Seerr CSRF pair')
+        secret, token = values['_csrf'], unquote(values['XSRF-TOKEN'])
+        if not CSRF_VALUE.fullmatch(secret) or not CSRF_VALUE.fullmatch(token):
+            raise ExperienceError('Malformed native Seerr CSRF pair')
+        return secret, token
 
     def call(self, method, path, data=None):
         if method != 'GET' or data is not None or path not in ADMIN_READ:
