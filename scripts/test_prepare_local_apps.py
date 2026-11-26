@@ -172,6 +172,37 @@ class LocalAppsTests(unittest.TestCase):
                             args[1] == f"{before_sha}:first/config.yaml"
                             for args in seen), seen)
 
+    def test_reject_nested_or_alternative_options_indentation(self):
+        src = self.source / "first/config.yaml"
+        original = src.read_text()
+        for variant in (
+            "options:\n    auto_configure: true\n",
+            "options:\n      auto_configure: true\n",
+            "options:\n  unknown:\n    auto_configure: true\n",
+            "options:\n  auto_configure: true\n    ignored: true\n",
+        ):
+            src.write_text(original.replace(
+                "options:\n  auto_configure: true\n", variant))
+            self.git("add", "first/config.yaml")
+            self.git("commit", "-qm", "adversarial YAML options indentation")
+            with self.assertRaisesRegex(ValueError, "options child indentation"):
+                prepare(self.source, self.output, ["first"])
+            self.assertFalse(self.output.exists())
+
+    def test_comments_and_flat_options_remain_accepted(self):
+        src = self.source / "first/config.yaml"
+        src.write_text(src.read_text().replace(
+            "options:\n  auto_configure: true\n",
+            "options:\n  # comment retained\n  auto_configure: true\n"
+            "  harmless_flag: false\n"))
+        self.git("add", "first/config.yaml")
+        self.git("commit", "-qm", "flat YAML options")
+        prepare(self.source, self.output, ["first"])
+        output=(self.output / "first/config.yaml").read_text()
+        self.assertIn("auto_configure: false",output)
+        self.assertIn("harmless_flag: false",output)
+        self.assertIn("# comment retained",output)
+
     def test_refuse_to_overwrite_and_dirty_source(self):
         prepare(self.source, self.output, ["first"])
         with self.assertRaises(FileExistsError):

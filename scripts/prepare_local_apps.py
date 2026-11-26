@@ -103,10 +103,11 @@ def rewrite_manifest(source_text: str, app: str) -> tuple[str, str]:
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if not line.startswith("  ") or line.startswith("   "):
-                # Deeply nested options are allowed, but never in ports.
-                if key == "options" and line.startswith("    "):
-                    continue
-                raise ValueError(f"{app}: unsupported {key} child syntax")
+                # Only an exact two-space, flat mapping is supported.
+                # YAML permits deeper first-level indentation; silently
+                # ignoring it can preserve auto_configure: true.
+                # Reject nested and alternative layouts instead.
+                raise ValueError(f"{app}: unsupported {key} child indentation")
             token = re.fullmatch(r"  ([a-zA-Z0-9_/-]+):[ \t]*(.*)\n", line)
             if not token:
                 raise ValueError(f"{app}: unsupported {key} entry")

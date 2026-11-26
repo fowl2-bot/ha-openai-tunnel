@@ -68,7 +68,11 @@ captured SHA, even if HEAD changes during staging. The output parent
 must be an existing non-symlink directory outside the source worktree.
 No lazy Git blob fetch is allowed. Re-run stage under a
 NEW output directory; earlier candidates are unreviewed and must not
-be installed. It supports a deliberately restricted subset of YAML,
+be installed. The third peer review exposed an additional valid YAML
+four-space options.auto_configure: true bypass. The updated tool rejects
+all options children not exactly two-space-indented and fails closed on
+nested mappings rather than preserving hidden auto-configuration.
+It supports a deliberately restricted subset of YAML,
 not arbitrary Home Assistant app manifests. It strips
 suspended-account manifest URLs and remote image fields, disables all
 published host ports, makes auto_configure false by default and sets
