@@ -307,3 +307,63 @@ configured setting is not proof of active native middleware after
 restart. Actual pinned two-user Quick Connect/CSRF/logout and ingress
 acceptance remain STOP-SHIP, pending operator bootstrap. /seerr/*
 remains 503. No native accounts or production service changed.
+
+## 2026-11-26 — pinned Seerr Quick Connect and logout source audit
+
+Read compiled files in exact cached Seerr 3.5.2 OCI
+aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2,
+using read-only rootless network-none ephemeral containers on devLaptop.
+No server or accounts started. Native evidence:
+
+- dist/index.js:192–219 enables global csurf and _csrf HttpOnly,
+  XSRF-TOKEN cookies when configured, before API session middleware.
+  dist/routes/index.js:115 exposes public settings and :151 guards
+  settings as ADMIN. dist/routes/auth.js:36 guards /me.
+  This confirms the selected GET endpoints and CSRF pair source,
+  not actual login acceptance. Production-mode CSRF cookies are
+  Secure; actual HA HTTPS response scoping remains unverified.
+- dist/routes/auth.js:528/585 accepts initiate/authenticate POSTs,
+  returns code/secret or filtered user JSON with HTTP200; rejects
+  unknown users if newPlexLogin=false; sets req.session.userId.
+  Existing user's Jellyfin token is stored on the user record.
+  dist/entity/User.js:290–303 makes native device/token columns
+  select:false; filtered login JSON excludes both. No actual token
+  leakage test has been performed.
+- dist/middleware/auth.js:35–41 returns HTTP403 for absent user.
+  dist/routes/auth.js:744–813 can return logout status ok without
+  a user session; otherwise destroys the session, while native
+  Jellyfin device deletion errors are logged without preventing
+  the logout acknowledgement. Therefore a 200/ok alone is not
+  proof of actual session invalidation.
+- Native Quick Connect instantiates a Jellyfin API client without
+  a distinct device ID. dist/api/jellyfin.js:16–30 defaults to
+  base64(BOT_seerr). auth.js:618–626 records instead a username-
+  derived base64(BOT_seerr_<name>) device on the user record and
+  overwrites that user's stored Jellyfin token at each login.
+  Logout :756–787 attempts DELETE /Devices for the stored device
+  using Seerr's private service credential. Actual Jellyfin device
+  mapping, whether this revokes the correct underlying token, and
+  cross-browser/cross-user effects are NOT established. Do not
+  infer per-browser independence from separate Seerr cookies.
+  Require native two-user PLUS two same-user-browser tests, before
+  and after login/logout and Jellyfin playback token checks.
+
+Corrected the unwired loopback adapter: logout now requires native
+200/status ok followed by exact 403 on GET /auth/me using the same
+cookie. A still-authenticated 200, server error or transport failure
+does not prove revocation. Two failing-first synthetic HTTP tests
+cover false successful logout and backend error; 12 loopback tests
+now pass. The 403 is evidence of denial at that moment, NOT proof of
+Jellyfin token revocation or permanent session destruction.
+
+Pinned file SHA256:
+- routes/auth.js cc7d7d05df699b717ff9b96c43b7bf557d15efb193dbb656d1f5a15185d26e51
+- index.js cbc9f08e17407d6d1ab56e60a62636a0d08b3a8e07a6ad5a1c69add15ae3d54d
+- routes/index.js 5f284f08ca51b369a6fda5b3dc355f05d7af7f1635c49b4515005c808d063305
+- api/jellyfin.js 62d90fb89b697043ee371ffa76415aa5d07eaaf865d7cd3b4c3a65bc0a18eb11
+- middleware/auth.js 5918f077ac134947bd3f5ebdba984bcfb9fb8042ea488a0d6fac747a7888bd02
+- entity/User.js 9cbb4fcd42f404f152b27d970c5ae3d5c67b52fc31ba994165e8d7fa644239b0
+
+WSL logical session s_8d52bf22b84c157b1f085d71. No running test
+containers remained. Existing native operator setup gate and /seerr/*
+503 remain; no production change.

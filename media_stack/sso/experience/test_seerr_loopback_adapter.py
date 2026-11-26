@@ -53,7 +53,7 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
             record = next((r for r in self.server.records
                            if cookie == 'connect.sid=isolated-user-' + str(r['id']) + '-cookie'
                            and cookie not in self.server.revoked), None)
-            return self.reply(200, record, csrf='user-' + str(record['id']) + '-csrf-secret') if record else self.reply(401, {})
+            return self.reply(200, record, csrf='user-' + str(record['id']) + '-csrf-secret') if record else self.reply(self.server.denial_status, {'status': self.server.denial_status})
         return self.reply(404, {})
 
     def do_POST(self):
@@ -68,7 +68,8 @@ class SyntheticSeerr(BaseHTTPRequestHandler):
             if cookie not in ('connect.sid=isolated-user-17-cookie',
                               'connect.sid=isolated-user-18-cookie'):
                 return self.reply(401, {})
-            self.server.revoked.add(cookie)
+            if not self.server.false_logout:
+                self.server.revoked.add(cookie)
             return self.reply(200, {'status': 'ok'})
         if self.headers.get('X-Api-Key') or cookie:
             return self.reply(403, {})
@@ -111,6 +112,8 @@ class LoopbackContractTests(unittest.TestCase):
         server.csrf_enabled = True
         server.omit_csrf = False
         server.duplicate_csrf = False
+        server.false_logout = False
+        server.denial_status = 403
         self.server = server
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -223,6 +226,25 @@ class LoopbackContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ExperienceError, 'CSRF'):
             self.adapter.logout(outcome['cookie'])
         self.assertNotIn(outcome['cookie'], self.server.revoked)
+
+    def test_logout_success_response_without_revocation_is_not_success(self):
+        outcome = prepare_existing_qc_session(
+            'ha-alice', resolve_ha=self.identify('ha-alice', A, 'Media Stack - Alice'),
+            jellyfin=self.jellyfin(A, 'Media Stack - Alice'),
+            seerr=self.adapter, authorize=self.authorize)
+        self.server.false_logout = True
+        with self.assertRaises(ExperienceError):
+            self.adapter.logout(outcome['cookie'])
+        self.assertEqual(self.adapter.whoami(outcome['cookie'])['id'], 17)
+
+    def test_backend_error_after_logout_does_not_prove_revocation(self):
+        outcome = prepare_existing_qc_session(
+            'ha-alice', resolve_ha=self.identify('ha-alice', A, 'Media Stack - Alice'),
+            jellyfin=self.jellyfin(A, 'Media Stack - Alice'),
+            seerr=self.adapter, authorize=self.authorize)
+        self.server.denial_status = 500
+        with self.assertRaises(ExperienceError):
+            self.adapter.logout(outcome['cookie'])
 
     def test_no_admin_mutation_api_and_no_remote_address(self):
         with self.assertRaisesRegex(ExperienceError, 'read-only'):

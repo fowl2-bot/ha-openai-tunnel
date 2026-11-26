@@ -34,7 +34,8 @@ class LoopbackSeerr:
             raise ExperienceError('Invalid private Seerr request timeout')
         self.port, self.key, self.timeout = port, api_key, timeout
 
-    def _read(self, method, path, *, payload=None, actor=None, cookie=None):
+    def _read(self, method, path, *, payload=None, actor=None, cookie=None,
+              expected_status=200):
         if path not in ADMIN_READ | {PATH_INITIATE, PATH_AUTHENTICATE,
                                      PATH_ME, PATH_LOGOUT, PUBLIC_CSRF}:
             raise ExperienceError('Unexpected Seerr API endpoint')
@@ -44,6 +45,10 @@ class LoopbackSeerr:
             raise ExperienceError('Invalid Seerr API actor')
         if method not in ('GET', 'POST') or (path in ADMIN_READ | {PATH_ME, PUBLIC_CSRF}) != (method == 'GET'):
             raise ExperienceError('Unexpected Seerr API method')
+        if expected_status != 200 and not (
+                expected_status == 403 and method == 'GET' and
+                path == PATH_ME and actor is None and cookie is not None):
+            raise ExperienceError('Unexpected Seerr API status expectation')
         headers = {'Accept': 'application/json'}
         if actor == 'admin':
             headers['X-Api-Key'] = self.key
@@ -73,7 +78,7 @@ class LoopbackSeerr:
             raise ExperienceError('Private Seerr API unavailable') from None
         finally:
             conn.close()
-        if status != 200 or len(data) > 131072:
+        if status != expected_status or len(data) > 131072:
             raise ExperienceError('Unexpected Seerr API status or size')
         try:
             parsed = json.loads(data)
@@ -135,4 +140,10 @@ class LoopbackSeerr:
 
     def logout(self, cookie):
         response, _ = self._read('POST', PATH_LOGOUT, payload={}, cookie=cookie)
-        return response.get('status') == 'ok'
+        if response.get('status') != 'ok':
+            return False
+        # Native Seerr 3.5.2 auth middleware returns 403 for an
+        # unauthenticated /auth/me. A transport error, other status,
+        # or a still-authenticated 200 must not count as revocation.
+        self._read('GET', PATH_ME, cookie=cookie, expected_status=403)
+        return True
