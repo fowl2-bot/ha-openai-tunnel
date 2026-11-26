@@ -201,6 +201,12 @@ class BrowserProfileSessions:
             return {'session': handle, 'generation': 1, 'csrf': csrf,
                     'user_id': uid}
 
+    def picker_context(self, trusted_ha, handle, generation):
+        """Browser-safe form context, not authority to access native media."""
+        with self._lock:
+            entry = self._get(trusted_ha, handle, generation)
+            return {'profile': entry.selected_key, 'csrf': entry.csrf}
+
     def authorize(self, trusted_ha, handle, generation, *, assert_uri):
         """Broker-only; NEVER return the private bearer to a browser.
 

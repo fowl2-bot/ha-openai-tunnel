@@ -459,3 +459,14 @@ Whole-script remote job returned lost; manual individual steps PASS.
 No production/HAOS or real account actions. New-tab UX, HLS/WS,
 Bonfire enabled-mode, Seerr two-user still STOP-SHIP.
 Details: ISSUE-171-WEB-MENU-NGINX-NATIVE-HTTP-2026-11-25.md.
+
+### 2026-11-26 — ISSUE171 Who's watching? offline candidate
+
+Added server-rendered profile cards/controller linked to the unwired
+BrowserProfileSessions store, creator-owned registry visibility,
+one-use initial CSRF callback, per-session switch CSRF/generation
+and canonical scoped redirects. Eight focused tests PASS. No native
+bearer/UID in HTML or redirect. HTTP cookie/origin/CSRF adapter,
+actual browser rendering and generation/media transport remain
+unimplemented/unaccepted. Current HA admin gate unchanged; do not
+install outdated store versions or deploy live. /seerr/* HTTP503.
