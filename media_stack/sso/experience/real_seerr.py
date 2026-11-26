@@ -398,6 +398,49 @@ def verify_native_pending_management(*, request_fn, set_permissions_fn,
             'role32_denied': True, 'role176_management_approved': True}
 
 
+def verify_native_logout_isolation(*, request_fn, allowed, denied,
+                                   allowed_cookie, denied_cookie, second_cookie):
+    """Disposable-only: revoke Alice's second session, not Alice or Bob.
+
+    The supplied browser transport must use the selected session's native
+    CSRF pair for logout. No administrator key or user override is allowed.
+    This checks Seerr sessions, not underlying Jellyfin device revocation.
+    """
+    from seerr_quickconnect_contract import COOKIE, _verified_seerr_user
+    cookies = (allowed_cookie, second_cookie, denied_cookie)
+    if (any(not isinstance(c, str) or not COOKIE.fullmatch(c) for c in cookies)
+            or len(set(cookies)) != 3):
+        raise ExperienceError('Three distinct native browser sessions required')
+    if (not isinstance(allowed, dict) or not isinstance(denied, dict)
+            or type(allowed.get('id')) is not int
+            or type(denied.get('id')) is not int
+            or min(allowed['id'], denied['id']) <= 0
+            or allowed['id'] == denied['id']):
+        raise ExperienceError('Two distinct native household identities required')
+    alice_uid = normalized_id(allowed.get('jellyfinUserId'))
+    bob_uid = normalized_id(denied.get('jellyfinUserId'))
+    if alice_uid == bob_uid:
+        raise ExperienceError('Native Jellyfin identities must differ')
+
+    def verify(cookie, expected, uid):
+        status, actor, _ = request_fn('GET', '/auth/me', cookie=cookie)
+        require(status, (200,), 'Native surviving browser identity')
+        _verified_seerr_user(actor, uid=uid, seerr_id=expected['id'])
+
+    verify(allowed_cookie, allowed, alice_uid)
+    verify(second_cookie, allowed, alice_uid)
+    verify(denied_cookie, denied, bob_uid)
+    status, body, _ = request_fn('POST', '/auth/logout', cookie=second_cookie)
+    require(status, (200,), 'Disposable second-browser logout')
+    if not isinstance(body, dict) or body.get('status') != 'ok':
+        raise ExperienceError('Native logout acknowledgement missing')
+    status, _, _ = request_fn('GET', '/auth/me', cookie=second_cookie)
+    require(status, (403,), 'Logged-out browser native denial')
+    verify(allowed_cookie, allowed, alice_uid)
+    verify(denied_cookie, denied, bob_uid)
+    return True
+
+
 def main(root):
     if os.environ.get('MEDIA_EXPERIENCE_DISPOSABLE') != '1':
         raise ExperienceError('Real Seerr integration requires disposable-only CI')
@@ -410,6 +453,12 @@ def main(root):
     # disposable native runner before its first API call/mutation.
     allowed_cookie = private_secret(root / 'ci-allowed-seerr-cookie')
     denied_cookie = private_secret(root / 'ci-denied-seerr-cookie')
+    second_cookie = private_secret(root / 'ci-allowed-second-seerr-cookie')
+    from seerr_quickconnect_contract import COOKIE
+    all_browser_cookies = (allowed_cookie, denied_cookie, second_cookie)
+    if (any(not COOKIE.fullmatch(c) for c in all_browser_cookies)
+            or len(set(all_browser_cookies)) != 3):
+        raise ExperienceError('Three distinct native browser sessions required')
     fixture = json.loads((root / 'fixture.json').read_text(encoding='utf-8'))
     allowed_id, denied_id = fixture['allowed'], fixture['denied']
     if allowed_id == denied_id:
@@ -477,7 +526,7 @@ def main(root):
     # native POST probes are NOT release-complete until the actual CSRF
     # credential flow is integrated and native tested.
     require_native_csrf_enabled(request, key)
-    # Fetch the two actual double-submit pairs from independent native
+    # Fetch the three actual double-submit pairs from independent native
     # authenticated GETs. A bare connect.sid POST is never acceptable with
     # CSRF enabled; it could produce 403 unrelated to native RBAC.
     csrf_pairs = {
@@ -485,9 +534,11 @@ def main(root):
                                          require_present=True),
         denied_cookie: native_csrf_pair(denied_cookie,
                                         require_present=True),
+        second_cookie: native_csrf_pair(second_cookie,
+                                        require_present=True),
     }
     verify_native_csrf_http(request, allowed_cookie, denied_cookie,
-                            csrf_pairs)
+                           {c: csrf_pairs[c] for c in (allowed_cookie, denied_cookie)})
 
     def browser_request(method, path, *, data=None, cookie=None):
         if cookie not in csrf_pairs:
@@ -501,6 +552,10 @@ def main(root):
     verify_native_household_cookies(
         request_fn=browser_request, allowed=allowed, denied=denied,
         allowed_cookie=allowed_cookie, denied_cookie=denied_cookie)
+    verify_native_logout_isolation(
+        request_fn=browser_request, allowed=allowed, denied=denied,
+        allowed_cookie=allowed_cookie, denied_cookie=denied_cookie,
+        second_cookie=second_cookie)
     # Native positive role176 acceptance must use both independently
     # verified NON-ADMIN browser cookies. The fixture contains no
     # Sonarr/Radarr connections; this requests one additional known

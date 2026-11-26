@@ -367,3 +367,30 @@ Pinned file SHA256:
 WSL logical session s_8d52bf22b84c157b1f085d71. No running test
 containers remained. Existing native operator setup gate and /seerr/*
 503 remain; no production change.
+
+## 2026-11-26 — native logout isolation acceptance harness
+
+The disposable real_seerr.py runner now requires a third independently
+authenticated, operator-provisioned browser session, for the same
+nonadministrator household member as the first. Private file
+ci-allowed-second-seerr-cookie is required alongside the existing
+two private cookie files. All three must be distinct and validated
+before any network request. Never provide real household credentials
+or cookie values through chat or coordination mail.
+
+After native CSRF enablement and the existing two-user cookie boundary
+checks, the runner verifies the exact three native principals and
+role176, logs out only the second session using its own native CSRF
+pair (no API key or delegated user header), requires acknowledgement
+and subsequent exact HTTP403 on /auth/me, then verifies the other two
+sessions retain their original identities and rights. This intentionally
+consumes the disposable second session; renew it before a rerun.
+
+Eight new synthetic tests distinguish genuine denial from backend
+failure, false logout acknowledgement, same-user or cross-user
+collateral revocation, changed roles, and malformed or aliased
+sessions. This is source-level acceptance scaffolding only.
+Actual native three-browser tests remain UNRUN. Even successful
+Seerr /auth/me checks cannot prove independent Jellyfin device/token
+revocation or continued native playback. Those checks, Quick Connect
+and actual HA ingress remain separate STOP-SHIP gates.

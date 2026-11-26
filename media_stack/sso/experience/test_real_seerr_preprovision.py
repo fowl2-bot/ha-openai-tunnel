@@ -140,6 +140,11 @@ class NativePreprovisionSafetyTests(unittest.TestCase):
         # before the disposable native runner first contacts Seerr.
         self.assertIn("private_secret(root / 'ci-allowed-seerr-cookie')", source)
         self.assertIn("private_secret(root / 'ci-denied-seerr-cookie')", source)
+        self.assertIn("private_secret(root / 'ci-allowed-second-seerr-cookie')", source)
+        self.assertLess(source.index("private_secret(root / 'ci-allowed-second-seerr-cookie')"),
+                        source.index("request('GET', '/settings/public')"))
+        self.assertLess(source.index("require_native_csrf_enabled("),
+                        source.index("verify_native_logout_isolation("))
         self.assertIn('verify_native_csrf_http(', source)
         self.assertIn('csrf_pairs = {', source)
         self.assertIn('native_csrf_pair(allowed_cookie,', source)
