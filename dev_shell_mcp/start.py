@@ -77,7 +77,11 @@ def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str
         "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
         "CONTROL_PLANE_API_KEY", "CONTROL_PLANE_TUNNEL_ID",
     }}
+    local_bin = "/data/home/.local/bin"
+    path = base.get("PATH", "")
+    path_parts = [p for p in path.split(":") if p != local_bin] if path else []
     shell = {**base,
+        "PATH": ":".join([local_bin, *path_parts]),
         "HOME": "/data/home",
         "USER": "devshell",
         "LOGNAME": "devshell",

@@ -31,7 +31,7 @@ docker run --rm --entrypoint /bin/bash \
     -e CONTROL_PLANE_API_KEY=test-key \
     "$IMAGE_TAG" -euc '
   python - <<PY
-import runpy
+import os, runpy
 ns = runpy.run_path("/usr/local/bin/dev-shell-start.py")
 options = ns["read_options"]()
 assert options["CONTROL_PLANE_TUNNEL_ID"] == "test-id"
@@ -41,6 +41,10 @@ assert "CONTROL_PLANE_API_KEY" not in shell
 assert tunnel["CONTROL_PLANE_API_KEY"] == "test-key"
 assert tunnel["HOME"] == "/data/tunnel-home"
 assert "CONTROL_PLANE_TUNNEL_ID" not in shell
-print("Portable configuration and shell secret isolation OK")
+local_bin = "/data/home/.local/bin"
+assert shell["PATH"].split(":")[0] == local_bin
+assert shell["PATH"].split(":").count(local_bin) == 1
+assert tunnel["PATH"] == os.environ.get("PATH", "")
+print("Portable configuration, shell PATH, and secret isolation OK")
 PY
 '
