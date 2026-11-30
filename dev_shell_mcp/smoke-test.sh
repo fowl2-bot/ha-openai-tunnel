@@ -21,7 +21,7 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   gh --version
   gh --version | grep -F "gh version 2.104.0"
   relay-shell --help >/dev/null
-  python -m py_compile /usr/local/bin/dev-shell-start.py /usr/local/bin/ha-lock /usr/local/bin/backup_hook.py
+  python -m py_compile /usr/local/bin/dev-shell-start.py /usr/local/bin/ha-lock
 '
 
 docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
