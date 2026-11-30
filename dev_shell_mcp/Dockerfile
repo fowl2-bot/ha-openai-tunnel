@@ -10,7 +10,7 @@ LABEL io.hass.version="${BUILD_VERSION}" \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       bash ca-certificates curl git gosu jq openssh-client tini tmux \
+       bash build-essential ca-certificates curl git gosu jq openssh-client patch pkg-config tini tmux \
     && rm -rf /var/lib/apt/lists/*
 
 # Use GitHub's pinned official CLI release instead of Debian Bookworm's gh 2.23.0.

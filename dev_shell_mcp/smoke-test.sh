@@ -9,6 +9,14 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   command -v ha-lock
   command -v tmux
   command -v tunnel-client
+  command -v cc
+  command -v c++
+  command -v ld
+  command -v make
+  command -v patch
+  command -v pkg-config
+  printf "int main(void) { return 0; }\n" | cc -x c - -o /tmp/devshell-native-smoke
+  /tmp/devshell-native-smoke
   git --version
   gh --version
   gh --version | grep -F "gh version 2.104.0"

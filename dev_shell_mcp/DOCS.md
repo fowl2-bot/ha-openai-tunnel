@@ -51,12 +51,26 @@ When a change is made through another MCP tool (rather than a subprocess), run `
 
 ## Scope and limitations
 
-- Initial toolchain: Bash, Git, GitHub CLI, Python, curl, SSH client and jq.
+- Base toolchain: Bash, Git, GitHub CLI, Python, curl, SSH client, jq, native C/C++ compiler/linker, make, patch and pkg-config.
 - No Docker socket or Docker-in-Docker; build and test container images through GitHub Actions.
 - `relay-shell` is deliberately permissive. Model-issued commands can delete workspace files or use the dedicated account's GitHub access. Limit the account's repository permissions.
 - PTY sessions do not survive app restarts. Workspace and credentials do.
 - No credential broker; optional future enhancement.
 - CI builds amd64 and aarch64 and runs an amd64 smoke test.
+
+### Persistent Rust toolchain
+
+Install official Rustup as the unprivileged devshell user with the minimal
+profile, using a checksum-verified installer from the Rust distribution.
+Keep Rustup and Cargo in their default locations under persistent
+`/data/home/.rustup` and `/data/home/.cargo`. Expose the desired Rustup
+proxies through `/data/home/.local/bin`, which Dev Shell prepends to its
+development PATH. Do not modify the tunnel process PATH. Workers share
+Cargo's cache; prefer isolated project build outputs and coordinate
+toolchain updates. Pin project-specific versions/targets in their repos.
+Native GNU builds use the image's C toolchain; dependencies requiring
+additional system libraries must be provisioned separately. Rustup itself
+is not baked into the image, so Rust updates do not require an app rebuild.
 
 ### Upstream pins
 
