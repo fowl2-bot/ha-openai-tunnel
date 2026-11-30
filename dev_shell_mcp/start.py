@@ -18,6 +18,7 @@ PORT = 8098
 T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
+ORCH_WEB_RETRY_SECONDS = 15
 STOP = False
 
 
@@ -58,6 +59,11 @@ def read_options() -> dict[str, str]:
             raise RuntimeError(f"{key} must be true or false")
     if options["T3_NETWORK"] == "true" and options["T3_AUTOSTART"] != "true":
         raise RuntimeError("T3_NETWORK requires T3_AUTOSTART")
+    value = content.get("ORCH_WEB_AUTOSTART", False)
+    options["ORCH_WEB_AUTOSTART"] = "true" if value is True or isinstance(value, str) and value.lower() == "true" else "false"
+    for key in ("ORCH_WEB_TAILSCALE_PEER", "ORCH_WEB_TAILSCALE_LOGINS"):
+        val = content.get(key, "")
+        options[key] = val if isinstance(val, str) else ""
     return options
 
 
@@ -89,6 +95,7 @@ def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str
     base = {key: value for key, value in os.environ.items() if key not in {
         "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
         "CONTROL_PLANE_API_KEY", "CONTROL_PLANE_TUNNEL_ID",
+        "ORCH_WEB_PASSWORD", "ORCH_WEB_TAILSCALE_PEER", "ORCH_WEB_TAILSCALE_LOGINS",
     }}
     local_bin = "/data/home/.local/bin"
     path = base.get("PATH", "")
@@ -203,6 +210,62 @@ class T3Supervisor:
         self.process = None
 
 
+class OrchWebSupervisor:
+    """Independent optional web worker; failure never terminates T3 or MCP."""
+
+    def __init__(self, options: dict[str, str], env: dict[str, str]):
+        self.enabled = options.get("ORCH_WEB_AUTOSTART") == "true"
+        self.env = {k: v for k, v in env.items() if k not in {
+            "ORCH_WEB_PASSWORD", "ORCH_WEB_TAILSCALE_PEER", "ORCH_WEB_TAILSCALE_LOGINS"}}
+        # The imported helper is part of the immutable image, not mutable
+        # workspace code. Validate optional configuration here so the operator
+        # sees an explicit, redacted diagnostic even with worker output muted.
+        from orch_web_runtime import parse_tailnet
+        try:
+            peer, logins = parse_tailnet(options.get("ORCH_WEB_TAILSCALE_PEER", ""),
+                                         options.get("ORCH_WEB_TAILSCALE_LOGINS", ""))
+        except ValueError:
+            if self.enabled:
+                log("Orch Web: invalid or incomplete Tailscale configuration; HA Ingress only")
+            peer, logins = None, frozenset()
+        self.env["ORCH_WEB_TAILSCALE_PEER"] = peer or ""
+        self.env["ORCH_WEB_TAILSCALE_LOGINS"] = ",".join(sorted(logins))
+        self.process = None
+        self.retry_at = 0.0
+
+    def tick(self, now: float) -> None:
+        if not self.enabled:
+            return
+        if self.process is not None:
+            code = self.process.poll()
+            if code is None:
+                return
+            log(f"Orch Web exited ({code}); retry scheduled")
+            self.process = None
+            self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+        if now < self.retry_at:
+            return
+        self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+        try:
+            self.process = subprocess.Popen(
+                ["/usr/sbin/gosu", "devshell", sys.executable,
+                 "/usr/local/bin/orch_web_runtime.py"],
+                cwd="/", env=self.env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            log(f"Orch Web started")
+        except OSError as exc:
+            log(f"Orch Web launch failed ({type(exc).__name__}); retry scheduled")
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        # terminate() sends TERM, waits/reaps, then escalates to KILL if
+        # needed. Do not clear the handle before synchronous exit.
+        terminate([self.process])
+        self.process = None
+
 def on_signal(_signum: int, _frame: object) -> None:
     global STOP
     STOP = True
@@ -215,6 +278,7 @@ def main() -> int:
     shell_env, tunnel_env = environments(options)
     children: list[subprocess.Popen[bytes]] = []
     t3 = T3Supervisor(options, shell_env)
+    web = OrchWebSupervisor(options, shell_env)
     try:
         log("checking MCP server configuration")
         subprocess.run(["gosu", "devshell", "relay-shell", "--check-config"],
@@ -242,7 +306,9 @@ def main() -> int:
         children.append(tunnel)
         log("workspace: /data/workspace; gh credentials: /data/home/.config/gh")
         while not STOP:
-            t3.tick(time.monotonic())
+            now = time.monotonic()
+            t3.tick(now)
+            web.tick(now)
             for process in children:
                 if process.poll() is not None:
                     raise RuntimeError(f"child process exited: {process.returncode}")
@@ -250,9 +316,12 @@ def main() -> int:
         return 0
     finally:
         try:
-            t3.stop()
+            web.stop()
         finally:
-            terminate(children)
+            try:
+                t3.stop()
+            finally:
+                terminate(children)
 
 
 if __name__ == "__main__":

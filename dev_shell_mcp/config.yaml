@@ -1,5 +1,5 @@
 name: Dev Shell MCP
-version: "0.1.7"
+version: "0.1.8"
 slug: dev_shell_mcp
 description: Persistent, isolated shell with git and gh via outbound OpenAI MCP tunnel
 url: https://github.com/fowl2-bot/ha-openai-tunnel
@@ -1229,6 +1229,12 @@ backup_exclude:
   - "/data/apps/data/*_dev_shell_mcp/workspace/meta-orchestrator-state/wake-registration.sqlite-wa[!l]*"
   - "/data/apps/data/*_dev_shell_mcp/workspace/meta-orchestrator-state/wake-registration.sqlite-wal?*"
 panel_icon: mdi:console
+ingress: true
+ingress_port: 8097
+panel_title: Orch
+panel_icon: mdi:clipboard-list-outline
+panel_admin: true
+
 homeassistant_api: false
 hassio_api: false
 host_network: false
@@ -1239,12 +1245,18 @@ ports_description:
 options:
   T3_AUTOSTART: false
   T3_NETWORK: false
+  ORCH_WEB_AUTOSTART: false
+  ORCH_WEB_TAILSCALE_PEER: ""
+  ORCH_WEB_TAILSCALE_LOGINS: ""
   CONTROL_PLANE_TUNNEL_ID: null
   LOG_LEVEL: info
   LOG_FORMAT: struct-text
 schema:
   T3_AUTOSTART: bool
   T3_NETWORK: bool
+  ORCH_WEB_AUTOSTART: bool
+  ORCH_WEB_TAILSCALE_PEER: str?
+  ORCH_WEB_TAILSCALE_LOGINS: str?
   CONTROL_PLANE_TUNNEL_ID: str
   CONTROL_PLANE_API_KEY: password
   LOG_LEVEL: list(debug|info|warn|error)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 - 2026-11-30
+
+- Optional supervised Orch v3 web dashboard with HA Ingress mount support.
+- Preserve T3 and relay-shell startup; no backup layout migration.
+
 ## 0.1.7 - 2026-11-30
 
 - Fix non-login relay-shell PATH so user-installed tools such as Orch are discoverable.

@@ -46,6 +46,8 @@ RUN groupadd --gid 10001 devshell \
     && chmod 0755 /usr/local/bin/tunnel-client
 
 COPY ha-lock /usr/local/bin/ha-lock
+RUN python -m pip install --no-cache-dir waitress==3.0.2
+COPY orch_web_runtime.py /usr/local/bin/orch_web_runtime.py
 COPY start.py /usr/local/bin/dev-shell-start.py
  # Leave working directory independent of the initially empty /data volume.
 WORKDIR /

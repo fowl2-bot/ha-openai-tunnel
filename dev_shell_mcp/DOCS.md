@@ -154,3 +154,17 @@ Vibe state, plus ~8 MiB retained Orch releases. Tunnel-home could not be
 measured from the unprivileged shell. Approximately 5.8 GiB known selected
 data, before compression, archive overhead and local app image; actual
 encrypted archive size remains unverified.
+
+### Optional Orch v3 dashboard (0.1.8)
+
+Requires a compatible deployed Orch v3 checkout supporting WSGI SCRIPT_NAME.
+Set ORCH_WEB_AUTOSTART only after confirming HA Supervisor ingress admin
+authorization and trusted peer identity. The internal 8097 listener is not
+mapped to the host. HA Ingress uses its validated X-Ingress-Path from the
+authenticated Supervisor peer; direct Tailscale access requires the independently
+verified proxy peer and explicit login allowlist. Do not trust forwarded IPs
+or publish the listener. Stop the previous temporary tmux dashboard before
+enabling the supervised listener. Test admin/non-admin and unauthenticated
+access, navigation, and restart recovery on the actual HA instance before
+accepting rollout. Selective backup and durable-directory migration are separate.
+
