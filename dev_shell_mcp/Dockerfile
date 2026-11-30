@@ -14,13 +14,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Use GitHub's pinned official CLI release instead of Debian Bookworm's gh 2.23.0.
-# SHA-256 values are from gh_2.104.0_checksums.txt (cli/cli GitHub release).
-ARG GH_VERSION=2.104.0
+# SHA-256 values are from gh_2.106.0_checksums.txt (cli/cli GitHub release).
+ARG GH_VERSION=2.106.0
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) checksum=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e ;; \
-        arm64) checksum=cb34cefc6f4e77b90731374a2b737516bb8f3033c6ca46aa949e5344f68069e3 ;; \
+        amd64) checksum=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033 ;; \
+        arm64) checksum=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67 ;; \
         *) echo "Unsupported GitHub CLI architecture: $arch" >&2; exit 1 ;; \
     esac; \
     asset="gh_${GH_VERSION}_linux_${arch}.tar.gz"; \

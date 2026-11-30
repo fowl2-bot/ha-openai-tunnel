@@ -19,7 +19,7 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   /tmp/devshell-native-smoke
   git --version
   gh --version
-  gh --version | grep -F "gh version 2.104.0"
+  gh --version | grep -F "gh version 2.106.0"
   relay-shell --help >/dev/null
   python -m py_compile /usr/local/bin/dev-shell-start.py /usr/local/bin/ha-lock
 '

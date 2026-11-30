@@ -3,6 +3,7 @@
 ## 0.1.9 - 2026-11-30
 
 - Expose local HA app sources to Dev Shell for ordinary Git mirror publication. Keep Supervisor API access disabled.
+- Update pinned GitHub CLI from 2.104.0 to official 2.106.0 (release 2026-11-25), with independently verified SHA-256 checksums for amd64 and arm64.
 
 ## 0.1.8 - 2026-11-30
 
