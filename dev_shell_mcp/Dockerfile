@@ -9,9 +9,6 @@ LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.arch="${BUILD_ARCH}"
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    UV_PYTHON_INSTALL_DIR=/opt/devshell/python \
-    UV_PYTHON_PREFERENCE=only-managed \
-    UV_NO_CACHE=1 \
     PATH=/opt/devshell/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Base OS/runtime tools only. Do not install python/python3/pip packages.
@@ -88,6 +85,9 @@ RUN set -eu; \
 ARG DEVSHELL_PYTHON_VERSION=3.14.10
 COPY requirements-runtime.txt /tmp/requirements-runtime.txt
 RUN set -eu; \
+    export UV_PYTHON_INSTALL_DIR=/opt/devshell/python; \
+    export UV_PYTHON_PREFERENCE=only-managed; \
+    export UV_NO_CACHE=1; \
     uv python install --install-dir /opt/devshell/python "${DEVSHELL_PYTHON_VERSION}"; \
     uv venv --python "${DEVSHELL_PYTHON_VERSION}" --no-project /opt/devshell/venv; \
     uv pip install --python /opt/devshell/venv/bin/python --no-cache -r /tmp/requirements-runtime.txt; \
@@ -95,7 +95,7 @@ RUN set -eu; \
     /opt/devshell/venv/bin/relay-shell --help >/dev/null; \
     ln -sf /opt/devshell/venv/bin/relay-shell /opt/devshell/bin/relay-shell; \
     if [ -x /opt/devshell/venv/bin/waitress-serve ]; then ln -sf /opt/devshell/venv/bin/waitress-serve /opt/devshell/bin/waitress-serve; fi; \
-    printf 'export PATH=/opt/devshell/bin:$PATH\nexport UV_PYTHON_INSTALL_DIR=/opt/devshell/python\nexport UV_PYTHON_PREFERENCE=only-managed\n' > /etc/profile.d/99-devshell.sh; \
+    printf 'export PATH=/opt/devshell/bin:$PATH\n' > /etc/profile.d/99-devshell.sh; \
     rm -f /tmp/requirements-runtime.txt
 
 COPY --from=tunnel /usr/bin/tunnel-client /usr/local/bin/tunnel-client

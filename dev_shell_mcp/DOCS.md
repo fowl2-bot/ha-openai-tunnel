@@ -160,12 +160,19 @@ historical backups because their unique history may not be in this list.
 
 Restore the app and its selected state, then recreate Git working copies
 from retained hubs and reprovision project-pinned T3/Codex/OpenCode/other
-runtimes and toolchain dependencies. Some retained provider directories
-contain runtime data and are deliberately kept until their state split is
-verified. The restored environment is not immediately build-ready. Verify
-the exact T3 and provider bootstrap versions and actual app/image restore
-before activation. No live migration, deletion or backup schedule change
-is introduced.
+runtimes and toolchain dependencies. Managed uv/python/tool payloads are not
+backed up (image-baked `/opt/devshell` and user uv payloads/caches under
+`/data/home/.local/share/uv`, `/data/home/.cache/uv`, and `/data/home/.local/bin`
+launchers may be absent after restore).
+
+Recovery steps (after app/image restore, before relying on the environment):
+1. Recreate managed Python: `uv python install 3.12.16 3.13.* 3.14.10` (or project-pinned versions) and verify `~/.config/uv/uv.toml` has `python-preference = "only-managed"`.
+2. Reinstall uv tools at pinned versions (e.g. `uv tool install --python 3.12.16 'mistral-vibe==3.1.5'`, `basedpyright==1.40.2`, `pytest==9.2.0`, `pygments==2.21.0`) and reconstruct launchers in `/data/home/.local/bin`.
+3. Reinstall/relink T3, provider CLIs, Orch launcher, local-shell-mcp/model-poller wrappers per their canonical release sources; pin Orch/local-shell-mcp/model poller wrappers to `~/.local/bin/python3.12` as required.
+4. Recreate Git working copies from retained bare hubs under `/data/workspace/git-remotes`; `Orch Web` points at `/data/workspace/meta-orchestrator` (not retained as a primary checkout) so restore/recreate that checkout before enabling `ORCH_WEB_AUTOSTART`.
+5. Reinstall project venvs from saved requirements/constraints receipts; verify `uv run`/`uv tool` workflows and T3/Orch/provider launchers before activation.
+
+Some retained provider directories contain runtime data and are deliberately kept until their state split is verified. The restored environment is not immediately build-ready. No live migration, deletion or backup schedule change is introduced.
 
 Offline measurement 2026-11-30: 4.52 GiB allocated selected data measured
 directly; previous measurements add ~1.16 GiB device evidence and ~0.12 GiB

@@ -6,6 +6,7 @@
 - Bake pinned uv/uvx 0.13.8, a managed Python 3.14.10 runtime, relay-shell 0.5.3, waitress 3.0.2, and locked transitive dependencies under `/opt/devshell`.
 - Run launcher and supervised Python workers with explicit `/opt/devshell/venv/bin/python`.
 - Keep ordinary agent PATH free of `python`/`python3`/`pip`; use explicit `uv run`/`uv tool` workflows for managed runtimes.
+- Do not leak `UV_PYTHON_INSTALL_DIR`/`UV_NO_CACHE` globally; expose baked managed runtimes via user-default uv python dir symlinks so uid 10001 persistent installs and existing interpreter discovery work.
 - Add stable developer utilities (ripgrep, fd-find, procps, lsof, iproute2, dnsutils, rsync, zip/unzip, zstd, file, sqlite3) while preserving pinned gh 2.106.0 and tunnel-client v0.0.21.
 
 ## 0.1.9 - 2026-11-30

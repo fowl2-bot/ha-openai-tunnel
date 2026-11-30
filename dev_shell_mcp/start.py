@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -74,6 +75,10 @@ def setup_folders() -> None:
         ("home", 0o700),
         ("home/.config", 0o700),
         ("home/.cache", 0o700),
+        ("home/.local", 0o700),
+        ("home/.local/share", 0o700),
+        ("home/.local/share/uv", 0o700),
+        ("home/.local/share/uv/python", 0o700),
         ("workspace", 0o750),
         ("audit", 0o700),
     ):
@@ -81,6 +86,59 @@ def setup_folders() -> None:
         path.mkdir(parents=True, exist_ok=True)
         os.chown(path, 10001, 10001)
         path.chmod(mode)
+    # Expose baked managed Python runtimes in the user's default uv install dir
+    # without overriding UV_PYTHON_INSTALL_DIR globally.
+    image_python_dir = Path("/opt/devshell/python")
+    user_python_dir = DATA_DIR / "home/.local/share/uv/python"
+    if image_python_dir.is_dir():
+        for child in image_python_dir.iterdir():
+            target = user_python_dir / child.name
+            if target.exists() or target.is_symlink():
+                continue
+            if child.is_symlink():
+                link_target = os.readlink(child)
+                # Remap absolute symlinks pointing into image python dir to user dir.
+                try:
+                    resolved = child.resolve()
+                    if image_python_dir.resolve() in resolved.parents or resolved == image_python_dir.resolve():
+                        rel = resolved.relative_to(image_python_dir.resolve())
+                        link_target = str(user_python_dir / rel)
+                except OSError:
+                    pass
+                target.symlink_to(link_target)
+                os.lchown(target, 10001, 10001)
+            elif child.is_dir():
+                shutil.copytree(child, target, symlinks=True)
+                for root, dirs, files in os.walk(target):
+                    os.lchown(root, 10001, 10001)
+                    os.chmod(root, 0o755)
+                    for d in dirs:
+                        p = os.path.join(root, d)
+                        os.lchown(p, 10001, 10001)
+                        if os.path.islink(p):
+                            continue
+                        try:
+                            os.chmod(p, 0o755)
+                        except OSError:
+                            pass
+                    for f in files:
+                        p = os.path.join(root, f)
+                        os.lchown(p, 10001, 10001)
+                        if os.path.islink(p):
+                            continue
+                        try:
+                            mode = os.stat(p).st_mode
+                            os.chmod(p, 0o755 if mode & 0o100 else 0o644)
+                        except OSError:
+                            pass
+            else:
+                shutil.copy2(child, target)
+                os.lchown(target, 10001, 10001)
+                try:
+                    mode = os.stat(target).st_mode
+                    os.chmod(target, 0o755 if mode & 0o100 else 0o644)
+                except OSError:
+                    pass
     # Keep the tunnel's own state separate from model-visible workspace/config.
     tunnel_home = DATA_DIR / "tunnel-home"
     tunnel_home.mkdir(parents=True, exist_ok=True)

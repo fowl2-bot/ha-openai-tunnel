@@ -38,9 +38,13 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   uvx --version | grep -F "uvx 0.13.8"
   gh --version | grep -F "gh version 2.106.0"
   relay-shell --help >/dev/null
-  /opt/devshell/venv/bin/python -c "import importlib.metadata as m; assert m.version('waitress') == '3.0.2'"
-  /opt/devshell/venv/bin/python -c "import importlib.metadata as m; print('relay-shell', m.version('relay-shell'))"
+  /opt/devshell/venv/bin/python -c "import importlib.metadata as m; assert m.version(\"waitress\") == \"3.0.2\""
+  /opt/devshell/venv/bin/python -c "import importlib.metadata as m; print(\"relay-shell\", m.version(\"relay-shell\"))"
   /opt/devshell/venv/bin/python -m py_compile /usr/local/bin/dev-shell-start.py /usr/local/bin/ha-lock /usr/local/bin/orch_web_runtime.py
+
+  # Audit blocker: no global UV install/cache overrides leaked to shells.
+  env | grep -E "^UV_PYTHON_INSTALL_DIR=|^UV_NO_CACHE=" && exit 1 || true
+  bash -lc "env | grep -E \"^UV_PYTHON_INSTALL_DIR=|^UV_NO_CACHE=\" && exit 1 || true"
 '
 
 docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
@@ -50,6 +54,28 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   RELAY_SHELL_HTTP_HOST=127.0.0.1 \
   RELAY_SHELL_HTTP_PORT=8098 \
   relay-shell --check-config
+'
+
+# Audit blocker: uid 10001 fresh HOME gets baked managed python discovery,
+# no global UV env leak, and uv install does not target immutable image dir.
+docker run --rm --network none --tmpfs /data:rw,exec,mode=755 --entrypoint /bin/bash "$IMAGE_TAG" -euc '
+  set -euo pipefail
+  cat > /tmp/setup.py <<PY
+from pathlib import Path
+import runpy
+ns = runpy.run_path("/usr/local/bin/dev-shell-start.py")
+ns["setup_folders"]()
+assert (Path("/data/home/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu")).exists()
+PY
+  /opt/devshell/venv/bin/python /tmp/setup.py
+  su -s /bin/bash devshell -c "cd /data/workspace 2>/dev/null || cd /data/home; uv python find 3.14.10 >/dev/null; echo FIND_OK"
+  su -s /bin/bash devshell -c "env | grep -E \"^UV_PYTHON_INSTALL_DIR=|^UV_NO_CACHE=\" && exit 1 || echo NO_LEAK"
+  set +e
+  out=$(su -s /bin/bash devshell -c "cd /data/home && uv python install 3.13.11 2>&1; echo EXIT:$?")
+  set -e
+  echo "$out" | tail -20
+  echo "$out" | grep -q "/opt/devshell/python" && exit 1 || true
+  echo "$out" | grep -qi "permission denied.*\.temp\|failed to create .temp" && exit 1 || true
 '
 
 # Portable (non-HAOS) startup path reads --env-file variables when options.json is absent.
