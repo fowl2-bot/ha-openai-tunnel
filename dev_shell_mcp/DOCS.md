@@ -2,7 +2,7 @@
 
 An isolated, persistent development shell with GitHub CLI, accessible to ChatGPT through the [OpenAI Secure MCP Tunnel](https://github.com/openai/tunnel-client). Uses the existing [relay-shell MCP server](https://github.com/rmednitzer/relay-shell) v0.5.3.
 
-This is a shell **inside the app container**, not a shell on the Home Assistant host. No privileged mode, Supervisor API, host networking or host mounts.
+This is a shell **inside the app container**, not a shell on the Home Assistant host. No privileged mode, Supervisor API, host networking or Docker socket. The local HA app source directory is mapped writable at `/local_apps`; normal filesystem permissions still apply.
 
 ## Install from Home Assistant UI
 
@@ -27,6 +27,16 @@ GitHub auth config persists in `/data/home/.config/gh`. Git repositories persist
 The app runs the shell as UID 10001 and the tunnel client as UID 10002. The tunnel runtime credential is not passed into the shell environment. The MCP listener is on container loopback only; the tunnel is outbound-only. The GitHub credential remains accessible to the shell user by design.
 
 **Backup warning:** HAOS app backups include `/data` and therefore the GitHub CLI authentication. Protect backup archives accordingly.
+
+## Publishing local HA app releases
+
+Use the existing Supervisor repository mirror, not the live app checkout. For example, where the administrator has already configured the `2bd78627` mirror and granted UID 10001 write permission to that mirror:
+
+```sh
+git --git-dir=/data/workspace/git-remotes/ha-openai-tunnel.git push /local_apps/.repo-mirrors/2bd78627.git refs/heads/main:refs/heads/main
+```
+
+Only publish reviewed commits; do not force-push. Refresh the app store and request the update using the existing Home Assistant MCP. This keeps the updater outside Dev Shell during its restart. Do not grant write permission to unrelated local app sources. The writable mapping expands the trust boundary: Dev Shell can modify any files in it that its shell UID is permitted to write.
 
 ## Concurrent agents
 

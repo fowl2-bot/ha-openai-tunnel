@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 - 2026-11-30
+
+- Expose local HA app sources to Dev Shell for ordinary Git mirror publication. Keep Supervisor API access disabled.
+
 ## 0.1.8 - 2026-11-30
 
 - Optional supervised Orch v3 web dashboard with HA Ingress mount support.
