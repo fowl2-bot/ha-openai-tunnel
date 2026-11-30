@@ -173,3 +173,64 @@ selected data still exceeds disk capacity, keep the app excluded from
 automatic HA backups until a reviewed safe reduction or external backup
 destination is available. Do not delete existing backups or activate this
 candidate without the applicable operator approval.
+
+### Smaller HA backups and cross-generation deduplication
+
+The conservative exclusion list above is an intermediate fallback, not the
+state-only target. Native SecureTar walks files with tarfile dereference
+disabled and can represent hardlinks in a single tar; independent compressed
+encrypted HA archives do not share content chunks. Do not deduplicate live
+worktrees by rewriting their hardlinks or backing up already encrypted HA
+archives expecting good deduplication.
+
+Preferred design: keep native HA backups for HA itself and other apps; move
+Dev Shell recovery to a separate encrypted, deduplicating Restic repository.
+Only exclude Dev Shell from the HA backup schedule after an independently
+verified off-device recovery exists. A repository on the same system disk
+is not disaster recovery and risks repeating the storage problem. A separate
+local disk can be a first copy, but retain an independent off-device copy.
+Select the destination and credential custody explicitly; do not embed the
+password in the app, source repo, logs, or automation prompts.
+
+Reuse the existing coordinated backup quiescence and recovery contracts.
+The external backup runner must obtain maintenance approval and control all
+writers, using a verified offline data volume or a proven stable-files hold
+with independent release access. Back up raw selected files, not nested
+encrypted archives. Preserve every unclassified workspace file, dirty
+checkout and unique artifact until an independently reviewed path-specific
+exclusion has demonstrated regeneration. Keep current Git hubs, Orch v3
+state and journals, T3 state and provider history, credentials, app options,
+installation recipes, and any locally built image/bootstrap artifact needed
+to restore the app. Exclude only explicit regenerable caches, and ensure the
+repository is outside the source tree. Do not run this against live state
+until the quiescence protocol and a real restore have been verified.
+
+Observed 2026-11-30: T3 live SQLite is approximately 1.2 GiB plus WAL;
+T3 historical backup directories 3.3 GiB, Orch historical backups 1.5 GiB,
+pnpm store 2.5 GiB. Git hubs occupy about 177 MiB and the Orch journal
+about 486 MiB. Old backup generations may contain otherwise unique history;
+retain them in the external repository until a reviewed retention decision.
+The 17+ GiB measured retained native data excludes most working copies;
+actual compressed sizes and real dedup ratio have not been measured.
+
+Offline proof with Restic 0.20.0 (official release asset SHA-256
+`0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7`):
+```sh
+RESTIC_TEST_BINARY=/path/to/verified/restic python3 -B -m unittest test_backup_restic -v
+```
+
+Two separate 8 MiB files with identical incompressible contents plus SQLite
+state produced 8,400,421 packed bytes; unchanged second snapshot added 288
+bytes; an edit to one file plus an added SQLite row added 2,794,620 bytes.
+Repository check with data verification and both independently selected
+snapshot restores passed, including dirty/untracked content and SQLite
+integrity. This is a synthetic local repository with a disposable password;
+no production data, backup destination, secret, upload, deletion, or
+schedule was used. It establishes the mechanism, not a real savings estimate.
+
+Release gates: provision an independently recoverable repository and
+credential, measure first and incremental backups, verify inventory and
+restore against isolated app and current Orch schema 301, measure image and
+native HA backup footprints, and prove the idle/hold/resume and failure
+paths. Only then enable small native HA backups without Dev Shell payload
+and establish a reviewed independent retention policy.
