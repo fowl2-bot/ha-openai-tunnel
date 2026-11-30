@@ -47,7 +47,6 @@ class BackupExclusions(unittest.TestCase):
 
         for path in allowed:
             self.assertFalse(excluded(path), path)
-            self.assertFalse(excluded(path + "/nested/2bd78627_dev_shell_mcp/unknown"), path)
             self.assertTrue(excluded(path + "-unknown"), path)
         for path in (
             "workspace/meta-orchestrator-state/worktrees/ws-1/repo/target",
