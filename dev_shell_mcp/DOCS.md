@@ -104,3 +104,72 @@ prior image using the verified same-slug deployment route.
 The image retains Python 3.12 Bookworm and existing pinned CLI versions;
 refresh base layers and package indexes at build time. No unverified major
 dependency or tunnel update is included.
+
+## Selective native backups (ISSUE-422)
+
+This candidate recovers the reviewed native hot-backup quiescence and disk
+admission machinery from `e98ccf4`, without the former blanket workspace
+exclusion or durable-directory migration. Current Orch v3 worktrees and
+unpublished files, T3 scratch/worktrees/attachments, Git mirrors, SQLite
+databases including journals, audit records and configuration remain selected.
+
+Only the explicitly listed cache directories in `config.yaml` are excluded:
+Yocto shared-state cache, Rustup installed toolchains/downloads/temp,
+Cargo registry cache/source/index, uv cache and T3 cache. Cargo and Rustup
+settings, credential files, Rustup proxies, Yocto source downloads and
+configuration backups remain included. This intentionally retains
+unclassified workspace and home data. Do not store unique files or edits
+in the excluded cache directories. A restored installation must provision
+its pinned toolchains and dependencies before use; this backup is not a
+complete offline build environment. No source or worktree migration occurs.
+
+### Admission and consistency
+
+The Supervisor native hot-backup pre-hook requests a generation-scoped
+pause of the relay dispatcher and supervised idle T3 process tree. It refuses
+nonterminal or unknown T3 state, unrelated devshell processes, or insufficient
+estimated free space. The post-hook resumes the same paused processes.
+PID file descriptors guard against recycled PIDs. A missing post requires
+independent maintenance access and verified completion of the archive before
+using the documented `backup_hook.py recover TOKEN` command; never resume
+on a timer. Do not restart the app, start external writers or overlap backup
+operations during the archive. No app/host/root writer outside the controlled
+process tree may modify the selected files. This is a stable-file archive
+including SQLite WAL, not a cross-application atomic snapshot.
+
+Admission estimates uncompressed selected data, allows two copies of a
+2 GiB estimated image export, 10% overhead and 1 GiB free reserve. It is a
+guardrail, not a disk reservation; the actual local image export and other HA
+backup components must be included in the deployment preflight. Supervisor
+skips hooks for stopped apps; the exclusion list is therefore conservative
+even in that case.
+
+### Evidence and remaining release gates
+
+At the 2026-11-30 offline development check, the named cache paths occupied
+approximately 2.2 GiB Yocto sstate, 826 MiB Rustup toolchains, 1.8 GiB uv
+cache and 860 KiB T3 caches. This is allocated filesystem size, not measured
+compressed archive savings. Larger build trees remain included until a
+separately reviewed recovery manifest can prove every unique file is
+preserved; do not claim full state-only backup yet.
+
+Run from `dev_shell_mcp` with pinned SecureTar 2026.10.0 available:
+
+```sh
+python3 -B -m unittest test_start test_t3_supervisor test_backup_hook test_backup_native -q
+```
+
+The disposable round-trip uses Supervisor-style Path.match directory
+exclusions and the pinned SecureTar walker; it preserves an actual bare
+Git mirror, an untracked file, configuration, attachments and the WAL
+database of a paused detached writer. The image entry is synthetic. No
+actual Supervisor backup/restore or native image build has been performed.
+
+Before activation, independently review the exact candidate, measure the
+complete selected archive footprint and real image export size, coordinate
+the existing app rollout and all active builds, verify real Supervisor
+pre/post behavior, and perform an encrypted isolated restore. If the
+selected data still exceeds disk capacity, keep the app excluded from
+automatic HA backups until a reviewed safe reduction or external backup
+destination is available. Do not delete existing backups or activate this
+candidate without the applicable operator approval.

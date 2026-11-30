@@ -46,6 +46,7 @@ RUN groupadd --gid 10001 devshell \
     && chmod 0755 /usr/local/bin/tunnel-client
 
 COPY ha-lock /usr/local/bin/ha-lock
+COPY backup_hook.py /usr/local/bin/backup_hook.py
 COPY start.py /usr/local/bin/dev-shell-start.py
  # Leave working directory independent of the initially empty /data volume.
 WORKDIR /

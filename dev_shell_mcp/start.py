@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+import backup_hook
+
 OPTIONS_FILE = Path("/data/options.json")
 DATA_DIR = Path("/data")
 PORT = 8098
@@ -156,6 +158,8 @@ class T3Supervisor:
         self.env = {**env, "PATH": ":".join([local_bin, *(p for p in path.split(":") if p != local_bin and path)])}
         self.process = None
         self.retry_at = 0.0
+        self.backup_pause = None
+        self.backup_generation = None
 
     def tick(self, now: float) -> None:
         if not self.enabled:
@@ -183,6 +187,73 @@ class T3Supervisor:
             log(f"T3 started on {self.host}:{T3_PORT}")
         except OSError as exc:
             log(f"T3 launch failed ({type(exc).__name__}); retry scheduled")
+
+    def t3_is_idle(self) -> bool:
+        # A read-only SQLite WAL connection may create/update shared memory.
+        # Run it as the owning user, never root.
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/gosu", "devshell", sys.executable,
+                 "/usr/local/bin/backup_hook.py", "idle"],
+                env=self.env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=4,
+            )
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def pause_for_backup(self, relay: subprocess.Popen[bytes]) -> bool:
+        # Suspend rather than terminate T3. Idle providers often own separate
+        # process groups, and stopping only the launcher is insufficient.
+        p = self.process
+        t3_pid = p.pid if p is not None and p.poll() is None else None
+        if relay.poll() is not None or not backup_hook.devshell_idle(relay.pid, t3_pid):
+            return False
+        if t3_pid is not None and not self.t3_is_idle():
+            return False
+        pause = backup_hook.Pause()
+        self.backup_pause = pause
+        deadline = time.monotonic() + 10
+        ready = False
+        try:
+            if not pause.stop(relay.pid, deadline):
+                return False
+            if t3_pid is not None and not pause.tree(t3_pid, deadline):
+                return False
+            # Both dispatchers are now frozen. A run admitted after the first
+            # check will be detected here; it is resumed, never terminated.
+            if not backup_hook.all_writers_paused(pause):
+                return False
+            if t3_pid is not None and not self.t3_is_idle():
+                return False
+            ready = True
+            return True
+        except (OSError, ValueError, StopIteration):
+            return False
+        finally:
+            if not ready:
+                self.resume_backup()
+
+    def resume_backup(self) -> None:
+        if self.backup_pause is not None:
+            self.backup_pause.resume()
+            self.backup_pause = None
+
+    def backup_tick(self, relay: subprocess.Popen[bytes]) -> bool:
+        state = backup_hook.request_state(backup_hook.CONTROL)
+        if state is None or state[0] != self.backup_generation:
+            self.resume_backup()
+            self.backup_generation = None
+        if state is None:
+            return False
+        token, status = state
+        if status == "pending":
+            ready = self.pause_for_backup(relay)
+            if backup_hook.acknowledge(backup_hook.CONTROL, token, "paused" if ready else "busy"):
+                self.backup_generation = token
+            else:
+                self.resume_backup()
+        return True
 
     def stop(self) -> None:
         if self.process is None:
@@ -212,6 +283,10 @@ def main() -> int:
     options = read_options()
     os.umask(0o077)
     setup_folders()
+    while backup_hook.request_state(backup_hook.CONTROL) is not None:
+        if STOP:
+            return 0
+        time.sleep(.5)
     shell_env, tunnel_env = environments(options)
     children: list[subprocess.Popen[bytes]] = []
     t3 = T3Supervisor(options, shell_env)
@@ -242,7 +317,8 @@ def main() -> int:
         children.append(tunnel)
         log("workspace: /data/workspace; gh credentials: /data/home/.config/gh")
         while not STOP:
-            t3.tick(time.monotonic())
+            if not t3.backup_tick(relay):
+                t3.tick(time.monotonic())
             for process in children:
                 if process.poll() is not None:
                     raise RuntimeError(f"child process exited: {process.returncode}")
@@ -250,6 +326,7 @@ def main() -> int:
         return 0
     finally:
         try:
+            t3.resume_backup()
             t3.stop()
         finally:
             terminate(children)

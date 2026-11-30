@@ -11,6 +11,19 @@ init: false
 startup: application
 boot: auto
 stage: experimental
+backup: hot
+backup_pre: "python3 /usr/local/bin/backup_hook.py pre"
+backup_post: "python3 /usr/local/bin/backup_hook.py post"
+backup_exclude:
+  - "*_dev_shell_mcp/workspace/v851se-yocto-cache/sstate-cache"
+  - "*_dev_shell_mcp/home/.rustup/toolchains"
+  - "*_dev_shell_mcp/home/.rustup/downloads"
+  - "*_dev_shell_mcp/home/.rustup/tmp"
+  - "*_dev_shell_mcp/home/.cargo/registry/cache"
+  - "*_dev_shell_mcp/home/.cargo/registry/src"
+  - "*_dev_shell_mcp/home/.cargo/registry/index"
+  - "*_dev_shell_mcp/home/.cache/uv"
+  - "*_dev_shell_mcp/home/.t3/caches"
 panel_icon: mdi:console
 homeassistant_api: false
 hassio_api: false
