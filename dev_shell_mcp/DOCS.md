@@ -61,7 +61,9 @@ When a change is made through another MCP tool (rather than a subprocess), run `
 
 ## Scope and limitations
 
-- Base toolchain: Bash, Git, GitHub CLI, Python, curl, SSH client, jq, native C/C++ compiler/linker, make, patch and pkg-config.
+- Base toolchain: Bash, Git, GitHub CLI, uv/uvx, curl, SSH client, jq, native C/C++ compiler/linker, make, patch, pkg-config, ripgrep, fd-find, procps, lsof, iproute2, dnsutils, rsync, zip/unzip, zstd, file, sqlite3.
+- Image Python runtime: managed Python 3.14.10 and locked relay-shell/waitress dependencies are baked under `/opt/devshell`; no system `python`/`python3`/`pip` is installed on ordinary PATH.
+- Use explicit managed runtimes: `/opt/devshell/venv/bin/python` for image-internal scripts, and `uv run --python ...` / `uv tool ...` for user workflows. Do not rely on ambient `python3`.
 - No Docker socket or Docker-in-Docker; build and test container images through GitHub Actions.
 - `relay-shell` is deliberately permissive. Model-issued commands can delete workspace files or use the dedicated account's GitHub access. Limit the account's repository permissions.
 - PTY sessions do not survive app restarts. Workspace and credentials do.
@@ -87,6 +89,9 @@ is not baked into the image, so Rust updates do not require an app rebuild.
 - Relay Shell v0.5.3, signed release commit `5657aeda770c87d9d77f7158658dbbd72bd768eb`.
 - OpenAI tunnel-client image `ghcr.io/openai/tunnel-client:v0.0.21`, matching the existing tunnel app.
 - GitHub CLI v2.106.0, pinned official linux amd64/arm64 release with verified SHA-256 checksums.
+- uv/uvx 0.13.8, pinned official linux amd64/arm64 release tarballs with verified SHA-256 checksums.
+- Managed CPython 3.14.10 installed into `/opt/devshell/python` via uv.
+- Python runtime dependencies locked in `dev_shell_mcp/requirements-runtime.txt` (includes waitress 3.0.2 and relay-shell 0.5.3 transitive dependencies).
 
 ## Optional T3 startup (0.1.5)
 
@@ -112,9 +117,10 @@ T3 Connect, restart recovery, and shell access before production acceptance.
 If startup fails, disable T3 options and the port mapping, and restore the
 prior image using the verified same-slug deployment route.
 
-The image retains Python 3.12 Bookworm and existing pinned CLI versions;
+The image is based on Debian trixie-slim and retains pinned CLI/runtime versions;
 refresh base layers and package indexes at build time. No unverified major
-dependency or tunnel update is included.
+dependency or tunnel update is included. The image runtime has no system
+Python/pip; use uv-managed interpreters for user workflows.
 
 ## Native backup inclusion list
 
@@ -136,10 +142,12 @@ Supervisor path/matcher change requires revalidation.
 
 Edit the list, then run:
 ```sh
-python3 -B generate_backup_exclude.py
-python3 -B generate_backup_exclude.py --check
-python3 -B -m unittest test_start test_t3_supervisor test_backup_exclude
+/opt/devshell/venv/bin/python -B generate_backup_exclude.py
+/opt/devshell/venv/bin/python -B generate_backup_exclude.py --check
+/opt/devshell/venv/bin/python -B -m unittest test_start test_t3_supervisor test_backup_exclude
 ```
+
+On development hosts without the image runtime, use an equivalent managed Python 3.14 interpreter.
 
 The archive test uses pinned SecureTar 2026.10.0 when available. Do not edit
 the generated patterns by hand. The selected data contains credentials;

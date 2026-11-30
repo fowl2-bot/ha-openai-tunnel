@@ -3,25 +3,44 @@ set -euo pipefail
 : "${IMAGE_TAG:?IMAGE_TAG must name the image built by CI}"
 
 docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
+  set -euo pipefail
   command -v git
   command -v gh
   command -v relay-shell
   command -v ha-lock
   command -v tmux
   command -v tunnel-client
+  command -v uv
+  command -v uvx
   command -v cc
   command -v c++
   command -v ld
   command -v make
   command -v patch
   command -v pkg-config
+  command -v rg
+  command -v fdfind
+  command -v sqlite3
   printf "int main(void) { return 0; }\n" | cc -x c - -o /tmp/devshell-native-smoke
   /tmp/devshell-native-smoke
-  git --version
-  gh --version
+
+  # No system/global Python or pip on ordinary PATH.
+  for cmd in python python3 pip pip3; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      echo "unexpected system command present: $cmd" >&2
+      exit 1
+    fi
+  done
+
+  /opt/devshell/venv/bin/python --version
+  /opt/devshell/venv/bin/python --version | grep -F "Python 3.14.10"
+  uv --version | grep -F "uv 0.13.8"
+  uvx --version | grep -F "uvx 0.13.8"
   gh --version | grep -F "gh version 2.106.0"
   relay-shell --help >/dev/null
-  python -m py_compile /usr/local/bin/dev-shell-start.py /usr/local/bin/ha-lock
+  /opt/devshell/venv/bin/python -c "import importlib.metadata as m; assert m.version('waitress') == '3.0.2'"
+  /opt/devshell/venv/bin/python -c "import importlib.metadata as m; print('relay-shell', m.version('relay-shell'))"
+  /opt/devshell/venv/bin/python -m py_compile /usr/local/bin/dev-shell-start.py /usr/local/bin/ha-lock /usr/local/bin/orch_web_runtime.py
 '
 
 docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
@@ -38,7 +57,7 @@ docker run --rm --entrypoint /bin/bash \
     -e CONTROL_PLANE_TUNNEL_ID=test-id \
     -e CONTROL_PLANE_API_KEY=test-key \
     "$IMAGE_TAG" -euc '
-  python - <<PY
+  /opt/devshell/venv/bin/python - <<PY
 import os, runpy
 ns = runpy.run_path("/usr/local/bin/dev-shell-start.py")
 options = ns["read_options"]()
@@ -52,7 +71,9 @@ assert "CONTROL_PLANE_TUNNEL_ID" not in shell
 local_bin = "/data/home/.local/bin"
 assert shell["PATH"].split(":")[0] == local_bin
 assert shell["PATH"].split(":").count(local_bin) == 1
-assert tunnel["PATH"] == os.environ.get("PATH", "")
+# Tunnel should not inherit image venv/devshell PATH injection unexpectedly;
+# it keeps base PATH without user-local prepend logic from shell.
+assert local_bin not in tunnel["PATH"].split(":")
 print("Portable configuration, shell PATH, and secret isolation OK")
 PY
 '

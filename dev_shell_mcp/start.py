@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/opt/devshell/venv/bin/python
 """Launch the shell and tunnel, optionally supervising T3 independently."""
 
 from __future__ import annotations
@@ -282,6 +282,44 @@ class OrchWebSupervisor:
         self.release_id = None
 
 
+
+TUNNEL_RETRY_SECONDS = 15
+
+
+class TunnelSupervisor:
+    """Outbound tunnel is recovery-adjacent; keep shell up and retry on failure."""
+
+    def __init__(self, env: dict[str, str]):
+        self.env = env
+        self.process = None
+        self.retry_at = 0.0
+
+    def tick(self, now: float) -> None:
+        if self.process is not None:
+            code = self.process.poll()
+            if code is None:
+                return
+            log(f"tunnel-client exited ({code}); retry in {TUNNEL_RETRY_SECONDS}s")
+            self.process = None
+            self.retry_at = now + TUNNEL_RETRY_SECONDS
+        if now < self.retry_at:
+            return
+        self.retry_at = now + TUNNEL_RETRY_SECONDS
+        try:
+            self.process = subprocess.Popen(
+                ["gosu", "tunnel", "/usr/local/bin/tunnel-client", "run"],
+                env=self.env, cwd="/",
+            )
+            log("starting outbound MCP tunnel")
+        except OSError as exc:
+            log(f"tunnel-client launch failed ({type(exc).__name__}); retry scheduled")
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        terminate([self.process])
+        self.process = None
+
 def on_signal(_signum: int, _frame: object) -> None:
     global STOP
     STOP = True
@@ -314,17 +352,13 @@ def main() -> int:
         else:
             raise RuntimeError("relay-shell did not open its MCP endpoint")
 
-        log("starting outbound MCP tunnel")
-        tunnel = subprocess.Popen(
-            ["gosu", "tunnel", "/usr/local/bin/tunnel-client", "run"],
-            env=tunnel_env, cwd="/",
-        )
-        children.append(tunnel)
+        tunnel = TunnelSupervisor(tunnel_env)
         log("workspace: /data/workspace; gh credentials: /data/home/.config/gh")
         while not STOP:
             now = time.monotonic()
             t3.tick(now)
             web.tick(now)
+            tunnel.tick(now)
             for process in children:
                 if process.poll() is not None:
                     raise RuntimeError(f"child process exited: {process.returncode}")
@@ -332,12 +366,15 @@ def main() -> int:
         return 0
     finally:
         try:
-            web.stop()
+            tunnel.stop()
         finally:
             try:
-                t3.stop()
+                web.stop()
             finally:
-                terminate(children)
+                try:
+                    t3.stop()
+                finally:
+                    terminate(children)
 
 
 if __name__ == "__main__":
