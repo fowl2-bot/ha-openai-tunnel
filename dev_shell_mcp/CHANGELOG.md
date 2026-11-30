@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.7 - 2026-11-30
+
+- Fix non-login relay-shell PATH so user-installed tools such as Orch are discoverable.
+- Preserve the deployed 0.1.5 T3 supervision and authenticated network options.
+- Avoid duplicating the local bin entry in the T3 environment.
+- Selective backup and native Orch Web changes remain separate, pending migration and acceptance.
+
+## 0.1.5 - 2026-11-26
+
+- feat(dev-shell): optional T3 auto startup and crash recovery
+- feat(dev-shell): authenticated LAN on 3773
+- chore(dev-shell): HAOS boot auto
+- feat(dev-shell): independent supervision
+- chore(dev-shell): retain existing persistent data and T3 Connect settings
+
 ## 0.1.4 - 2026-11-17
 
 - fix(dev-shell): warn next agent after interrupted HA operations (#31)

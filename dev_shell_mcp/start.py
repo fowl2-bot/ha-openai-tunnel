@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch relay-shell and the outbound tunnel as separate unprivileged users."""
+"""Launch the shell and tunnel, optionally supervising T3 independently."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ import time
 OPTIONS_FILE = Path("/data/options.json")
 DATA_DIR = Path("/data")
 PORT = 8098
+T3_PORT = 3773
+T3_BIN = "/data/home/.local/bin/t3"
+T3_RETRY_SECONDS = 15
 STOP = False
 
 
@@ -45,6 +48,16 @@ def read_options() -> dict[str, str]:
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
+    for key in ("T3_AUTOSTART", "T3_NETWORK"):
+        value = content.get(key, False)
+        if isinstance(value, bool):
+            options[key] = str(value).lower()
+        elif isinstance(value, str) and value.lower() in ("true", "false"):
+            options[key] = value.lower()
+        else:
+            raise RuntimeError(f"{key} must be true or false")
+    if options["T3_NETWORK"] == "true" and options["T3_AUTOSTART"] != "true":
+        raise RuntimeError("T3_NETWORK requires T3_AUTOSTART")
     return options
 
 
@@ -132,6 +145,64 @@ def terminate(children: list[subprocess.Popen[bytes]]) -> None:
             process.wait()
 
 
+class T3Supervisor:
+    """An optional T3 failure must not take down the recovery shell or tunnel."""
+
+    def __init__(self, options: dict[str, str], env: dict[str, str]):
+        self.enabled = options.get("T3_AUTOSTART") == "true"
+        self.host = "0.0.0.0" if options.get("T3_NETWORK") == "true" else "127.0.0.1"
+        local_bin = "/data/home/.local/bin"
+        path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+        self.env = {**env, "PATH": ":".join([local_bin, *(p for p in path.split(":") if p != local_bin and path)])}
+        self.process = None
+        self.retry_at = 0.0
+
+    def tick(self, now: float) -> None:
+        if not self.enabled:
+            return
+        if self.process is not None:
+            code = self.process.poll()
+            if code is None:
+                return
+            log(f"T3 exited ({code}); retry in {T3_RETRY_SECONDS}s")
+            self.process = None
+            self.retry_at = now + T3_RETRY_SECONDS
+        if now < self.retry_at:
+            return
+        self.retry_at = now + T3_RETRY_SECONDS
+        try:
+            # T3 prints pairing credentials on startup; never forward its output
+            # into Supervisor logs. Its own persisted logs remain available.
+            self.process = subprocess.Popen(
+                ["/usr/sbin/gosu", "devshell", T3_BIN, "serve", "--host", self.host,
+                 "--port", str(T3_PORT), "--base-dir", "/data/home/.t3"],
+                cwd="/data/workspace", env=self.env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            log(f"T3 started on {self.host}:{T3_PORT}")
+        except OSError as exc:
+            log(f"T3 launch failed ({type(exc).__name__}); retry scheduled")
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        p = self.process
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        self.process = None
+
+
 def on_signal(_signum: int, _frame: object) -> None:
     global STOP
     STOP = True
@@ -143,6 +214,7 @@ def main() -> int:
     setup_folders()
     shell_env, tunnel_env = environments(options)
     children: list[subprocess.Popen[bytes]] = []
+    t3 = T3Supervisor(options, shell_env)
     try:
         log("checking MCP server configuration")
         subprocess.run(["gosu", "devshell", "relay-shell", "--check-config"],
@@ -170,13 +242,17 @@ def main() -> int:
         children.append(tunnel)
         log("workspace: /data/workspace; gh credentials: /data/home/.config/gh")
         while not STOP:
+            t3.tick(time.monotonic())
             for process in children:
                 if process.poll() is not None:
                     raise RuntimeError(f"child process exited: {process.returncode}")
             time.sleep(0.5)
         return 0
     finally:
-        terminate(children)
+        try:
+            t3.stop()
+        finally:
+            terminate(children)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,76 @@
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+spec = importlib.util.spec_from_file_location("dev_shell_start", Path(__file__).with_name("start.py"))
+app = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+
+class T3Tests(unittest.TestCase):
+    def options(self, **kwargs):
+        with tempfile.TemporaryDirectory() as d, patch.object(app, "OPTIONS_FILE", Path(d) / "absent"), patch.dict(os.environ, {"CONTROL_PLANE_TUNNEL_ID":"id", "CONTROL_PLANE_API_KEY":"key", **kwargs}, clear=True):
+            return app.read_options()
+
+    def test_default_disabled(self):
+        opts = self.options()
+        self.assertEqual(opts["T3_AUTOSTART"], "false")
+        with patch.object(app.subprocess, "Popen") as popen:
+            app.T3Supervisor(opts, {}).tick(0)
+            popen.assert_not_called()
+
+    def test_explicit_network_opt_in(self):
+        with self.assertRaises(RuntimeError):
+            self.options(T3_NETWORK="true")
+        opts = self.options(T3_AUTOSTART="true", T3_NETWORK="true")
+        self.assertEqual(app.T3Supervisor(opts, {}).host, "0.0.0.0")
+
+    def test_start_and_retry_without_affecting_shell(self):
+        opts = self.options(T3_AUTOSTART="true")
+        first, second = MagicMock(), MagicMock()
+        first.poll.side_effect = [None, 1]
+        with patch.object(app.subprocess, "Popen", side_effect=[first, second]) as popen:
+            t3 = app.T3Supervisor(opts, {"HOME":"/data/home"})
+            t3.tick(0)
+            args, kw = popen.call_args
+            self.assertEqual(args[0], ["/usr/sbin/gosu","devshell",app.T3_BIN,"serve","--host","127.0.0.1","--port","3773","--base-dir","/data/home/.t3"])
+            self.assertEqual(kw["stdout"], subprocess.DEVNULL)
+            self.assertTrue(kw["start_new_session"])
+            t3.tick(1)
+            t3.tick(2)
+            t3.tick(16)
+            self.assertEqual(popen.call_count, 1)
+            t3.tick(17)
+            self.assertEqual(popen.call_count, 2)
+
+    def test_missing_cli_retry(self):
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        with patch.object(app.subprocess, "Popen", side_effect=FileNotFoundError) as p:
+            t3.tick(0)
+            t3.tick(1)
+            t3.tick(15)
+            self.assertEqual(p.call_count, 2)
+
+    def test_shutdown(self):
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        t3.process = MagicMock(pid=12345)
+        with patch.object(app.os, "killpg") as kill:
+            t3.stop()
+            kill.assert_called_once_with(12345, app.signal.SIGTERM)
+            self.assertIsNone(t3.process)
+
+    def test_no_tunnel_credentials_in_t3_env(self):
+        with patch.dict(os.environ, {"CONTROL_PLANE_API_KEY":"secret","SUPERVISOR_TOKEN":"secret"}, clear=True):
+            shell, tunnel = app.environments(self.options())
+        self.assertNotIn("CONTROL_PLANE_API_KEY", shell)
+        self.assertNotIn("SUPERVISOR_TOKEN", shell)
+        self.assertEqual(shell["RELAY_SHELL_HTTP_HOST"], "127.0.0.1")
+        self.assertEqual(app.T3Supervisor(self.options(), shell).env["PATH"], shell["PATH"])
+        self.assertEqual(app.T3Supervisor(self.options(), shell).env["PATH"].split(":").count("/data/home/.local/bin"), 1)
+        self.assertNotIn("CONTROL_PLANE_API_KEY", app.T3Supervisor(self.options(), shell).env)
+
+if __name__ == "__main__":
+    unittest.main()

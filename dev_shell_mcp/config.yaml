@@ -1,5 +1,5 @@
 name: Dev Shell MCP
-version: "0.1.4"
+version: "0.1.7"
 slug: dev_shell_mcp
 description: Persistent, isolated shell with git and gh via outbound OpenAI MCP tunnel
 url: https://github.com/fowl2-bot/ha-openai-tunnel
@@ -9,17 +9,25 @@ arch:
 legacy: true
 init: false
 startup: application
-boot: manual
+boot: auto
 stage: experimental
 panel_icon: mdi:console
 homeassistant_api: false
 hassio_api: false
 host_network: false
+ports:
+  3773/tcp: null
+ports_description:
+  3773/tcp: Optional authenticated T3 web endpoint (LAN exposure if mapped)
 options:
+  T3_AUTOSTART: false
+  T3_NETWORK: false
   CONTROL_PLANE_TUNNEL_ID: null
   LOG_LEVEL: info
   LOG_FORMAT: struct-text
 schema:
+  T3_AUTOSTART: bool
+  T3_NETWORK: bool
   CONTROL_PLANE_TUNNEL_ID: str
   CONTROL_PLANE_API_KEY: password
   LOG_LEVEL: list(debug|info|warn|error)

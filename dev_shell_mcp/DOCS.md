@@ -62,3 +62,31 @@ When a change is made through another MCP tool (rather than a subprocess), run `
 
 - Relay Shell v0.5.3, signed release commit `5657aeda770c87d9d77f7158658dbbd72bd768eb`.
 - OpenAI tunnel-client image `ghcr.io/openai/tunnel-client:v0.0.21`, matching the existing tunnel app.
+
+## Optional T3 startup (0.1.5)
+
+Enable `T3_AUTOSTART` only after installing T3 as the devshell user at
+`/data/home/.local/bin/t3`. It runs against the existing `/data/home/.t3`
+state, without changing T3 Connect configuration. A crash is retried every
+15 seconds independently of the shell and tunnel. T3 pairing output is not
+sent to Supervisor logs. The existing devshell user and volume are retained.
+
+By default T3 binds container loopback. `T3_NETWORK` opts in to binding
+the container interfaces. The optional 3773/tcp HAOS port mapping is disabled
+by default. A conventional published port can also be accessible on the LAN;
+do not enable it until authentication is verified and the exposure is accepted
+or a host-loopback-only transport is established. The shell MCP port is never
+published. Keep the existing app's slug and repository identity when upgrading;
+a newly installed local app has different persistent storage. Do not uninstall
+the running app as a migration shortcut.
+
+For DawnHA, the approved Tailscale service points to host 127.0.0.1:3773.
+It remains unavailable until a safe host-to-container transport is in place.
+Test authenticated HTTP/WebSocket access and unauthenticated rejection,
+T3 Connect, restart recovery, and shell access before production acceptance.
+If startup fails, disable T3 options and the port mapping, and restore the
+prior image using the verified same-slug deployment route.
+
+The image retains Python 3.12 Bookworm and existing pinned CLI versions;
+refresh base layers and package indexes at build time. No unverified major
+dependency or tunnel update is included.
