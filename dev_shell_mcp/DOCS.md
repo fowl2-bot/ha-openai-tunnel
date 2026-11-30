@@ -105,27 +105,52 @@ The image retains Python 3.12 Bookworm and existing pinned CLI versions;
 refresh base layers and package indexes at build time. No unverified major
 dependency or tunnel update is included.
 
-## Native backup exclusions
+## Native backup inclusion list
 
-HAOS backups exclude the explicitly named Git-managed checkout directories
-in `config.yaml`. Git is the source of truth for those checkouts; local bare
-Git hubs, Orch databases and journals, T3 state and scratch directories,
-credentials, app settings, and other workspace paths remain included.
-The two named standalone checkouts had clean working trees and all local
-branch/tag tips and HEADs present in their respective local hubs when
-selected (2026-11-30). Other standalone clones remain included until their
-Git recovery has been verified.
+`backup_include.txt` is the only source of truth for selected private data.
+Each entry includes that exact file or entire subtree. Unlisted paths are
+not backed up. Keep the local bare Git hubs, current Orch databases and
+journals, current T3 state/history, provider configuration and selected
+unique device evidence. Git checkout files, old backup generations,
+toolchains, installed runtimes and unlisted workspace data are omitted.
 
-The exclusion applies to whole directories, not individual tracked files.
-Commit and publish work to the local Git hub, or explicitly retain unique
-untracked/ignored files elsewhere, before relying on an HA backup. Unpublished
-checkout state, local-only refs not present in retained Git stores, and build
-outputs in an excluded checkout are not protected by this backup. Do not use
-these directories as the sole store for valuable non-Git artifacts. Retained
-local Git hubs are still part of the HA backup because they are on the same
-disk and are not an independent off-device backup.
+Supervisor 2026.11.0 supports only `backup_exclude`; the generator converts
+the positive list into a deterministic complement of literal child names.
+It uses absolute patterns anchored at the Supervisor's
+`/data/apps/data/*_dev_shell_mcp` path, so an unrelated nested directory
+with the same name does not cause unintended exclusions. The Supervisor
+uses Path.match on each item before recursive descent. This is a generated
+manifest, not a runtime hook, extra backup engine or migration. A future
+Supervisor path/matcher change requires revalidation.
 
-No extra backup engine, quiescence hook, data migration, or backup mode change
-is introduced. Use the existing native HA backup workflow during an idle
-window. The static list does not auto-detect new standalone repositories.
-Actual Supervisor archive/restore and compressed size remain release checks.
+Edit the list, then run:
+```sh
+python3 -B generate_backup_exclude.py
+python3 -B generate_backup_exclude.py --check
+python3 -B -m unittest test_start test_t3_supervisor test_backup_exclude
+```
+
+The archive test uses pinned SecureTar 2026.10.0 when available. Do not edit
+the generated patterns by hand. The selected data contains credentials;
+use encrypted HA backups. Before relying on it, publish unpublished Git
+work, retain all valuable non-Git files explicitly, and verify the backup
+and isolated restore against the installed Supervisor version. Back up
+during a quiescent idle window; the existing native hot mode is unchanged,
+so a busy live database archive is not an atomic snapshot. Do not delete
+historical backups because their unique history may not be in this list.
+
+Restore the app and its selected state, then recreate Git working copies
+from retained hubs and reprovision project-pinned T3/Codex/OpenCode/other
+runtimes and toolchain dependencies. Some retained provider directories
+contain runtime data and are deliberately kept until their state split is
+verified. The restored environment is not immediately build-ready. Verify
+the exact T3 and provider bootstrap versions and actual app/image restore
+before activation. No live migration, deletion or backup schedule change
+is introduced.
+
+Offline measurement 2026-11-30: 4.52 GiB allocated selected data measured
+directly; previous measurements add ~1.16 GiB device evidence and ~0.12 GiB
+Vibe state, plus ~8 MiB retained Orch releases. Tunnel-home could not be
+measured from the unprivileged shell. Approximately 5.8 GiB known selected
+data, before compression, archive overhead and local app image; actual
+encrypted archive size remains unverified.
