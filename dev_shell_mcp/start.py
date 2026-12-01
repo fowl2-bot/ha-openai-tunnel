@@ -94,37 +94,93 @@ def stat_isdir(mode: int) -> bool:
     return stat_mod.S_ISDIR(mode)
 
 
+def _sanitized_helper_env() -> dict[str, str]:
+    # Helper runs as devshell; never inherit Supervisor/tunnel/control-plane secrets.
+    allow = {"PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "HOME", "USER", "LOGNAME"}
+    env = {k: v for k, v in os.environ.items() if k in allow}
+    env["PATH"] = "/opt/devshell/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    env["HOME"] = "/data/home"
+    env["USER"] = "devshell"
+    env["LOGNAME"] = "devshell"
+    return env
+
+
 def setup_folders() -> None:
     # HAOS preserves /data when this app is upgraded or restarted.
     DATA_DIR.chmod(0o755)
+    # Root only manages direct /data children that are not under /data/home.
+    # All HOME descendant creation/permissions run as devshell helper.
     for relative, uid, gid, mode in (
-        ("home", 10001, 10001, 0o700),
-        ("home/.config", 10001, 10001, 0o700),
-        ("home/.cache", 10001, 10001, 0o700),
-        ("home/.local", 10001, 10001, 0o700),
-        ("home/.local/share", 10001, 10001, 0o700),
-        ("home/.local/share/uv", 10001, 10001, 0o700),
-        ("home/.local/share/uv/python", 10001, 10001, 0o700),
         ("workspace", 10001, 10001, 0o750),
         ("audit", 10001, 10001, 0o700),
         ("tunnel-home", 10002, 10002, 0o700),
     ):
         _trusted_dir(DATA_DIR / relative, uid, gid, mode)
-    # Seed baked managed Python runtimes as devshell (no root walk into user tree).
+    # Ensure /data/home exists as a non-symlink directory (direct child of /data).
+    home = DATA_DIR / "home"
+    if home.is_symlink():
+        raise RuntimeError(f"refusing symlinked trusted path: {home}")
+    if not home.exists():
+        home.mkdir(mode=0o700)
+    st = os.lstat(home)
+    if not stat_isdir(st.st_mode):
+        raise RuntimeError(f"trusted path is not a directory: {home}")
+    if os.geteuid() == 0:
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fchown(fd, 10001, 10001)
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
     image_python_dir = Path("/opt/devshell/python")
     user_python_dir = DATA_DIR / "home/.local/share/uv/python"
     if os.geteuid() == 0:
         subprocess.run(
             ["/usr/sbin/gosu", "devshell", "/opt/devshell/venv/bin/python",
-             os.path.abspath(__file__), "--seed-uv-pythons",
+             os.path.abspath(__file__), "--prepare-devshell-home",
              str(image_python_dir), str(user_python_dir)],
             check=True,
+            env=_sanitized_helper_env(),
         )
     else:
-        seed_baked_uv_pythons(image_python_dir, user_python_dir)
+        prepare_devshell_home(image_python_dir, user_python_dir)
     # Only root's launcher should ever read Supervisor-managed tunnel secrets.
     if OPTIONS_FILE.exists() and not OPTIONS_FILE.is_symlink():
-        OPTIONS_FILE.chmod(0o600)
+        os.chmod(OPTIONS_FILE, 0o600)
+
+
+def _ensure_user_dir(path: Path, mode: int) -> None:
+    """Create/verify a devshell-owned directory without following symlinks."""
+    if path.is_symlink():
+        raise RuntimeError(f"refusing symlinked user path: {path}")
+    if path.exists():
+        st = os.lstat(path)
+        if not stat_isdir(st.st_mode):
+            raise RuntimeError(f"user path is not a directory: {path}")
+    else:
+        path.mkdir(mode=mode)
+    st = os.lstat(path)
+    if not stat_isdir(st.st_mode):
+        raise RuntimeError(f"user path is not a directory: {path}")
+    if (st.st_mode & 0o7777) != mode:
+        os.chmod(path, mode)
+
+
+def prepare_devshell_home(image_python_dir: Path, user_python_dir: Path) -> None:
+    """As devshell: ensure HOME layout and seed baked uv pythons safely."""
+    home = DATA_DIR / "home"
+    if home.is_symlink() or not home.exists() or not stat_isdir(os.lstat(home).st_mode):
+        raise RuntimeError(f"unsafe HOME path: {home}")
+    for relative, mode in (
+        (".config", 0o700),
+        (".cache", 0o700),
+        (".local", 0o700),
+        (".local/share", 0o700),
+        (".local/share/uv", 0o700),
+        (".local/share/uv/python", 0o700),
+    ):
+        _ensure_user_dir(home / relative, mode)
+    seed_baked_uv_pythons(image_python_dir, user_python_dir)
 
 
 def _seed_uv_entry(child: Path, target: Path, user_python_dir: Path) -> None:
@@ -476,8 +532,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 4 and sys.argv[1] == "--seed-uv-pythons":
-        seed_baked_uv_pythons(Path(sys.argv[2]), Path(sys.argv[3]))
+    if len(sys.argv) >= 4 and sys.argv[1] == "--prepare-devshell-home":
+        prepare_devshell_home(Path(sys.argv[2]), Path(sys.argv[3]))
         sys.exit(0)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)

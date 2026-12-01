@@ -151,6 +151,90 @@ class SetupFoldersTests(unittest.TestCase):
         self.assertTrue((user / "cpython-3.14.10-linux-x86_64-gnu").is_symlink())
 
 
+    def test_prepare_devshell_home_rejects_symlinked_home(self):
+        start = load_start()
+        fake_data = self.tmp / "data"
+        (fake_data / "home").mkdir(parents=True)
+        real = self.tmp / "real"
+        real.mkdir()
+        home = fake_data / "home"
+        # replace home with symlink
+        home.rmdir()
+        home.symlink_to(real)
+        with mock.patch.object(start, "DATA_DIR", fake_data):
+            with self.assertRaises(RuntimeError):
+                start.prepare_devshell_home(self.tmp / "image", fake_data / "home/.local/share/uv/python")
+
+    def test_prepare_devshell_home_rejects_symlinked_descendant(self):
+        start = load_start()
+        fake_data = self.tmp / "data"
+        home = fake_data / "home"
+        (home / ".local/share/uv").mkdir(parents=True)
+        target = self.tmp / "escape"
+        target.mkdir()
+        (home / ".local/share/uv/python").symlink_to(target)
+        image = self.tmp / "image"
+        image.mkdir()
+        with mock.patch.object(start, "DATA_DIR", fake_data):
+            with self.assertRaises(RuntimeError):
+                start.prepare_devshell_home(image, home / ".local/share/uv/python")
+
+    def test_sanitized_helper_env_excludes_secrets(self):
+        start = load_start()
+        secret_env = {
+            "PATH": "/bad",
+            "CONTROL_PLANE_API_KEY": "secret-key",
+            "CONTROL_PLANE_TUNNEL_ID": "secret-id",
+            "SUPERVISOR_TOKEN": "sup",
+            "HASSIO_TOKEN": "hass",
+            "GH_TOKEN": "gh",
+            "LANG": "C.UTF-8",
+        }
+        with mock.patch.dict(os.environ, secret_env, clear=True):
+            env = start._sanitized_helper_env()
+        self.assertNotIn("CONTROL_PLANE_API_KEY", env)
+        self.assertNotIn("CONTROL_PLANE_TUNNEL_ID", env)
+        self.assertNotIn("SUPERVISOR_TOKEN", env)
+        self.assertNotIn("HASSIO_TOKEN", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertEqual(env["HOME"], "/data/home")
+        self.assertIn("/opt/devshell/bin", env["PATH"])
+
+    def test_setup_folders_root_passes_sanitized_env(self):
+        start = load_start()
+        fake_data = self.tmp / "data"
+        fake_data.mkdir()
+        calls = []
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            class R: returncode = 0
+            return R()
+        with mock.patch.object(start, "DATA_DIR", fake_data), \
+             mock.patch.object(start, "OPTIONS_FILE", fake_data / "options.json"), \
+             mock.patch.object(start, "os") as fake_os, \
+             mock.patch.object(start.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(start, "_trusted_dir"), \
+             mock.patch.object(start, "_sanitized_helper_env", return_value={"PATH": "/safe", "HOME": "/data/home"}):
+            fake_os.geteuid.return_value = 0
+            fake_os.lstat.return_value.st_mode = 0o040700
+            fake_os.open.return_value = 3
+            fake_os.O_RDONLY = os.O_RDONLY
+            fake_os.O_DIRECTORY = os.O_DIRECTORY
+            fake_os.O_NOFOLLOW = os.O_NOFOLLOW
+            fake_os.path.abspath = os.path.abspath
+            fake_os.fchown = mock.Mock()
+            fake_os.fchmod = mock.Mock()
+            fake_os.close = mock.Mock()
+            fake_os.chmod = mock.Mock()
+            # make home exist as dir not symlink
+            (fake_data / "home").mkdir(exist_ok=True)
+            start.setup_folders()
+        self.assertTrue(calls)
+        cmd, kwargs = calls[0]
+        self.assertEqual(kwargs.get("env"), {"PATH": "/safe", "HOME": "/data/home"})
+        self.assertIn("--prepare-devshell-home", cmd)
+
+
 class MainCleanupTests(unittest.TestCase):
     def test_early_relay_failure_stops_tunnel(self):
         start = load_start()
