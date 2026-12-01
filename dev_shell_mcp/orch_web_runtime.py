@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import io
 import os
 from pathlib import Path
 import re
-import runpy
 import sys
+import zipfile
 
 ORCH_ROOT = Path("/data/workspace/meta-orchestrator")
 ORCH_STATE = Path("/data/workspace/meta-orchestrator-state")
@@ -35,12 +36,20 @@ def release_tree(prefix=RELEASE_PREFIX, cache=RELEASE_CACHE, *, expected=None):
     artifact = prefix / "releases" / digest / "orch"
     if artifact.is_symlink() or not artifact.is_file():
         raise ValueError("invalid Orch release artifact")
-    if hashlib.sha256(artifact.read_bytes()).hexdigest() != digest:
+    content = artifact.read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("Orch release digest mismatch")
-    # Use the same archive validator/materialiser as the packaged CLI. The
-    # alternate module name prevents the archive's CLI main() from running.
-    launcher = runpy.run_path(str(artifact), run_name="_orch_release_loader")
-    return launcher["materialise"](artifact, cache)
+    # Execute only launcher bytes covered by the verified digest, rather than
+    # reopening the artifact to load code after checking it.
+    with zipfile.ZipFile(io.BytesIO(content)) as bundle:
+        source = bundle.read("__main__.py")
+    launcher = {"__name__": "_orch_release_loader", "__file__": str(artifact)}
+    exec(compile(source, str(artifact) + "/__main__.py", "exec"), launcher)
+    tree = launcher["materialise"](artifact, cache)
+    if (tree != cache / digest or tree.is_symlink()
+            or hashlib.sha256(artifact.read_bytes()).hexdigest() != digest):
+        raise RuntimeError("Orch release changed during materialisation")
+    return tree
 
 
 def load_release_modules(tree):

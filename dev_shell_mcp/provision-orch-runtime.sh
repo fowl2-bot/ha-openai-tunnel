@@ -3,7 +3,7 @@
 set -eu
 umask 077
 [ "$(id -u)" -ne 0 ] || { echo "Run as devshell, not root" >&2; exit 1; }
-uv="$HOME/.local/bin/uv"
+uv=$(command -v uv) || { echo "uv is required on PATH" >&2; exit 1; }
 runtime="$HOME/.local/share/orch-runtime/cpython-3.12.16-waitress-3.0.2"
 mkdir -p "$(dirname "$runtime")"
 if [ ! -e "$runtime" ]; then

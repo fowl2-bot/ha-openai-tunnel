@@ -1,4 +1,5 @@
 import unittest
+import zipfile
 import hashlib
 import os
 from pathlib import Path
@@ -145,6 +146,22 @@ class WebRuntimeTests(unittest.TestCase):
                 runtime.release_tree(prefix, prefix / "cache")
             with self.assertRaisesRegex(RuntimeError, "activation changed"):
                 runtime.release_tree(prefix, prefix / "cache", expected="b" * 64)
+
+    def test_materialiser_must_return_selected_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            archive = prefix / "candidate"
+            # Simulate materialisation returning a tree for different bytes.
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("__main__.py",
+                           'def materialise(artifact, cache):\n    return cache / ("b" * 64)\n')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.selected.return_value = digest
+            artifact = prefix / "releases" / digest / "orch"
+            artifact.parent.mkdir(parents=True)
+            archive.rename(artifact)
+            with self.assertRaisesRegex(RuntimeError, "changed during materialisation"):
+                runtime.release_tree(prefix, prefix / "cache")
 
     def test_admin_ingress_config_contract(self):
         # Runtime accepts valid HA ID only after trusted Supervisor ingress;

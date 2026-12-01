@@ -174,6 +174,9 @@ Both the CLI and web use the explicit, uv-managed Python environment in
 As the devshell user, run `provision-orch-runtime.sh` explicitly before enabling
 the web worker; this is a provisioning step, not part of service startup.
 Install `orch-cli.sh` as `/data/home/.local/bin/orch` at the same time.
+Both launchers bind to the selected digest and reject corrupt artifacts. The
+release directory and interpreter are owned by the devshell account; processes
+with that same UID are trusted, not isolated from each other.
 The source checkout is only the Git control-plane root. The web worker verifies
 the activated content-addressed artifact and uses the packaged release's own
 materialiser, then imports from the verified release cache. Release activation
