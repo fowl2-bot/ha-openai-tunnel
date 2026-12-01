@@ -1,4 +1,8 @@
 import unittest
+import hashlib
+import os
+from pathlib import Path
+import tempfile
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -14,6 +18,10 @@ LOGIN = "operator@example.invalid"
 class WebRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.auth = runtime.proxy_authenticate(TAIL, {LOGIN})
+        self.real_active_release_id = runtime.active_release_id
+        selected = patch.object(runtime, "active_release_id", return_value="a" * 64)
+        self.selected = selected.start()
+        self.addCleanup(selected.stop)
 
     def test_ha_native_identity(self):
         self.assertEqual(self.auth({"REMOTE_ADDR":runtime.SUPERVISOR_PEER,
@@ -73,6 +81,9 @@ class WebRuntimeTests(unittest.TestCase):
             worker.tick(0)
             self.assertEqual(spawn.call_args.args[0][-1],"/usr/local/bin/orch_web_runtime.py")
             self.assertIn("devshell",spawn.call_args.args[0])
+            self.assertIn(runtime.ORCH_PYTHON, spawn.call_args.args[0])
+            self.assertIn("-B", spawn.call_args.args[0])
+            self.assertEqual(spawn.call_args.kwargs["env"]["ORCH_WEB_RELEASE"], "a" * 64)
 
     def test_invalid_config_logs_redacted_ha_only(self):
         with patch.object(start, "log") as log:
@@ -85,6 +96,55 @@ class WebRuntimeTests(unittest.TestCase):
         self.assertIn("HA Ingress only", log.call_args.args[0])
         self.assertNotIn(LOGIN, log.call_args.args[0])
         self.assertNotIn("invalid-sensitive", log.call_args.args[0])
+
+
+    def test_activation_restarts_only_web_worker(self):
+        worker = start.OrchWebSupervisor({"ORCH_WEB_AUTOSTART":"true"}, {})
+        first, second = MagicMock(), MagicMock()
+        first.poll.return_value = None
+        second.poll.return_value = None
+        with patch.object(start.subprocess, "Popen", side_effect=[first, second]) as spawn, \
+             patch.object(start, "terminate") as terminate:
+            worker.tick(0)
+            worker.tick(1)
+            self.assertEqual(spawn.call_count, 1)
+            self.selected.return_value = "b" * 64
+            worker.tick(2)
+            terminate.assert_called_once_with([first])
+            self.assertEqual(spawn.call_count, 2)
+            self.assertEqual(spawn.call_args.kwargs["env"]["ORCH_WEB_RELEASE"], "b" * 64)
+            self.selected.side_effect = FileNotFoundError()
+            worker.tick(3)
+            self.assertEqual(terminate.call_args.args, ([second],))
+            self.assertEqual(spawn.call_count, 2)
+
+    def test_release_link_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                self.real_active_release_id(prefix)
+            link = prefix / "current"
+            for target in ("/tmp/evil", "../other", "releases/no-digest/orch", "releases/" + "a"*64 + "/other"):
+                link.symlink_to(target)
+                with self.assertRaises(ValueError):
+                    self.real_active_release_id(prefix)
+                link.unlink()
+            link.symlink_to("releases/" + "b"*64 + "/orch")
+            self.assertEqual(self.real_active_release_id(prefix), "b"*64)
+
+    def test_release_resolution_and_integrity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            self.selected.return_value = "a" * 64
+            with self.assertRaises(ValueError):
+                runtime.release_tree(prefix, prefix / "cache")
+            artifact = prefix / "releases" / ("a" * 64) / "orch"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                runtime.release_tree(prefix, prefix / "cache")
+            with self.assertRaisesRegex(RuntimeError, "activation changed"):
+                runtime.release_tree(prefix, prefix / "cache", expected="b" * 64)
 
     def test_admin_ingress_config_contract(self):
         # Runtime accepts valid HA ID only after trusted Supervisor ingress;
@@ -202,16 +262,27 @@ class WebRuntimeTests(unittest.TestCase):
         import os
         import tempfile
         from pathlib import Path
-        root = os.environ.get("ORCH_TEST_ROOT")
-        if not root:
-            self.skipTest("set ORCH_TEST_ROOT to compatible Orch checkout")
-        import sys
-        sys.path.insert(0, root)
-        from orch.db import Database
+        artifact_path = os.environ.get("ORCH_TEST_RELEASE_ARTIFACT")
+        if not artifact_path:
+            self.skipTest("set ORCH_TEST_RELEASE_ARTIFACT to compatible Orch artifact")
+        artifact = Path(artifact_path).resolve()
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        self.selected.return_value = digest
         with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "control-plane.sqlite"
+            tmp = Path(tmp)
+            prefix_dir = tmp / "release"
+            target = prefix_dir / "releases" / digest / "orch"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(artifact.read_bytes())
+            (prefix_dir / "current").symlink_to(Path("releases") / digest / "orch")
+            db = tmp / "control-plane.sqlite"
+            app = runtime.build_app(TAIL, {LOGIN}, root=tmp, state=tmp, db_path=db,
+                                    release_prefix=prefix_dir, release_cache=tmp / "cache",
+                                    expected_release=digest)
+            from orch.db import Database
             Database(db).init_schema()
-            app = runtime.build_app(TAIL, {LOGIN}, root=root, state=tmp, db_path=db)
+            import orch
+            self.assertTrue(Path(orch.__file__).is_relative_to(tmp / "cache" / digest))
             prefix = "/api/hassio_ingress/test-token"
             for path in ("/", "/issues", "/prs", "/workers", "/usage"):
                 status = []

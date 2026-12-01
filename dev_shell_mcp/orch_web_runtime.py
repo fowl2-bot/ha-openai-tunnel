@@ -1,16 +1,60 @@
 """Unprivileged production WSGI launcher for native proxy identity."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 
 ORCH_ROOT = Path("/data/workspace/meta-orchestrator")
 ORCH_STATE = Path("/data/workspace/meta-orchestrator-state")
 SUPERVISOR_PEER = "172.30.32.2"
 PORT = 8097
+RELEASE_PREFIX = Path("/data/home/.local/share/orch-releases")
+RELEASE_CACHE = Path("/data/home/.cache/orch/releases")
+ORCH_PYTHON = "/data/home/.local/share/orch-runtime/cpython-3.12.16-waitress-3.0.2/bin/python"
+
+
+def active_release_id(prefix=RELEASE_PREFIX):
+    # The activator atomically switches this relative, content-addressed link.
+    target = Path(os.readlink(prefix / "current"))
+    if (len(target.parts) != 3 or target.parts[0] != "releases"
+            or not re.fullmatch(r"[0-9a-f]{64}", target.parts[1])
+            or target.name != "orch"):
+        raise ValueError("invalid Orch release link")
+    return target.parts[1]
+
+
+def release_tree(prefix=RELEASE_PREFIX, cache=RELEASE_CACHE, *, expected=None):
+    digest = active_release_id(prefix)
+    if expected is not None and digest != expected:
+        raise RuntimeError("Orch activation changed before startup")
+    artifact = prefix / "releases" / digest / "orch"
+    if artifact.is_symlink() or not artifact.is_file():
+        raise ValueError("invalid Orch release artifact")
+    if hashlib.sha256(artifact.read_bytes()).hexdigest() != digest:
+        raise ValueError("Orch release digest mismatch")
+    # Use the same archive validator/materialiser as the packaged CLI. The
+    # alternate module name prevents the archive's CLI main() from running.
+    launcher = runpy.run_path(str(artifact), run_name="_orch_release_loader")
+    return launcher["materialise"](artifact, cache)
+
+
+def load_release_modules(tree):
+    # Bytecode would invalidate the CLI's strict release cache validator.
+    sys.dont_write_bytecode = True
+    if any(name == "orch" or name.startswith("orch.") for name in sys.modules):
+        raise RuntimeError("Orch modules loaded before release selection")
+    if not all((tree / name).is_file() for name in
+               ("orch/__init__.py", "orch/policy.py", "orch/web_ui.py")):
+        raise RuntimeError("activated release lacks Orch web modules")
+    sys.path.insert(0, str(tree))
+    from orch.policy import build_config
+    from orch.web_ui import create_app
+    return build_config, create_app
 
 
 def valid_login(value):
@@ -77,10 +121,11 @@ def ingress_mount(app, authenticate):
     return wrapped
 
 
-def build_app(peer=None, logins=frozenset(), *, root=ORCH_ROOT, state=ORCH_STATE, db_path=None):
-    sys.path.insert(0, str(root))
-    from orch.policy import build_config
-    from orch.web_ui import create_app
+def build_app(peer=None, logins=frozenset(), *, root=ORCH_ROOT, state=ORCH_STATE,
+              db_path=None, release_prefix=RELEASE_PREFIX, release_cache=RELEASE_CACHE,
+              expected_release=None):
+    tree = release_tree(release_prefix, release_cache, expected=expected_release)
+    build_config, create_app = load_release_modules(tree)
     auth = proxy_authenticate(peer, logins)
     return ingress_mount(create_app(build_config(root=root, state_dir=state, db_path=db_path),
                                    authenticate=auth), auth)
@@ -94,7 +139,7 @@ def main():
         # A bad optional tailnet configuration must not break HA Ingress.
         peer, logins = None, frozenset()
     from waitress import serve
-    app = build_app(peer, logins)
+    app = build_app(peer, logins, expected_release=os.environ.pop("ORCH_WEB_RELEASE", None))
     # No trusted_proxy configuration: preserve the real connection peer.
     serve(app, host="0.0.0.0", port=PORT, threads=4,
           clear_untrusted_proxy_headers=True, channel_timeout=30,

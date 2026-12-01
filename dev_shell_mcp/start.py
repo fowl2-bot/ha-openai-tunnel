@@ -232,39 +232,55 @@ class OrchWebSupervisor:
         self.env["ORCH_WEB_TAILSCALE_LOGINS"] = ",".join(sorted(logins))
         self.process = None
         self.retry_at = 0.0
+        self.release_id = None
 
     def tick(self, now: float) -> None:
         if not self.enabled:
             return
+        from orch_web_runtime import active_release_id, ORCH_PYTHON
+        try:
+            selected = active_release_id()
+        except (OSError, ValueError):
+            selected = None
         if self.process is not None:
             code = self.process.poll()
             if code is None:
-                return
-            log(f"Orch Web exited ({code}); retry scheduled")
-            self.process = None
-            self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+                if selected == self.release_id:
+                    return
+                # Activation (including rollback) restarts only this worker.
+                self.stop()
+                self.retry_at = now
+                log("Orch Web: activated release changed")
+            else:
+                log(f"Orch Web exited ({code}); retry scheduled")
+                self.process = None
+                self.retry_at = now + ORCH_WEB_RETRY_SECONDS
         if now < self.retry_at:
             return
         self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+        if selected is None:
+            log("Orch Web: no valid activated release; retry scheduled")
+            return
         try:
             self.process = subprocess.Popen(
-                ["/usr/sbin/gosu", "devshell", sys.executable,
+                ["/usr/sbin/gosu", "devshell", ORCH_PYTHON, "-E", "-B",
                  "/usr/local/bin/orch_web_runtime.py"],
-                cwd="/", env=self.env, stdin=subprocess.DEVNULL,
+                cwd="/", env={**self.env, "ORCH_WEB_RELEASE": selected}, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            log(f"Orch Web started")
+            self.release_id = selected
+            log("Orch Web started")
         except OSError as exc:
             log(f"Orch Web launch failed ({type(exc).__name__}); retry scheduled")
 
     def stop(self) -> None:
         if self.process is None:
             return
-        # terminate() sends TERM, waits/reaps, then escalates to KILL if
-        # needed. Do not clear the handle before synchronous exit.
         terminate([self.process])
         self.process = None
+        self.release_id = None
+
 
 def on_signal(_signum: int, _frame: object) -> None:
     global STOP

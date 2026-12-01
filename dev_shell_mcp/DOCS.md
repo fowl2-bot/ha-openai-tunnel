@@ -168,7 +168,17 @@ encrypted archive size remains unverified.
 
 ### Optional Orch v3 dashboard (0.1.8)
 
-Requires a compatible deployed Orch v3 checkout supporting WSGI SCRIPT_NAME.
+Requires a compatible activated Orch v3 release supporting WSGI SCRIPT_NAME.
+Both the CLI and web use the explicit, uv-managed Python environment in
+`/data/home/.local/share/orch-runtime/cpython-3.12.16-waitress-3.0.2`.
+As the devshell user, run `provision-orch-runtime.sh` explicitly before enabling
+the web worker; this is a provisioning step, not part of service startup.
+Install `orch-cli.sh` as `/data/home/.local/bin/orch` at the same time.
+The source checkout is only the Git control-plane root. The web worker verifies
+the activated content-addressed artifact and uses the packaged release's own
+materialiser, then imports from the verified release cache. Release activation
+or rollback restarts only the web worker. A missing or invalid activation
+fails closed; it never falls back to the mutable checkout or system Python.
 Set ORCH_WEB_AUTOSTART only after confirming HA Supervisor ingress admin
 authorization and trusted peer identity. The internal 8097 listener is not
 mapped to the host. HA Ingress uses its validated X-Ingress-Path from the
