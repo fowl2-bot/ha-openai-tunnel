@@ -3,7 +3,7 @@
 ## 0.1.10 - 2026-12-01
 
 - Move the HAOS dev shell image to `debian:trixie-slim` with no system Python or pip.
-- Bake pinned uv/uvx 0.13.8, a managed Python 3.14.10 runtime, relay-shell 0.5.3, waitress 3.0.2, and locked transitive dependencies under `/opt/devshell`.
+- Bake pinned uv/uvx 0.13.10, a managed Python 3.14.10 runtime, relay-shell 0.5.3, waitress 3.0.2, and locked transitive dependencies under `/opt/devshell`.
 - Run launcher and supervised Python workers with explicit `/opt/devshell/venv/bin/python`.
 - Keep ordinary agent PATH free of `python`/`python3`/`pip`; use explicit `uv run`/`uv tool` workflows for managed runtimes.
 - Do not leak `UV_PYTHON_INSTALL_DIR`/`UV_NO_CACHE` globally; expose baked managed runtimes via user-default uv python dir symlinks so uid 10001 persistent installs and existing interpreter discovery work.

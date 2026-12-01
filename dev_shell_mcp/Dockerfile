@@ -61,12 +61,12 @@ RUN set -eu; \
     gh --version
 
 # Pinned uv/uvx, checksum-verified. Keep them in the immutable image.
-ARG UV_VERSION=0.13.8
+ARG UV_VERSION=0.13.10
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) uv_target=x86_64-unknown-linux-gnu; checksum=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91 ;; \
-        arm64) uv_target=aarch64-unknown-linux-gnu; checksum=74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585 ;; \
+        amd64) uv_target=x86_64-unknown-linux-gnu; checksum=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c ;; \
+        arm64) uv_target=aarch64-unknown-linux-gnu; checksum=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2 ;; \
         *) echo "Unsupported uv architecture: $arch" >&2; exit 1 ;; \
     esac; \
     asset="uv-${uv_target}.tar.gz"; \

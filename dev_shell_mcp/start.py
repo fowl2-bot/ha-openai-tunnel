@@ -68,85 +68,125 @@ def read_options() -> dict[str, str]:
     return options
 
 
+def _trusted_dir(path: Path, uid: int, gid: int, mode: int) -> None:
+    """Create/verify a trusted top-level directory without following symlinks."""
+    if path.is_symlink():
+        raise RuntimeError(f"refusing symlinked trusted path: {path}")
+    if path.exists():
+        st = os.lstat(path)
+        if not stat_isdir(st.st_mode):
+            raise RuntimeError(f"trusted path is not a directory: {path}")
+    else:
+        path.mkdir(mode=mode)
+    st = os.lstat(path)
+    if stat_isdir(st.st_mode) and (st.st_mode & 0o7777) == mode and st.st_uid == uid and st.st_gid == gid:
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def stat_isdir(mode: int) -> bool:
+    import stat as stat_mod
+    return stat_mod.S_ISDIR(mode)
+
+
 def setup_folders() -> None:
     # HAOS preserves /data when this app is upgraded or restarted.
     DATA_DIR.chmod(0o755)
-    for relative, mode in (
-        ("home", 0o700),
-        ("home/.config", 0o700),
-        ("home/.cache", 0o700),
-        ("home/.local", 0o700),
-        ("home/.local/share", 0o700),
-        ("home/.local/share/uv", 0o700),
-        ("home/.local/share/uv/python", 0o700),
-        ("workspace", 0o750),
-        ("audit", 0o700),
+    for relative, uid, gid, mode in (
+        ("home", 10001, 10001, 0o700),
+        ("home/.config", 10001, 10001, 0o700),
+        ("home/.cache", 10001, 10001, 0o700),
+        ("home/.local", 10001, 10001, 0o700),
+        ("home/.local/share", 10001, 10001, 0o700),
+        ("home/.local/share/uv", 10001, 10001, 0o700),
+        ("home/.local/share/uv/python", 10001, 10001, 0o700),
+        ("workspace", 10001, 10001, 0o750),
+        ("audit", 10001, 10001, 0o700),
+        ("tunnel-home", 10002, 10002, 0o700),
     ):
-        path = DATA_DIR / relative
-        path.mkdir(parents=True, exist_ok=True)
-        os.chown(path, 10001, 10001)
-        path.chmod(mode)
-    # Expose baked managed Python runtimes in the user's default uv install dir
-    # without overriding UV_PYTHON_INSTALL_DIR globally.
+        _trusted_dir(DATA_DIR / relative, uid, gid, mode)
+    # Seed baked managed Python runtimes as devshell (no root walk into user tree).
     image_python_dir = Path("/opt/devshell/python")
     user_python_dir = DATA_DIR / "home/.local/share/uv/python"
-    if image_python_dir.is_dir():
-        for child in image_python_dir.iterdir():
-            target = user_python_dir / child.name
-            if target.exists() or target.is_symlink():
-                continue
-            if child.is_symlink():
-                link_target = os.readlink(child)
-                # Remap absolute symlinks pointing into image python dir to user dir.
-                try:
-                    resolved = child.resolve()
-                    if image_python_dir.resolve() in resolved.parents or resolved == image_python_dir.resolve():
-                        rel = resolved.relative_to(image_python_dir.resolve())
-                        link_target = str(user_python_dir / rel)
-                except OSError:
-                    pass
-                target.symlink_to(link_target)
-                os.lchown(target, 10001, 10001)
-            elif child.is_dir():
-                shutil.copytree(child, target, symlinks=True)
-                for root, dirs, files in os.walk(target):
-                    os.lchown(root, 10001, 10001)
-                    os.chmod(root, 0o755)
-                    for d in dirs:
-                        p = os.path.join(root, d)
-                        os.lchown(p, 10001, 10001)
-                        if os.path.islink(p):
-                            continue
-                        try:
-                            os.chmod(p, 0o755)
-                        except OSError:
-                            pass
-                    for f in files:
-                        p = os.path.join(root, f)
-                        os.lchown(p, 10001, 10001)
-                        if os.path.islink(p):
-                            continue
-                        try:
-                            mode = os.stat(p).st_mode
-                            os.chmod(p, 0o755 if mode & 0o100 else 0o644)
-                        except OSError:
-                            pass
-            else:
-                shutil.copy2(child, target)
-                os.lchown(target, 10001, 10001)
-                try:
-                    mode = os.stat(target).st_mode
-                    os.chmod(target, 0o755 if mode & 0o100 else 0o644)
-                except OSError:
-                    pass
-    # Keep the tunnel's own state separate from model-visible workspace/config.
-    tunnel_home = DATA_DIR / "tunnel-home"
-    tunnel_home.mkdir(parents=True, exist_ok=True)
-    os.chown(tunnel_home, 10002, 10002)
-    tunnel_home.chmod(0o700)
+    if os.geteuid() == 0:
+        subprocess.run(
+            ["/usr/sbin/gosu", "devshell", "/opt/devshell/venv/bin/python",
+             os.path.abspath(__file__), "--seed-uv-pythons",
+             str(image_python_dir), str(user_python_dir)],
+            check=True,
+        )
+    else:
+        seed_baked_uv_pythons(image_python_dir, user_python_dir)
     # Only root's launcher should ever read Supervisor-managed tunnel secrets.
-    if OPTIONS_FILE.exists():
+    if OPTIONS_FILE.exists() and not OPTIONS_FILE.is_symlink():
         OPTIONS_FILE.chmod(0o600)
+
+
+def _seed_uv_entry(child: Path, target: Path, user_python_dir: Path) -> None:
+    """Seed one baked uv python entry as the current (devshell) user."""
+    if target.exists() or target.is_symlink():
+        return
+    tmp = user_python_dir / f".tmp-seed-{os.getpid()}-{child.name}"
+    if tmp.exists() or tmp.is_symlink():
+        if tmp.is_dir() and not tmp.is_symlink():
+            shutil.rmtree(tmp)
+        else:
+            tmp.unlink()
+    try:
+        if child.is_symlink():
+            link_target = os.readlink(child)
+            try:
+                resolved = child.resolve()
+                image_python_dir = child.parent.resolve()
+                if image_python_dir in resolved.parents or resolved == image_python_dir:
+                    rel = resolved.relative_to(image_python_dir)
+                    link_target = str(user_python_dir / rel)
+            except OSError:
+                pass
+            os.symlink(link_target, tmp)
+            os.rename(tmp, target)
+            return
+        if child.is_dir():
+            shutil.copytree(child, tmp, symlinks=True)
+        else:
+            shutil.copy2(child, tmp)
+        os.rename(tmp, target)
+    except BaseException:
+        if tmp.is_symlink() or (tmp.exists() and not tmp.is_dir()):
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        elif tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def seed_baked_uv_pythons(image_python_dir: Path, user_python_dir: Path) -> None:
+    """Expose baked managed runtimes in HOME-derived uv python dir as devshell."""
+    if not image_python_dir.is_dir():
+        return
+    if not user_python_dir.is_dir() or user_python_dir.is_symlink():
+        raise RuntimeError(f"unsafe uv python dir: {user_python_dir}")
+    # Clean stale interrupted seed temps from this uid.
+    for stale in user_python_dir.glob(".tmp-seed-*"):
+        try:
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
+        except OSError:
+            pass
+    for child in sorted(image_python_dir.iterdir(), key=lambda p: p.name):
+        target = user_python_dir / child.name
+        if target.exists() or target.is_symlink():
+            continue
+        _seed_uv_entry(child, target, user_python_dir)
 
 
 def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -391,6 +431,7 @@ def main() -> int:
     children: list[subprocess.Popen[bytes]] = []
     t3 = T3Supervisor(options, shell_env)
     web = OrchWebSupervisor(options, shell_env)
+    tunnel = TunnelSupervisor(tunnel_env)
     try:
         log("checking MCP server configuration")
         subprocess.run(["gosu", "devshell", "relay-shell", "--check-config"],
@@ -410,7 +451,6 @@ def main() -> int:
         else:
             raise RuntimeError("relay-shell did not open its MCP endpoint")
 
-        tunnel = TunnelSupervisor(tunnel_env)
         log("workspace: /data/workspace; gh credentials: /data/home/.config/gh")
         while not STOP:
             now = time.monotonic()
@@ -436,6 +476,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 4 and sys.argv[1] == "--seed-uv-pythons":
+        seed_baked_uv_pythons(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.exit(0)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     try:

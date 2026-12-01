@@ -81,5 +81,119 @@ class EnvironmentsTests(unittest.TestCase):
         self.assertEqual(tunnel["CONTROL_PLANE_TUNNEL_ID"], "id")
 
 
+class SetupFoldersTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="devshell-start-test-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+
+    def test_trusted_dir_rejects_symlink(self):
+        target = self.tmp / "real"
+        target.mkdir()
+        link = self.tmp / "home"
+        link.symlink_to(target)
+        with self.assertRaises(RuntimeError):
+            START._trusted_dir(link, os.getuid(), os.getgid(), 0o700)
+
+    def test_seed_skips_existing_user_interpreter(self):
+        image = self.tmp / "image-python"
+        user = self.tmp / "user-python"
+        image.mkdir()
+        user.mkdir()
+        (image / "cpython-3.14.10-linux-x86_64-gnu").mkdir()
+        (image / "cpython-3.14.10-linux-x86_64-gnu" / "bin").mkdir()
+        existing = user / "cpython-3.14.10-linux-x86_64-gnu"
+        existing.mkdir()
+        marker = existing / "user-installed"
+        marker.write_text("keep")
+        START.seed_baked_uv_pythons(image, user)
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_seed_cleans_interrupted_temp(self):
+        image = self.tmp / "image-python"
+        user = self.tmp / "user-python"
+        image.mkdir()
+        user.mkdir()
+        (image / "cpython-3.14.10-linux-x86_64-gnu").mkdir()
+        stale = user / ".tmp-seed-123-cpython-3.14.10-linux-x86_64-gnu"
+        stale.mkdir()
+        (stale / "partial").write_text("bad")
+        START.seed_baked_uv_pythons(image, user)
+        self.assertFalse(stale.exists())
+        self.assertTrue((user / "cpython-3.14.10-linux-x86_64-gnu").exists())
+
+    def test_seed_remaps_minor_symlink(self):
+        image = self.tmp / "image-python"
+        user = self.tmp / "user-python"
+        image.mkdir()
+        user.mkdir()
+        real = image / "cpython-3.14.10-linux-x86_64-gnu"
+        real.mkdir()
+        (image / "cpython-3.14-linux-x86_64-gnu").symlink_to(real)
+        START.seed_baked_uv_pythons(image, user)
+        link = user / "cpython-3.14-linux-x86_64-gnu"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(user / "cpython-3.14.10-linux-x86_64-gnu"))
+
+    def test_seed_does_not_follow_user_symlink_target(self):
+        image = self.tmp / "image-python"
+        user = self.tmp / "user-python"
+        protected = self.tmp / "protected"
+        image.mkdir()
+        user.mkdir()
+        protected.mkdir()
+        (protected / "secret").write_text("secret")
+        (image / "cpython-3.14.10-linux-x86_64-gnu").mkdir()
+        # Malicious pre-existing symlink at target name pointing to protected dir.
+        (user / "cpython-3.14.10-linux-x86_64-gnu").symlink_to(protected)
+        START.seed_baked_uv_pythons(image, user)
+        self.assertEqual((protected / "secret").read_text(), "secret")
+        self.assertTrue((user / "cpython-3.14.10-linux-x86_64-gnu").is_symlink())
+
+
+class MainCleanupTests(unittest.TestCase):
+    def test_early_relay_failure_stops_tunnel(self):
+        start = load_start()
+        options = {
+            "CONTROL_PLANE_TUNNEL_ID": "id",
+            "CONTROL_PLANE_API_KEY": "key",
+            "LOG_LEVEL": "info",
+            "LOG_FORMAT": "struct-text",
+            "T3_AUTOSTART": "false",
+            "T3_NETWORK": "false",
+            "ORCH_WEB_AUTOSTART": "false",
+            "ORCH_WEB_TAILSCALE_PEER": "",
+            "ORCH_WEB_TAILSCALE_LOGINS": "",
+        }
+        stopped = []
+        class FakeTunnel:
+            def __init__(self, env):
+                self.env = env
+            def stop(self):
+                stopped.append("tunnel")
+            def tick(self, now):
+                pass
+        class FakeT3:
+            def __init__(self, *a, **k): pass
+            def stop(self): stopped.append("t3")
+            def tick(self, now): pass
+        class FakeWeb:
+            def __init__(self, *a, **k): pass
+            def stop(self): stopped.append("web")
+            def tick(self, now): pass
+        with mock.patch.object(start, "read_options", return_value=options), \
+             mock.patch.object(start, "setup_folders"), \
+             mock.patch.object(start, "environments", return_value=({}, {})), \
+             mock.patch.object(start, "TunnelSupervisor", FakeTunnel), \
+             mock.patch.object(start, "T3Supervisor", FakeT3), \
+             mock.patch.object(start, "OrchWebSupervisor", FakeWeb), \
+             mock.patch.object(start.subprocess, "run", side_effect=RuntimeError("relay check failed")), \
+             mock.patch.object(start, "terminate") as term:
+            with self.assertRaises(RuntimeError):
+                start.main()
+        self.assertIn("tunnel", stopped)
+        term.assert_called()
+
+
 if __name__ == "__main__":
     unittest.main()
