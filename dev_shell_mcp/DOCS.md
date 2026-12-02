@@ -2,7 +2,7 @@
 
 An isolated, persistent development shell with GitHub CLI, accessible to ChatGPT through the [OpenAI Secure MCP Tunnel](https://github.com/openai/tunnel-client). Uses the existing [relay-shell MCP server](https://github.com/rmednitzer/relay-shell) v0.5.3.
 
-This is a shell **inside the app container**, not a shell on the Home Assistant host. No privileged mode, Supervisor API, host networking or Docker socket. The local HA app source directory is mapped writable at `/local_apps`; normal filesystem permissions still apply.
+This is a shell **inside the app container**, not a shell on the Home Assistant host. No privileged mode, Supervisor API, host networking or Docker socket. The local HA app source directory (`/local_apps`) and HA media directory (`/media`) are mapped writable; normal filesystem permissions still apply.
 
 ## Install from Home Assistant UI
 
