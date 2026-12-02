@@ -207,3 +207,7 @@ enabling the supervised listener. Test admin/non-admin and unauthenticated
 access, navigation, and restart recovery on the actual HA instance before
 accepting rollout. Selective backup and durable-directory migration are separate.
 
+
+## Historical validation
+
+- [Base-image upgrade test report (2026-12-01)](../docs/research/dev-shell-base-image-upgrade-2026-12-01.md) — Orch #432, superseded by #438.
