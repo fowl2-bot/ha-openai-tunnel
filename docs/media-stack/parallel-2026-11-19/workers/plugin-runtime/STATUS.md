@@ -1,12 +1,10 @@
-# Media Stack 2.6 — current status
-Updated: 2026-11-20 13:22 AEDT
-Branch: `work/media-plugin-runtime`; default push `dawnha`
+# Media Stack 2.6 — FINAL FROZEN handoff
+Updated: 2026-11-21 12:05 AEDT
+Branch: work/media-plugin-runtime; prior functional Git HEAD: f0776d0c4044c74d4c12ba59303bc4da8ea7d2d6
+Successor: media-stack-3.0-release (owns plugin runtime, intro policy, release integration)
 
-**State:** Compiled/attested server-only JE replacement and Reco+ review-only candidate; host tests green; **not** a release or full Jellyfin/Nix acceptance.
+Final facts, SHA256 pins, tests, security caveats, stop-ship first-boot race and next tasks: `docs/media-stack/parallel-2026-11-19/workers/plugin-runtime/FINAL-HANDOFF-2026-11-21.md`.
 
-- **JE 12.16**: rebuilt twice from exact upstream `321701aeb2f27eee5d9514a8ec8ce87b90074247` with 2.1 hardened source patch SHA256 `35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309`. Byte-identical DLL SHA256 `2ebf8acd8a78bc0455f75500513729a01143ebd5b89a18e8405fec399ad1753f`. Deterministic vendored ZIP SHA256 `08575302182128f95944897d9bd83ca087ea0cc4e606e37870f974ccba8ad660`; active manifest updated. Independent CLR metadata + .NET PE manifest audit: **338 non-browser resources, zero JS/HTML**, server JSON retained (52 CLR names). Runtime `release_audit.py` now passes exact source/ZIP hash and negative browser-resource controls.
-- **Reco+ 1.0.42**: rebuilt twice from exact upstream `88570cfa9a2184be4328b2417e4056803849cb1b` with source patch SHA256 `440423dc339a2e627884e0407f009562a5beac609284e1cfd2e429dac5e7910f`. Byte-identical DLLs: `Jellyfin.Plugin.RecoPlus.dll` `94e152bd38a18a88e874e0b1432b4add0ecebcd63bac80d50c38fe37a6e65ff8`, `RecoPlus.Engine.dll` `62cae7db8d3ffe3772af5524e6eb10d5a1070e2dc2829a82a5e8d8e15293d665`. .NET PE inspector: one non-browser embedded resource, zero JS/HTML. Deterministic ZIP SHA256 `484b915057f2fd54252ade911ed8f329a92e20321223a79c172053670da0e7eb`, staged in `plugins/candidates/`, source-provenance and `REBASE_REQUIRED_AFTER_SHA256_VERIFICATION` lock. **Not present in Nix plugin selection.**
-- **Actual DLL offline lifecycle**: JE old → hardened → old → hardened source-pinned ZIPs pass installation, verify and configuration persistence; Reco+ actual two-DLL ZIP passes 2.6 `ci_plugin_runtime.py` install/verify, tamper rejection, disable/reinstall, rollback, config preservation.
-- **Build host**: private .NET SDK `10.0.404` in `/data/workspace/.media-26-build/sdk`, `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, `-maxcpucount:1`, no shared compiler, build trees outside Git. No live HAOS, Nix or Docker touched.
-- **Host checks**: `bash media_stack/local-plugin-ci.sh` → 93 general + 54 JE/Reco experience + 31 subtitle Python tests pass; package/CLR source audit green, syntax/whitespace green. Actual .NET source builds separately completed twice each. Coordinator's JE stop-ship hash/resource mismatch is fixed **at offline artifact level only**.
-- **Outstanding**: genuine Jellyfin 12.4 first boot/restart, script-route denial, JE `/public-config` server JSON + Seerr rights, Reco+ two-user native performance, full Nix SSO image + WebKit, final integration with profiles. No release/staging merge permitted without coordinator review.
+Fresh DawnHA isolated host tests: 93 core + 54 experience + 31 subtitle = 178 PASS; JE+Reco+ offline release audits pass. New binaries built twice each, byte-identical on pinned source, but real exact-head Nix/Docker/Jellyfin/Seerr/WebKit and client acceptance are **not** complete. Reco+ candidate remains unselectable. No deployment, release or live changes.
+
+Rhizome registry does not include retired 2.6 as a logical worker; ISSUE-12 is explicitly 3.0-owned. **No issue claim; no worker identity impersonation.** This branch is frozen after this final handoff push.

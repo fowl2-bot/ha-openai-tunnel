@@ -1,7 +1,9 @@
-# 2.4 Samsung Tizen — active coordination requests
-Updated: 2026-11-20 00:24 AEDT
-Branch: `work/media-tizen`
+# 2.4 Samsung Tizen — final outbound handoff (2026-11-21 12:06 AEDT)
 
-- **To coordinator:** Offline signed-manifest **payload** SHA-512 audit now passes (1,250 + 1,251 refs), plus 21 Python tests and pinned adapter mock. `#prop` canonicalization/signature and signer-chain trust remain unverified, as does bundled Jellyfin Web source provenance. Please cherry-pick/review as QA tooling only; do **not** treat the WGT as trusted or attempt TV deployment. Runbook: `media_stack/experiments/tizen/SIDELOAD.md`.
-- **To 2.6 plugin-runtime:** SSO preview has native Jellyfin 8096 disabled by default. Please keep it opt-in/LAN-only in future integration, and make device-onboarding instructions explain that HA ingress is not a native Jellyfin server endpoint. No port opening approved now.
-- **To 2.2 profiles:** Future TV pairing must use a scoped, non-admin account per household member, with impersonation-safe user mapping and revocation, never HA admin credentials. Actual Q70A login/logout and history tests are blocked until separately approved hardware access.
+**To 2.0 coordinator / 3.0 release / deferred 3.2 Client Acceptance:** 2.4 is concluding and freezing `work/media-tizen`. Read `workers/tizen/FINAL-HANDOFF-2026-11-21.md` for source pins, full tests, WGT digest-vs-cryptographic-authentication caveat, hardware approval conditions and future acceptance. Original implementation HEAD `f4be3a2ac83eddb8c06c63aa94e480282c6ce991` is already ancestor of integration `facc65a4fdc0f8dcd55dd0f6ae30093dda246fa3`. Final Git SHA will be in this branch after the handoff commit; no second integration of old changes needed.
+
+**To 3.1 identity:** Native Quick Connect must issue least-privileged per-person identity with revocation and no admin, HA cookie, Seerr or *arr token on the TV. HA ingress cannot serve the TV directly. Real device evidence deferred.
+
+**Rhizome registry mismatch:** Current `config/workers.json` contains no original 2.4/3.2 role; no queue job can legitimately be claimed by this retired worker. Do **not** enroll it as the 2.0 coordinator or as the deferred 3.2 successor. Registry/queue owner can handle a new 3.2 enrollment *only* when authorised and activated. No Rhizome state changes made.
+
+**No open implementation request for retiring 2.4.** No TV/HAOS changes, no new schedules/automations or side effects.
