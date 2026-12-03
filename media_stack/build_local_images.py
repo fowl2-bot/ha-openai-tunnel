@@ -84,6 +84,9 @@ def build(archive, commit, archive_sha256, runner, output):
         subprocess.run([
             "podman", "--remote=false", "run", "--rm", "--pull=missing",
             "--userns=host", "--user", "0:0",
+            # Nested Nix PID/mount/UTS namespaces require these settings
+            # inside the rootless user namespace. No host-root privileges.
+            "--cap-add=SYS_ADMIN", "--security-opt=unmask=/proc/*",
             "--security-opt=no-new-privileges",
             "--mount", f"type=bind,src={source},dst=/source,ro=true",
             "--mount", f"type=bind,src={artifacts},dst=/output",

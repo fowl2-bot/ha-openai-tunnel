@@ -36,7 +36,15 @@ mounts it read-only, builds both targets using the unchanged lock file,
 and creates the destination only after both images exist. Nix's internal
 sandbox is required (no fallback to unsandboxed builds) inside the
 rootless container; the runner must support nested Linux namespaces.
-A sandboxed minimal derivation passed on jLap with the pinned Nix image.
+The strict minimal sandbox derivation passed on jLap only after adding
+container-scoped SYS_ADMIN (within the rootless user namespace) and
+unmasking /proc for nested PID/mount/UTS namespace setup. These relax
+the outer container's default restrictions; only trusted source is
+supported. No privileged container, host-root capability, host networking,
+host configuration change, or sandbox fallback is used.
+The initial minimal test allowed fallback and was insufficient; the
+full strict retry op-2139-75ynz9 failed the namespace check before these
+two settings were added.
 The initial unsandboxed full build failed the /homeless-shelter purity
 check after dependency resolution (Orch op-2135-v7batz).
 The container is disposable
