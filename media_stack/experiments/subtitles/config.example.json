@@ -1,0 +1,9 @@
+{
+  "subtitle_source": "opensubtitles",
+  "subtitle_languages": ["en"],
+  "subtitle_variants": ["normal", "forced"],
+  "intro_source": "introdb",
+  "allow_cpu_intensive_intro_scan": false,
+  "metadata_plugins": ["tmdb-boxsets"],
+  "refresh_existing_metadata": false
+}

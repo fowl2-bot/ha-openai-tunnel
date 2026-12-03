@@ -1,0 +1,344 @@
+name: Media experience — Jellyfin Enhanced contract
+
+on:
+  pull_request:
+    paths:
+      - 'media_stack/sso/experience/**'
+      - 'docs/media-stack/parallel-2026-11-19/status/experience.md'
+      - '.github/workflows/media-experience-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  adapter-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile every isolated adapter and integration fixture
+        run: python3 -m compileall -q media_stack/sso/experience
+      - name: Validate isolated Seerr configuration and probe controls
+        run: python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -v
+
+  upstream-permissions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Fetch exact reviewed Jellyfin Enhanced version (12.x)
+        uses: actions/checkout@v4
+        with:
+          repository: n00bcodr/Jellyfin-Enhanced
+          ref: 321701aeb2f27eee5d9514a8ec8ce87b90074247
+          persist-credentials: false
+          sparse-checkout: |
+            Jellyfin.Plugin.JellyfinEnhanced
+            tests
+            images
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise real JE 12 server-side per-user Seerr permission logic
+        run: >-
+          dotnet test tests/backend/JE.Tests.csproj
+          --property:JellyfinTarget=jf12
+          -p:RestoreLockedMode=true
+          --filter 'FullyQualifiedName~ApiSeerrTests|FullyQualifiedName~SeerrCsrfHandlerTests'
+          --verbosity normal
+
+  server-only-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch reviewed JE 12.16 source for independent server-only build
+        uses: actions/checkout@v4
+        with:
+          repository: n00bcodr/Jellyfin-Enhanced
+          ref: 321701aeb2f27eee5d9514a8ec8ce87b90074247
+          path: third_party/je
+          persist-credentials: false
+          sparse-checkout: |
+            Jellyfin.Plugin.JellyfinEnhanced
+            tests
+            images
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Fail-closed, exact-source server-only injection patch
+        run: python3 media_stack/sso/experience/patch_je_server_only.py third_party/je
+      - name: Compile server-only build for Jellyfin 12/.NET 10
+        run: >-
+          dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj
+          --configuration Release --property:JellyfinTarget=jf12
+          -p:RestoreLockedMode=true --output "$RUNNER_TEMP/je-server-only"
+      - name: Audit actual compiled assembly resources for embedded browser assets
+        run: >-
+          dotnet run --project media_stack/sso/experience/resource_audit/ResourceAudit.csproj
+          --configuration Release --
+          "$RUNNER_TEMP/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll"
+      - name: Rebuild independently and compare pinned plugin bytes
+        run: |
+          dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj \
+            --configuration Release --property:JellyfinTarget=jf12 \
+            -p:RestoreLockedMode=true --no-incremental \
+            --output "$RUNNER_TEMP/je-server-only-repeat"
+          cmp "$RUNNER_TEMP/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+              "$RUNNER_TEMP/je-server-only-repeat/Jellyfin.Plugin.JellyfinEnhanced.dll"
+      - name: Create reviewable hash and immutable source provenance
+        run: |
+          python3 - <<'PYHASH'
+          import hashlib, json, os
+          from pathlib import Path
+          output = Path(os.environ['RUNNER_TEMP']) / 'je-server-only'
+          assembly = output / 'Jellyfin.Plugin.JellyfinEnhanced.dll'
+          patch = Path('media_stack/sso/experience/patch_je_server_only.py')
+          def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+          digest = sha(assembly)
+          manifest = {'upstream_commit': '321701aeb2f27eee5d9514a8ec8ce87b90074247',
+                      'upstream_version': '12.16.0.0', 'jellyfin_abi': '12.4',
+                      'variant': 'media-stack-server-only-ci-not-production',
+                      'assembly_sha256': digest, 'source_patch_sha256': sha(patch)}
+          (output / 'server-only.provenance.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          (output / 'server-only.sha256').write_text(digest + '  Jellyfin.Plugin.JellyfinEnhanced.dll\n')
+          print('JE 12.16 server-only .NET assembly SHA256:', digest)
+          print('Source patch SHA256:', manifest['source_patch_sha256'])
+          PYHASH
+      - name: Package deterministic source-patched plugin ZIP for offline runtime
+        run: >-
+          python3 media_stack/sso/experience/package_server_only.py
+          --dll "$RUNNER_TEMP/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll"
+          --provenance "$RUNNER_TEMP/je-server-only/server-only.provenance.json"
+          --patch media_stack/sso/experience/patch_je_server_only.py
+          --output "$RUNNER_TEMP/je-server-only"
+      - name: Verify patched Seerr permissions and startup safety tests
+        run: >-
+          dotnet test third_party/je/tests/backend/JE.Tests.csproj
+          --property:JellyfinTarget=jf12 --configuration Release
+          -p:RestoreLockedMode=true
+          --filter 'FullyQualifiedName~ApiSeerrTests|FullyQualifiedName~SeerrCsrfHandlerTests'
+      - name: Save exact CI-built assembly for disposable runtime tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: je-server-only-12.16-test-binary
+          path: |
+            ${{ runner.temp }}/je-server-only/Jellyfin.Plugin.JellyfinEnhanced.dll
+            ${{ runner.temp }}/je-server-only/server-only.sha256
+            ${{ runner.temp }}/je-server-only/server-only.provenance.json
+            ${{ runner.temp }}/je-server-only/jellyfin-enhanced-server-only-12.16.0.0.zip
+            ${{ runner.temp }}/je-server-only/server-only-plugin.lock.json
+          if-no-files-found: error
+          retention-days: 5
+
+  offline-runtime-contract:
+    needs: server-only-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin independently owned 2.6 plugin-runtime code
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/ha-openai-tunnel
+          ref: d52a361365836eb673226e7a3e9a240662f09f96
+          path: third_party/runtime-2-6
+          persist-credentials: false
+          sparse-checkout: |
+            media_stack/plugins/runtime.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: je-server-only-12.16-test-binary
+          path: media_stack/sso/experience/built-plugin
+      - name: Install reviewed server-only ZIP with 2.6 plugin manager, verify rollback
+        run: >-
+          python3 media_stack/sso/experience/ci_plugin_runtime.py
+          --runtime third_party/runtime-2-6/media_stack/plugins/runtime.py
+          --bundle media_stack/sso/experience/built-plugin/server-only-plugin.lock.json
+
+  disposable-binary-load:
+    needs: server-only-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: je-server-only-12.16-test-binary
+          path: media_stack/sso/experience/built-plugin
+      - name: Boot sealed Jellyfin 12.4 + JE server-only, real Seerr 3.5.2, and unsafe upstream control
+        env:
+          JE_SERVER_ONLY_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-plugin/Jellyfin.Plugin.JellyfinEnhanced.dll
+        run: bash media_stack/sso/experience/docker-jellyfin.sh
+
+  recoplus-server-only-build:
+    # Stock Reco+ silently injects JS on Jellyfin Web even with JE disabled.
+    # This research-only patch retains native Suggestions hooks, not Web UI.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exactly pinned Reco+ upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: crocodile13/jellyfin-plugin-recoplus
+          ref: 88570cfa9a2184be4328b2417e4056803849cb1b
+          path: third_party/recoplus
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Remove Reco+ browser injection, public JS and embedded HTML/JS
+        run: python3 media_stack/sso/experience/patch_recoplus_server_only.py third_party/recoplus
+      - name: Build server-only Reco+ plugin and engine for Jellyfin 12.4
+        run: >-
+          dotnet build third_party/recoplus/src/Jellyfin.Plugin.RecoPlus/Jellyfin.Plugin.RecoPlus.csproj
+          --configuration Release --property:JellyfinVersion=12.4.0
+          --output "$RUNNER_TEMP/recoplus-server-only"
+      - name: Audit compiled plugin for any embedded web JavaScript/HTML
+        run: >-
+          dotnet run --project media_stack/sso/experience/resource_audit/ResourceAudit.csproj
+          --configuration Release --
+          "$RUNNER_TEMP/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll"
+      - name: Rebuild both server-only Reco+ assemblies and check byte identity
+        run: |
+          dotnet build third_party/recoplus/src/Jellyfin.Plugin.RecoPlus/Jellyfin.Plugin.RecoPlus.csproj \
+            --configuration Release --property:JellyfinVersion=12.4.0 \
+            --no-incremental --output "$RUNNER_TEMP/recoplus-repeat"
+          cmp "$RUNNER_TEMP/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll" \
+              "$RUNNER_TEMP/recoplus-repeat/Jellyfin.Plugin.RecoPlus.dll"
+          cmp "$RUNNER_TEMP/recoplus-server-only/RecoPlus.Engine.dll" \
+              "$RUNNER_TEMP/recoplus-repeat/RecoPlus.Engine.dll"
+      - name: Record pinned Reco+ patch and two assembly digests
+        run: |
+          python3 - <<'PYPROVENANCE'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'recoplus-server-only'
+          def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          proof = {
+            'upstream_commit': '88570cfa9a2184be4328b2417e4056803849cb1b',
+            'upstream_version': '1.0.42.0', 'jellyfin_abi': '12.4',
+            'variant': 'media-stack-recoplus-server-only-ci-not-production',
+            'plugin_sha256': sha(root / 'Jellyfin.Plugin.RecoPlus.dll'),
+            'engine_sha256': sha(root / 'RecoPlus.Engine.dll'),
+            'source_patch_sha256': sha(Path('media_stack/sso/experience/patch_recoplus_server_only.py')),
+          }
+          (root / 'recoplus-server-only.provenance.json').write_text(json.dumps(proof, indent=2) + '\n')
+          print('Reco+ patched assembly SHA256:', proof['plugin_sha256'])
+          print('Reco+ engine assembly SHA256:', proof['engine_sha256'])
+          PYPROVENANCE
+      - name: Package server-only Reco+ as deterministic offline plugin bundle
+        run: >-
+          python3 media_stack/sso/experience/package_recoplus_server_only.py
+          --plugin "$RUNNER_TEMP/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll"
+          --engine "$RUNNER_TEMP/recoplus-server-only/RecoPlus.Engine.dll"
+          --provenance "$RUNNER_TEMP/recoplus-server-only/recoplus-server-only.provenance.json"
+          --patch media_stack/sso/experience/patch_recoplus_server_only.py
+          --output "$RUNNER_TEMP/recoplus-server-only"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recoplus-server-only-1.0.42-test-binary
+          path: |
+            ${{ runner.temp }}/recoplus-server-only/Jellyfin.Plugin.RecoPlus.dll
+            ${{ runner.temp }}/recoplus-server-only/RecoPlus.Engine.dll
+            ${{ runner.temp }}/recoplus-server-only/recoplus-server-only.provenance.json
+            ${{ runner.temp }}/recoplus-server-only/recoplus-server-only-1.0.42.0.zip
+            ${{ runner.temp }}/recoplus-server-only/recoplus-server-only-plugin.lock.json
+          if-no-files-found: error
+          retention-days: 5
+
+  recoplus-offline-runtime-contract:
+    needs: recoplus-server-only-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin 2.6's independently owned plugin-runtime source
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/ha-openai-tunnel
+          ref: d52a361365836eb673226e7a3e9a240662f09f96
+          path: third_party/runtime-2-6
+          persist-credentials: false
+          sparse-checkout: |
+            media_stack/plugins/runtime.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: recoplus-server-only-1.0.42-test-binary
+          path: media_stack/sso/experience/built-recoplus
+      - name: Validate Reco+ ZIP with 2.6 offline install/verify/tamper/rollback
+        run: >-
+          python3 media_stack/sso/experience/ci_plugin_runtime.py
+          --variant recoplus
+          --runtime third_party/runtime-2-6/media_stack/plugins/runtime.py
+          --bundle media_stack/sso/experience/built-recoplus/recoplus-server-only-plugin.lock.json
+
+  recoplus-disposable-native:
+    needs: recoplus-server-only-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: recoplus-server-only-1.0.42-test-binary
+          path: media_stack/sso/experience/built-recoplus
+      - name: Test pinned native Reco+ 1.0.42 on official Jellyfin 12.4 with no browser injection
+        env:
+          RECO_PLUGIN_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/Jellyfin.Plugin.RecoPlus.dll
+          RECO_ENGINE_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/RecoPlus.Engine.dll
+        run: bash media_stack/sso/experience/docker-recoplus.sh
+
+  recoplus-history-native:
+    # A separate extended test with an *actual* scanned Jellyfin movie library.
+    # Reuses 2.2's proven stdlib synthetic AVI generator; no household media.
+    needs: [recoplus-server-only-build, recoplus-disposable-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned profiles stream's original synthetic AVI generator
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/ha-openai-tunnel
+          ref: ecc2b5a1558f5a1fa6e7bfe4b5715291a0752c17
+          path: third_party/profiles-fixture
+          persist-credentials: false
+          sparse-checkout: |
+            media_stack/sso/create-fixture.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: recoplus-server-only-1.0.42-test-binary
+          path: media_stack/sso/experience/built-recoplus
+      - name: Scan eight original movies, track two watch histories and recompute Reco+ ranks
+        env:
+          RECO_HISTORY_TEST: '1'
+          RECO_AVI_CREATOR: ${{ github.workspace }}/third_party/profiles-fixture/media_stack/sso/create-fixture.py
+          RECO_PLUGIN_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/Jellyfin.Plugin.RecoPlus.dll
+          RECO_ENGINE_DLL: ${{ github.workspace }}/media_stack/sso/experience/built-recoplus/RecoPlus.Engine.dll
+        run: bash media_stack/sso/experience/docker-recoplus.sh
+
+  recoplus-algorithm:
+    # Reco+ is research-only: this job does not add it to the HAOS preview.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Fetch pinned Reco+ algorithm and synthetic test histories
+        uses: actions/checkout@v4
+        with:
+          repository: crocodile13/jellyfin-plugin-recoplus
+          ref: 88570cfa9a2184be4328b2417e4056803849cb1b
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Recompute synthetic golden histories from pinned prototype
+        run: python3 prototype/golden.py tests/RecoPlus.Tests/golden.json
+      - name: Validate Reco+ ranking, history, user separation and parity
+        run: dotnet test tests/RecoPlus.Tests/RecoPlus.Tests.csproj --configuration Release --verbosity normal

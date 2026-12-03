@@ -51,6 +51,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(page.count('data-embedded="true"'), 5)
         self.assertEqual(page.count('class="launch"'), 6)
 
+    def test_bookplayer_onboarding_uses_native_quick_connect_no_admin_token(self):
+        handler = object.__new__(dashboard.Handler)
+        handler.path = "/"
+        handler.client_address = ("172.30.32.2", 12345)
+        handler.headers = {"X-Forwarded-Host": "dawnha.local:8123"}
+        with patch.object(handler, "respond") as reply, \
+             patch("dashboard.available", return_value=True), \
+             patch.dict("dashboard.os.environ", {"MEDIA_STACK_SONARR_INGRESS": "true"}):
+            handler.do_GET()
+        self.assertEqual(reply.call_args.args[0], 200)
+        page = reply.call_args.args[1].decode("utf-8")
+        for expected in ("BookPlayer", "Media Servers", "Audiobooks", "audiobooks",
+                         "Quick Connect", "http://dawnha.local:8096",
+                         "individual household profile", 'href="jellyfin/pair"'):
+            self.assertIn(expected, page)
+        self.assertNotIn("jellyfin.admin-password", page)
+        self.assertNotIn('Token="', page)
+        self.assertNotIn('api_key=', page)
+
     def test_sso_sidebar_reset_is_scoped_to_parent_route_and_cleans_up(self):
         script = dashboard.SSO_SHELL_SCRIPT
         self.assertIn("host.addEventListener('location-changed', onNavigation)", script)

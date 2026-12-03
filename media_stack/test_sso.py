@@ -35,13 +35,62 @@ class QbittorrentSsoConfigTests(unittest.TestCase):
     def test_unexpected_config_and_symlinks_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "config"
-            path.write_text("[Preferences]\nWebUI\\Address=0.0.0.0\n")
+            path.write_text("[Preferences]\nWebUI\\Address=192.0.2.23\n")
             with self.assertRaisesRegex(RuntimeError, "Unexpected"):
                 QBIT.configure(path)
             link = Path(temp) / "symlink"
             link.symlink_to(path)
             with self.assertRaisesRegex(RuntimeError, "Unsafe"):
                 QBIT.configure(link)
+
+    def test_qsettings_restart_normalization_reasserts_loopback_without_touching_secret(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'qBittorrent.conf'
+            path.write_text('[Preferences]\nWebUI\\Address=0.0.0.0\nWebUI\\Port=8080\n'
+                            'WebUI\\LocalHostAuth=false\nWebUI\\CSRFProtection=true\n'
+                            'WebUI\\HostHeaderValidation=true\n'
+                            'WebUI\\Password_PBKDF2=keep-this-hash\n')
+            QBIT.configure(path)
+            # qBittorrent may serialize '*' or omit default-valued entries.
+            original = path.read_text()
+            path.write_text(original.replace('WebUI\\Address=127.0.0.1', 'WebUI\\Address=*')
+                            .replace('WebUI\\Port=8081\n', '')
+                            .replace('WebUI\\CSRFProtection=true\n', ''))
+            QBIT.configure(path)
+            updated = path.read_text()
+            for key, (expected, _) in QBIT.SETTINGS.items():
+                self.assertIn(key + '=' + expected, updated)
+            self.assertIn('keep-this-hash', updated)
+            self.assertNotIn('WebUI\\Address=*', updated)
+            QBIT.configure(path)
+            self.assertEqual(path.read_text(), updated)
+
+    def test_unknown_or_duplicate_binding_fails_closed_with_no_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'qBittorrent.conf'
+            base = ('[Preferences]\nWebUI\\Address=127.0.0.1\n'
+                    'WebUI\\Port=8081\nWebUI\\LocalHostAuth=false\n'
+                    'WebUI\\CSRFProtection=true\nWebUI\\HostHeaderValidation=true\n')
+            path.write_text(base)
+            QBIT.configure(path)
+            for changed in (base.replace('WebUI\\Address=127.0.0.1', 'WebUI\\Address=10.0.0.2'),
+                            base + 'WebUI\\Address=*\n',
+                            base.replace('WebUI\\Port=8081', 'WebUI\\Port=9999')):
+                path.write_text(changed)
+                with self.assertRaises(RuntimeError):
+                    QBIT.configure(path)
+                self.assertEqual(path.read_text(), changed)
+
+    def test_missing_setting_upgrades_legacy_preview_without_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'qBittorrent.conf'
+            path.write_text('[Preferences]\nWebUI\\Address=*\nWebUI\\Port=8080\n')
+            QBIT.configure(path)
+            updated = path.read_text()
+            for key, (expected, _) in QBIT.SETTINGS.items():
+                self.assertIn(key + '=' + expected, updated)
+            QBIT.configure(path)
+            self.assertEqual(path.read_text(), updated)
 
 
 class SeerrNginxRewriteTests(unittest.TestCase):
@@ -86,30 +135,22 @@ class JellyfinDeviceOnboardingTests(unittest.TestCase):
 
     def test_quick_connect_authorizes_viewer_with_supported_header(self):
         from unittest.mock import MagicMock
-        responses = [MagicMock(status=200), MagicMock(status=200)]
-        responses[0].read.return_value = json.dumps({
-            'AccessToken': 'abcdef0123456789abcdef0123456789'}).encode()
-        responses[1].read.return_value = b'true'
+        response = MagicMock(status=200)
+        response.read.return_value = b'true'
         connection = MagicMock()
-        connection.getresponse.side_effect = responses
-        viewer_id = '152ee2b4-29f9-4785-a922-1898d1a7cbe7'
-        with tempfile.TemporaryDirectory() as root:
-            id_file, secret_file = Path(root) / 'viewer-id', Path(root) / 'password'
-            id_file.write_text(viewer_id)
-            secret_file.write_text('a-private-admin-password-1234')
-            with patch.object(self.pair, 'VIEWER_ID', id_file), \
-                 patch.object(self.pair, 'PASSWORD', secret_file), \
-                 patch.object(self.pair.http.client, 'HTTPConnection', return_value=connection):
-                self.assertTrue(self.pair.authorize_viewer('123456'))
-        calls = connection.request.call_args_list
-        self.assertEqual(len(calls), 2)
-        args, kwargs = calls[1]
-        self.assertIn('userId=' + viewer_id, args[1])
-        self.assertEqual(kwargs['headers']['Authorization'],
+        connection.getresponse.return_value = response
+        token = 'abcdef0123456789abcdef0123456789'
+        with patch.object(self.pair.http.client, 'HTTPConnection', return_value=connection):
+            self.assertTrue(self.pair._jellyfin_request(
+                'POST', '/QuickConnect/Authorize?code=123456&userId=152ee2b4',
+                token=token))
+        args, kwargs = connection.request.call_args
+        self.assertIn('userId=152ee2b4', args[1])
+        self.assertEqual(args[3]['Authorization'],
                          'MediaBrowser Client="Media Stack", Device="HA device pairing", '
                          'DeviceId="ha-pairing", Version="1.0", '
                          'Token="abcdef0123456789abcdef0123456789"')
-        self.assertNotIn('X-Emby-Token', kwargs['headers'])
+        self.assertNotIn('X-Emby-Token', args[3])
 
     def test_viewer_is_created_once_without_admin_privileges(self):
         with tempfile.TemporaryDirectory() as root:
@@ -147,6 +188,7 @@ class JellyfinDeviceOnboardingTests(unittest.TestCase):
                 with self.assertRaisesRegex(self.viewer.JellyfinError, 'already exists'):
                     self.viewer.ensure_viewer()
                 managed.write_text(viewer['Id'])
+                managed.chmod(0o600)  # CI runner umask differs from local development.
                 with self.assertRaisesRegex(self.viewer.JellyfinError, 'non-administrator'):
                     self.viewer.ensure_viewer()
 

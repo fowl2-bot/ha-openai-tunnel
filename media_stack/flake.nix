@@ -74,6 +74,45 @@
       radarrRun = arrService "radarr" "${pkgs.radarr}/bin/Radarr";
       prowlarrRun = arrService "prowlarr" (lib.getExe pkgs.prowlarr);
 
+      # Only the isolated preview includes pinned Jellyfin server plugins.
+      # The official catalog's MD5 is not sufficient: fetchurl checks the
+      # recorded SHA256 during Nix build. No network fetch occurs at startup.
+      pluginDefinitions = builtins.fromJSON (builtins.readFile ./plugins/manifest.json);
+      pinnedPluginManifest = pkgs.writeText "media-stack-pinned-jellyfin-plugins.json"
+        (builtins.toJSON (pluginDefinitions // {
+          plugins = map (plugin: plugin // {
+            archive = if plugin.slug == "jellyfin-enhanced" then
+              "${./plugins/vendor/je-server-only-12.16.0.0.zip}"
+            else "${pkgs.fetchurl { inherit (plugin) url; sha256 = plugin.sha256; }}";
+          }) pluginDefinitions.plugins;
+        }));
+      pluginManager = pkgs.writeShellScriptBin "media-stack-plugins" ''
+        exec ${pkgs.python3}/bin/python3 ${./plugins/runtime.py} "$@"
+      '';
+
+      # This opt-in server-only JE build is source-attested. Sealing the
+      # Jellyfin-owned XML happens *before runit*, never after its first HTTP
+      # response. The patched assembly has no browser injection registrations.
+      # 2.3's exact-library onboarding runs with root-only Supervisor
+      # options; no other service receives provider secrets or admin token.
+      subtitleOnboarding = pkgs.writeShellScriptBin "media-stack-subtitle-onboarding" ''
+        exec ${pkgs.python3}/bin/python3 ${./experiments/subtitles/onboarding.py} "$@"
+      '';
+
+      jePreboot = pkgs.writeShellScriptBin "media-stack-je-preboot" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/experience}/preboot.py "$@"
+      '';
+      jeConfigure = pkgs.writeShellScriptBin "media-stack-je-configure" ''
+        exec ${pkgs.python3}/bin/python3 ${./sso/experience}/je_seerr.py \
+          --jellyfin-admin-password-file /data/internal/jellyfin.admin-password \
+          --seerr-key-file /data/internal/seerr.key \
+          --apply-preview
+      '';
+
+      seerrKeySetup = pkgs.writeShellScriptBin "media-stack-seerr-key" ''
+        exec ${pkgs.python3}/bin/python3 ${./plugins/seerr_key.py}
+      '';
+
       jellyfinRun = mkService "jellyfin" ''
         exec ${pkgs.runit}/bin/chpst -u jellyfin:media \
           ${lib.getExe pkgs.jellyfin} \
@@ -155,6 +194,9 @@
       jellyfinViewerSetup = pkgs.writeShellScriptBin "media-stack-jellyfin-viewer" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/jellyfin-viewer.py}
       '';
+      jellyfinBooksSetup = pkgs.writeShellScriptBin "media-stack-jellyfin-books" ''
+        exec ${pkgs.python3}/bin/python3 ${./books/provision.py}
+      '';
       jellyfinBrokerRun = pkgs.writeShellScriptBin "media-stack-run-jellyfin-login" ''
         exec ${pkgs.python3}/bin/python3 ${./sso/jellyfin-login.py}
       '';
@@ -174,10 +216,30 @@
         exec ${pkgs.python3}/bin/python3 ${./overview.py} "$@"
       '';
 
-      launcher = pkgs.writeShellScriptBin "media-stack-start" ''
+      launcher = ssoPrototype: pkgs.writeShellScriptBin "media-stack-start" ''
         set -eu
         umask 0027
         ${bootstrap}/bin/media-stack-bootstrap
+        ${lib.optionalString ssoPrototype ''
+          # Before any Jellyfin plugin starts, reject missing intro allowlists
+          # and malformed credential/metadata options without side effects.
+          ${subtitleOnboarding}/bin/media-stack-subtitle-onboarding --validate-options
+          # Fail closed before starting Jellyfin; only the SSO preview gets
+          # plugin artifacts and their additional Nix store closure.
+          MEDIA_STACK_PLUGIN_BUNDLES=${pinnedPluginManifest} \
+            ${pluginManager}/bin/media-stack-plugins apply
+          if ${pkgs.python3}/bin/python3 ${./plugins/selected.py} jellyfin-enhanced; then
+            # Jellyfin 12 silently restores unsafe defaults on malformed XML.
+            # Never start its process unless the sealed private XML is valid.
+            if [ ! -e /data/jellyfin/plugins/configurations ]; then
+              ${pkgs.coreutils}/bin/install -d -m 0700 -o 2105 -g 2100 \
+                /data/jellyfin/plugins/configurations
+            fi
+            ${jePreboot}/bin/media-stack-je-preboot \
+              /data/jellyfin/plugins/configurations \
+              --apply-preview --verify --owner-uid 2105 --owner-gid 2100
+          fi
+        ''}
         if [ "''${MEDIA_STACK_SSO_PROTOTYPE:-false}" = true ]; then
           ${qbitSsoSetup}/bin/media-stack-qbittorrent-sso
         fi
@@ -237,9 +299,10 @@
           jellyfinRun (if ssoPrototype then qbittorrentSsoRun else qbittorrentRun)
           (if ssoPrototype then seerrSsoRun else seerrRun)
           (if ssoPrototype then dashboardSsoRun else dashboardRun)
-          bootstrap configurator overview launcher
+          bootstrap configurator overview (launcher ssoPrototype)
         ] ++ lib.optionals ssoPrototype [
           pkgs.nginx ssoProxyRun seerrBrokerRun jellyfinBrokerRun jellyfinViewerSetup
+          pluginManager seerrKeySetup jePreboot jeConfigure jellyfinBooksSetup subtitleOnboarding
         ];
 
         extraCommands = ''
@@ -287,7 +350,7 @@
 
         config = {
           Entrypoint = [
-            "${pkgs.tini}/bin/tini" "--" "${launcher}/bin/media-stack-start"
+            "${pkgs.tini}/bin/tini" "--" "${launcher ssoPrototype}/bin/media-stack-start"
           ];
           Env = [
             "TZ=UTC"
@@ -298,7 +361,10 @@
             "SONARR__UPDATE__MECHANISM=external"
             "RADARR__UPDATE__MECHANISM=external"
             "PROWLARR__UPDATE__MECHANISM=external"
-          ] ++ lib.optionals ssoPrototype [ "MEDIA_STACK_SSO_PROTOTYPE=true" ];
+          ] ++ lib.optionals ssoPrototype [
+            "MEDIA_STACK_SSO_PROTOTYPE=true"
+            "MEDIA_STACK_PLUGIN_BUNDLES=${pinnedPluginManifest}"
+          ];
           ExposedPorts = {
             "8099/tcp" = { }; "8096/tcp" = { }; "5055/tcp" = { };
             "8989/tcp" = { }; "7878/tcp" = { }; "9696/tcp" = { };

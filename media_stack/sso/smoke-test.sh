@@ -16,7 +16,20 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$root/data" "$root/media"
-echo '{"auto_configure": false}' > "$root/data/options.json"
+# Always exercise real per-user watch-history isolation, including runners
+# without ffmpeg. The generator uses only Python's standard library.
+mkdir -p "$root/media/movies"
+python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.avi"
+# The launcher deliberately preserves user-provided folders and refuses
+# non-writable media; prepare this test-owned directory with the same
+# root:media(2100)/2775 ownership as a fresh bootstrap creates.
+sudo chown 0:2100 "$root/media/movies"
+sudo chmod 2775 "$root/media/movies"
+echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "open-subtitles"]}' > "$root/data/options.json"
+# The new preboot options gate requires root ownership and mode 0600 before
+# plugin loading. A runner-owned 0644 fixture would fail before Jellyfin starts.
+chmod 0600 "$root/data/options.json"
+sudo chown 0:0 "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
@@ -25,6 +38,22 @@ docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   -p 127.0.0.1:19696:9696 -p 127.0.0.1:18080:8080 \
   -p 127.0.0.1:15055:5055 -p 127.0.0.1:18099:8099 \
   "$image" >/dev/null
+
+# Plugin archive was bundled at Nix build, pinned to Jellyfin 12.4 and applied
+# before runit starts the server. Verify persisted files and exact manifest.
+for attempt in $(seq 1 40); do
+  if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$name" /bin/media-stack-plugins verify
+# Must exist before the first request; Jellyfin silently resets malformed
+# plugin XML to JS-injecting defaults unless the launcher enforces a seal.
+docker exec "$name" /bin/media-stack-je-preboot \
+  /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
+[[ "$(docker exec "$name" cat /data/jellyfin/plugins/media-stack-playback-reporting/meta.json)" == *'"version": "19.0.0.0"'* ]] || {
+  echo 'Pinned plugin metadata missing from persisted volume' >&2; exit 1;
+}
+echo 'Pinned offline Jellyfin plugin installed and verified before service startup'
 
 specs=('sonarr:18989:8990:v3' 'radarr:17878:7879:v3' 'prowlarr:19696:9697:v1')
 for spec in "${specs[@]}"; do
@@ -167,16 +196,49 @@ html="$(client "http://$name:8099/jellyfin/sso")"
 [[ "$html" != *'admin-password'* ]] || { echo 'Jellyfin password leaked in HTML' >&2; exit 1; }
 code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/sso")"
 [[ "$code" == 403 ]] || { echo "Jellyfin non-admin SSO bypass: $code" >&2; exit 1; }
-code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
+code="$(client -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://dawnha.local:8123' \
+    -H 'Content-Type: application/json' -d '{"deviceId":"ha-ci-test-device-123"}' \
+    "http://$name:8099/jellyfin/sso-token")"
 [[ "$code" == 503 ]] || { echo "Unprovisioned Jellyfin must not issue token: $code" >&2; exit 1; }
-code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html")"
-[[ "$code" == 200 ]] || { echo "Jellyfin web path routing failure: $code" >&2; exit 1; }
+# An unprovisioned user must not bypass the HA Web identity broker.
+# Jellyfin plugin assembly initialization can briefly return 502; require
+# native Jellyfin startup before accepting the broker's 401.
+code=''
+for attempt in $(seq 1 75); do
+  code="$(client -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/web/index.html" || true)"
+  [[ "$code" == 401 ]] && break
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
+    echo 'Jellyfin stack exited before Web became ready' >&2
+    docker logs --tail 60 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+    exit 1
+  fi
+  sleep 2
+done
+[[ "$code" == 401 ]] || {
+  echo "Unprovisioned Web UI must reject broker-less access: HTTP $code" >&2
+  exit 1
+}
+# The server-only JE DLL must never inject JS into the HA-shared origin,
+# regardless of plugin XML flags. Check before enabling any web identity.
+docker exec "$name" python3 - <<'PYJEWEB'
+import urllib.request
+with urllib.request.urlopen('http://127.0.0.1:8096/web/index.html', timeout=8) as response:
+    index = response.read(2 * 1024 * 1024).decode('utf-8')
+assert '/JellyfinEnhanced/script' not in index
+assert '/JellyfinEnhanced/bundle.js' not in index
+PYJEWEB
 echo 'Jellyfin web bootstrap guarded by HA admin; no token before initialization'
 
 # The ordinary app's first-run automation must work in the SSO build, too.
 # This tests the entire media stack, not just mocked HA proxy headers.
-docker exec "$name" sh -ec 'printf "{\"auto_configure\": true}\n" >/data/options.json'
+docker exec -i "$name" python3 - <<'PYOPTIONS'
+import json
+from pathlib import Path
+options = {"auto_configure": True, "audiobooks": True,
+           "plugins": ["playback-reporting", "jellyfin-enhanced",
+                       "open-subtitles"]}
+Path("/data/options.json").write_text(json.dumps(options) + "\n")
+PYOPTIONS
 if ! docker exec "$name" /bin/media-stack-configure; then
   echo 'Full automatic provisioning failed under SSO prototype' >&2
   docker logs --tail 90 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig'
@@ -185,14 +247,124 @@ fi
 state="$(docker exec "$name" cat /data/status/provisioning.json)"
 [[ "$state" == *'"complete"'* ]] || { echo "Unexpected provisioning state: $state" >&2; exit 1; }
 echo 'Full six-app first-run provisioning succeeded under HA SSO image'
+# The opt-in Books library is packaged into the actual preview image, not
+# merely tested as a host-side standalone script. Repeat to assert idempotence.
+docker exec "$name" test -d /media/media-stack/audiobooks
+docker exec "$name" /bin/media-stack-jellyfin-books | grep -q 'existing Books library preserved'
+echo 'SSO image Books library created, correctly packaged and idempotent'
 
-auth="$(client -X POST -H 'Content-Type: application/json' \
-  -d '{"deviceId":"ha-ci-test-device-123"}' "http://$name:8099/jellyfin/sso-token")"
-if ! printf '%s' "$auth" | python3 -c 'import json,sys; j=json.load(sys.stdin); assert all(j.get(k) for k in ("AccessToken", "ServerId", "UserId"))'; then
-  echo 'Jellyfin HA SSO native-token exchange failed' >&2
-  exit 1
-fi
-echo 'HA admin can obtain normal Jellyfin client session without password exposure'
+# Key sourced from Seerr's authenticated /settings/main API, not its private
+# settings store. Only root in the container may read the result.
+docker exec -i "$name" python3 - <<'PYSEERR'
+from pathlib import Path
+import stat, urllib.request
+p = Path('/data/internal/seerr.key')
+assert p.is_file() and not p.is_symlink()
+assert stat.S_IMODE(p.stat().st_mode) == 0o600
+key = p.read_text().strip()
+req = urllib.request.Request('http://127.0.0.1:5056/api/v1/settings/main',
+                             headers={'X-Api-Key': key})
+with urllib.request.urlopen(req, timeout=8) as result:
+    assert result.status == 200
+PYSEERR
+echo 'Seerr global API key retrieved using authenticated administrator API and stored privately'
+# JE's global Seerr key is a second privileged copy, kept in Jellyfin-only
+# XML mode 0600. The first response and REST config are script-free.
+docker exec "$name" /bin/media-stack-je-preboot \
+  /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
+docker exec "$name" python3 - <<'PYJECONFIG'
+import json, urllib.request
+from pathlib import Path
+from xml.etree import ElementTree as ET
+root = ET.parse('/data/jellyfin/plugins/configurations/Jellyfin.Plugin.JellyfinEnhanced.xml').getroot()
+assert root.findtext('JellyseerrEnabled') == 'true'
+assert root.findtext('JellyseerrApiKey') == Path('/data/internal/seerr.key').read_text().strip()
+for flag in ('DisableScriptInjectionMiddleware', 'DisableBrandingMiddleware'):
+    assert root.findtext(flag) == 'true'
+assert root.findtext('JellyseerrAutoImportUsers') == 'false'
+req=urllib.request.Request('http://127.0.0.1:8096/JellyfinEnhanced/public-config')
+with urllib.request.urlopen(req, timeout=8) as response:
+    assert response.status == 200
+    assert Path('/data/internal/seerr.key').read_text().strip().encode() not in response.read(1024*1024)
+for path in ('/JellyfinEnhanced/script', '/JellyfinEnhanced/bundle.js',
+             '/JellyfinEnhanced/js/plugin.js', '/JellyfinEnhanced/Configuration/jeAdmin.js'):
+    try:
+        urllib.request.urlopen('http://127.0.0.1:8096' + path, timeout=5)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404, (path, exc.code)
+    else:
+        raise AssertionError('Server-only JE unexpectedly serves browser JS: '+path)
+PYJECONFIG
+echo 'Pinned server-only Jellyfin Enhanced active with sealed, private Seerr configuration'
+
+
+# The HA Web SSO broker must return only an opaque, non-secret marker. It must
+# NOT issue a usable native administrator token into the shared HA origin.
+auth="$(client -X POST -H 'Origin: https://dawnha.local:8123'   -H 'Content-Type: application/json' -d '{"deviceId":"ha-ci-test-device-123"}'   "http://$name:8099/jellyfin/sso-token")"
+printf '%s' "$auth" | python3 -c '
+import json,sys
+j=json.load(sys.stdin)
+assert j["AccessToken"]=="ha-managed-jellyfin-session-v1", "native bearer exposed to HA"
+assert all(j.get(k) for k in ("ServerId", "UserId"))
+'
+echo 'HA Web bootstrap returned only a non-secret ingress marker; never a Jellyfin token'
+
+# Jellyfin must report a loaded (not just unpacked) plugin over its native
+# administrator API. Neither the plugin nor its auth material is served in HA.
+# Native plugin administration is exercised INSIDE the disposable container.
+# Never obtain its token via HA ingress or print it outside the container.
+docker exec -i "$name" python3 - <<'PYPLUGIN'
+import http.client, json
+from pathlib import Path
+password = Path('/data/internal/jellyfin.admin-password').read_text().strip()
+base = ('MediaBrowser Client="Media Stack CI", Device="Plugin check", '
+        'DeviceId="ci-plugin-check", Version="1.0"')
+conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
+payload = json.dumps({'Username':'admin','Pw':password}).encode()
+conn.request('POST','/Users/AuthenticateByName',payload,
+             {'Authorization':base, 'Content-Type':'application/json'})
+response = conn.getresponse()
+assert response.status == 200, 'Jellyfin local plugin-admin login failed'
+token = json.load(response)['AccessToken']
+conn.close()
+conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
+conn.request('GET','/Plugins',headers={'Authorization':base+', Token="'+token+'"'})
+response = conn.getresponse()
+assert response.status == 200, 'Jellyfin plugin API did not accept local admin'
+plugins = json.load(response)
+expected = {'Playback Reporting': '19.0.0.0', 'Jellyfin Enhanced': '12.16.0.0',
+            'Open Subtitles': '25.0.0.0'}
+actual = {p['Name']: p for p in plugins}
+for name, version in expected.items():
+    assert name in actual and actual[name].get('Status') == 'Active', name + ' not Active'
+    assert actual[name].get('Version') == version, name + ' version mismatch'
+conn.close()
+PYPLUGIN
+echo 'Jellyfin 12 native API confirms all four pinned plugin binaries loaded and active'
+
+# The server generates icon scratch files inside its plugin folder; root-owned
+# DLLs must remain protected even though Jellyfin may create temporary PNGs.
+docker exec -i --user 2105:2100 "$name" python3 - <<'PYICON'
+from pathlib import Path
+import os, stat, tempfile
+folder = Path('/data/jellyfin/plugins/media-stack-playback-reporting')
+info = folder.stat()
+assert info.st_uid == 0 and info.st_gid == 2100
+assert stat.S_IMODE(info.st_mode) == 0o1770
+with tempfile.NamedTemporaryFile(prefix='jellyfin-icon-check.', suffix='.png',
+                                 dir=folder, delete=True) as temp:
+    temp.write(b'disposable check')
+dlls = list(folder.glob('*.dll'))
+assert dlls, 'No pinned plugin assembly'
+assert all(dll.stat().st_uid == 0 for dll in dlls)
+try:
+    dlls[0].unlink()
+except PermissionError:
+    pass
+else:
+    raise AssertionError('Jellyfin could replace pinned plugin DLL')
+PYICON
+echo 'Jellyfin may create runtime icon scratch but cannot replace root-owned plugin DLLs'
 
 headers="$(client -D - -o /dev/null "http://$name:8099/seerr/sso")"
 [[ "$headers" == *' 302 '* && "$headers" == *'connect.sid='* ]] || {
@@ -234,22 +406,26 @@ quick_secret="$(printf '%s' "$quick" | python3 -c 'import json,sys; print(json.l
 
 wrong_origin="$(client -X POST -H 'Origin: https://attacker.example' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$wrong_origin" == 403 ]] || { echo 'Cross-origin pairing attempt accepted'; exit 1; }
 unauthorized="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=invalid-csrf-token" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$unauthorized" == 403 ]] || { echo "Invalid pairing CSRF accepted: $unauthorized"; exit 1; }
 paired="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   "http://$name:8099/jellyfin/pair")"
 [[ "$paired" == *'Device authorized'* ]] || { echo 'Jellyfin pairing failed'; exit 1; }
 replayed="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode "csrf=$csrf" --data-urlencode "code=$quick_code" \
+  --data-urlencode "csrf=$csrf" --data-urlencode "action=pair" \
+  --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$replayed" == 403 ]] || { echo 'Pairing token replay accepted'; exit 1; }
 state="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
@@ -265,6 +441,129 @@ authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16
   "http://$name:8096/Users/AuthenticateWithQuickConnect")"
 printf '%s' "$authed" | python3 -c 'import json,sys; d=json.load(sys.stdin); viewer=sys.argv[1].replace("-", "").lower(); assert d.get("AccessToken"); u=d["User"]; assert u["Id"].replace("-", "").lower()==viewer; assert u["Policy"]["IsAdministrator"] is False' "$viewer"
 echo 'Native Jellyfin client redeemed Quick Connect as non-admin Viewer; origin/CSRF/replay checks passed'
+
+# Two separately provisioned non-admin profiles, both paired natively and
+# checked for independent account ID and per-user played status.
+source media_stack/sso/profiles-docker-smoke.sh
+source media_stack/sso/web-sso-docker-smoke.sh
+
+# qBittorrent writes its own preferences on graceful shutdown. The SSO
+# rebind policy must accept the *actual* persisted format without trusting
+# unknown addresses/ports or relaxing authentication checks. Only output
+# these allowlisted non-secret settings to diagnose a reboot regression.
+docker exec -i "$name" python3 - <<'PYQBIT'
+from pathlib import Path
+p=Path('/data/qbittorrent/qBittorrent/config/qBittorrent.conf')
+rows={}
+for line in p.read_text(encoding='utf-8').splitlines():
+    if '=' in line:
+        key, value=line.split('=',1)
+        if key in ('WebUI\\Address','WebUI\\Port','WebUI\\CSRFProtection',
+                   'WebUI\\HostHeaderValidation','WebUI\\LocalHostAuth'):
+            rows[key]=value
+print('qBittorrent pre-restart safe WebUI options: '+repr(rows))
+PYQBIT
+
+# Check integrity after the real Jellyfin process has activated the plugin,
+# not just initial archive unpacking; preserve the plugin-runtime gate.
+if ! docker exec "$name" /bin/media-stack-plugins verify; then
+  echo 'Plugin integrity failed while Jellyfin was running' >&2
+  exit 1
+fi
+
+# Stage an additional explicitly scoped plugin only for the restart leg.
+# It must not boot if enabled without a library allowlist. On the next boot,
+# the installer installs TheIntroDB before Jellyfin starts and the onboarding
+# helper binds only the named TV Shows library by its actual Jellyfin ID.
+docker exec "$name" python3 - <<'PYOPT'
+import json
+from pathlib import Path
+p=Path('/data/options.json')
+opts=json.loads(p.read_text())
+assert opts.get('auto_configure') is True
+opts['plugins'].append('theintrodb')
+opts['intro_libraries']=['TV Shows']
+p.write_text(json.dumps(opts))
+p.chmod(0o600)
+PYOPT
+# A container restart must re-run provisioning; stale 'complete' is not enough.
+before_status_mtime="$(docker exec "$name" python3 -c 'from pathlib import Path; print(Path("/data/status/provisioning.json").stat().st_mtime_ns)')"
+before_seerr_digest="$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')"
+# Retain selected plugins and household profiles on the bind-mounted volume.
+docker restart "$name" >/dev/null
+restart_ready=false
+for attempt in $(seq 1 60); do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
+    echo 'Media stack exited during plugin/profile restart validation' >&2
+    docker inspect -f 'State: ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$name" >&2
+    docker logs --tail 100 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+    exit 1
+  fi
+  if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
+    docker exec "$name" python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8096/System/Info/Public", timeout=2)' >/dev/null 2>&1 && \
+    docker exec "$name" python3 -c 'import json,sys; from pathlib import Path; p=Path("/data/status/provisioning.json"); assert p.stat().st_mtime_ns > int(sys.argv[1]) and json.loads(p.read_text())["status"] == "complete"' "$before_status_mtime" >/dev/null 2>&1; then
+    restart_ready=true
+    break
+  fi
+  sleep 2
+done
+if [[ "$restart_ready" != true ]]; then
+  echo 'Media stack restart did not become ready within 120s' >&2
+  docker inspect -f 'State: ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$name" >&2
+  docker logs --tail 100 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+  exit 1
+fi
+docker exec "$name" /bin/media-stack-plugins verify >/dev/null
+[[ "$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')" == "$before_seerr_digest" ]] || {
+  echo 'Seerr global key changed across restart' >&2; exit 1;
+}
+# A clean restart must preserve the *actual* HA-proxied qBittorrent WebUI
+# without exposing its native backend or accepting a non-admin HA peer.
+qbit_status="$(client -o /dev/null -w '%{http_code}'   "http://$name:8099/qbittorrent/api/v2/app/version")"
+[[ "$qbit_status" == 200 ]] || {
+  echo "qBittorrent ingress did not recover after restart: $qbit_status" >&2; exit 1;
+}
+qbit_nonadmin="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}'   "http://$name:8099/qbittorrent/api/v2/app/version")"
+[[ "$qbit_nonadmin" == 403 ]] || {
+  echo "qBittorrent non-admin ingress bypass after restart: $qbit_nonadmin" >&2; exit 1;
+}
+qbit_direct="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0   --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3   "http://$name:8081/" || true)"
+[[ "$qbit_direct" == 000 ]] || {
+  echo "qBittorrent internal port exposed after restart: $qbit_direct" >&2; exit 1;
+}
+docker exec -i "$name" python3 - <<'PYRESTART'
+from pathlib import Path
+import stat
+p=Path('/data/internal/seerr.key')
+assert p.is_file() and not p.is_symlink()
+assert stat.S_IMODE(p.stat().st_mode)==0o600
+PYRESTART
+# Confirm Jellyfin Enhanced remains unable to inject JavaScript after reboot.
+docker exec "$name" /bin/media-stack-je-preboot   /data/jellyfin/plugins/configurations --verify --owner-uid 2105 --owner-gid 2100
+echo 'Pinned plugins, profiles, sealed JE, secure qBittorrent ingress and private keys survive full restart'
+
+# The newly selected intro segment provider must be loaded AND scoped.
+docker exec "$name" python3 - <<'PYINTRO'
+import json,urllib.request
+from pathlib import Path
+key = Path('/data/internal/jellyfin.admin-password').read_text().strip()
+req=urllib.request.Request('http://127.0.0.1:8096/Users/AuthenticateByName',
+    data=json.dumps({'Username':'admin','Pw':key}).encode(),
+    headers={'Content-Type':'application/json'},method='POST')
+with urllib.request.urlopen(req,timeout=8) as r:
+    token=json.load(r)['AccessToken']
+headers={'Authorization':'MediaBrowser Client="Media Stack CI", Device="Intro Check", DeviceId="intro-check", Version="1.0", Token="'+token+'"'}
+req=urllib.request.Request('http://127.0.0.1:8096/Plugins',headers=headers)
+with urllib.request.urlopen(req,timeout=8) as r:
+    found=[p for p in json.load(r) if p.get('Name')=='TheIntroDB']
+assert len(found)==1 and found[0].get('Status')=='Active'
+req=urllib.request.Request('http://127.0.0.1:8096/Plugins/c9e41b95-63e4-45e2-9db6-b83df21ae5e7/Configuration',headers=headers)
+with urllib.request.urlopen(req,timeout=8) as r:
+    data=json.load(r)
+assert data.get('EnableOnDemandFetch') is False
+assert data.get('EnableAnonymousUsageReporting') is False
+assert len(data.get('SelectedLibraryIds',''))>20
+PYINTRO
 
 if [[ "${RUN_BROWSER_SSO:-false}" == true ]]; then
   mock_conf="$root/mock-ha.conf"

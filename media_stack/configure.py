@@ -41,6 +41,20 @@ def readiness_services():
     return SERVICES
 
 
+def audiobooks_enabled() -> bool:
+    """Never enable new media paths without an explicit, boolean Supervisor opt-in."""
+    if not sso_prototype():
+        return False
+    if not OPTIONS.exists():
+        return False
+    if OPTIONS.is_symlink() or not OPTIONS.is_file():
+        raise ValueError("Unsafe Supervisor options path")
+    option = json.loads(OPTIONS.read_text(encoding="utf-8")).get("audiobooks", False)
+    if type(option) is not bool:
+        raise ValueError("audiobooks option must be boolean")
+    return option
+
+
 def enabled() -> bool:
     env = os.environ.get("MEDIA_STACK_AUTO_CONFIGURE")
     if env is not None:
@@ -158,6 +172,27 @@ def initialize_web_logins() -> None:
         print(f"{name} web UI: {result}", flush=True)
 
 
+
+def ensure_bootstrap_helper(command: str, label: str, *, attempts: int = 5,
+                            args: tuple[str, ...] = ()) -> None:
+    """Retry idempotent local bootstrap when APIs first become responsive.
+
+    Jellyfin may answer /System/Info/Public before authenticated endpoints
+    are ready (503 during its migration/startup phase). A helper returns a
+    nonzero status without publishing secrets; retry only a bounded number
+    of times and leave its existing fail-closed validation unchanged.
+    """
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run([command, *args], timeout=45, check=False)
+        if result.returncode == 0:
+            return
+        if attempt == attempts:
+            raise RuntimeError(f"{label} failed after {attempts} attempts")
+        print(f"{label} unavailable during startup; retrying ({attempt}/{attempts})",
+              file=sys.stderr, flush=True)
+        time.sleep(min(2 * attempt, 8))
+
+
 def main() -> int:
     try:
         should_apply = enabled()
@@ -188,10 +223,40 @@ def main() -> int:
         else:
             # Native TV/mobile Quick Connect must never provision an admin
             # profile. This idempotent step creates a dedicated playback user.
-            viewer = subprocess.run(["/bin/media-stack-jellyfin-viewer"],
-                                    timeout=45, check=False)
-            if viewer.returncode:
-                raise RuntimeError("Jellyfin playback user provisioning failed")
+            ensure_bootstrap_helper("/bin/media-stack-jellyfin-viewer",
+                                    "Jellyfin playback user provisioning")
+            # Obtain Seerr's global key only through its authenticated settings
+            # API, never by scraping or serving its internal settings files.
+            ensure_bootstrap_helper("/bin/media-stack-seerr-key", "Seerr API key provisioning")
+            # No JE browser scripts: this is an authenticated, server-only
+            # Seerr adapter. Read both credentials from root-private files;
+            # never persist or print the transient Jellyfin admin token.
+            plugins = json.loads((DATA / 'options.json').read_text()).get('plugins', [])
+            # Explicit per-library policies only; no broad subtitle/segment
+            # scan or metadata refresh on a freshly adopted library.
+            options = json.loads((DATA / 'options.json').read_text())
+            if any(options.get(key) for key in (
+                    'subtitle_libraries', 'intro_libraries',
+                    'metadata_collections_libraries', 'opensubtitles_username')):
+                ensure_bootstrap_helper('/bin/media-stack-subtitle-onboarding',
+                                        'Opt-in subtitle/intro metadata onboarding', attempts=3, args=('--apply',))
+            if 'jellyfin-enhanced' in plugins:
+                ensure_bootstrap_helper("/bin/media-stack-je-configure",
+                                        "Jellyfin Enhanced server-only Seerr configuration")
+                # Verify that saving the administrative Seerr key preserved
+                # Jellyfin-only XML ownership and preboot safety flags.
+                result = subprocess.run([
+                    "/bin/media-stack-je-preboot", "/data/jellyfin/plugins/configurations",
+                    "--apply-preview", "--verify",
+                    "--owner-uid", "2105", "--owner-gid", "2100"],
+                    timeout=20, check=False)
+                if result.returncode:
+                    raise RuntimeError("Jellyfin Enhanced secret/configuration seal failed")
+            # BookPlayer uses a native Jellyfin Books library, not a separate
+            # service. Create it only on explicit Supervisor opt-in.
+            if audiobooks_enabled():
+                ensure_bootstrap_helper("/bin/media-stack-jellyfin-books",
+                                        "Jellyfin Books library provisioning")
         status("complete")
         print("Media provisioning complete", flush=True)
         return 0

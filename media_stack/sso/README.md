@@ -73,25 +73,86 @@ client credential format and not expose the stored administrator password.
 This prototype has **not** implemented that handoff or per-user identity
 mapping. Do not infer six-app SSO from passing the three Servarr tests.
 
-## Jellyfin Web (experimental, not yet an identity-provider integration)
+## Jellyfin Web (experimental, HA identity-bound without browser bearer)
 
-Jellyfin's native TV/mobile clients still require their normal Jellyfin
-credentials and can connect to the original :8096 port. For the embedded HA
-browser, an ingress-only Unix-socket broker exchanges the *existing* stored
-Jellyfin administrator password for a native Jellyfin Web token via the
-Jellyfin `Users/AuthenticateByName` API. The broker returns only the normal
-user access token to HA's already-authenticated administrator browser. Its
-short bootstrap page stores that native credential in Jellyfin Web's standard
-`jellyfin_credentials` localStorage format, then opens the Jellyfin UI under
-`/jellyfin/web/`. No password is sent to the browser; the Jellyfin backend
-continues its normal authentication for every media request.
+Jellyfin's native TV/mobile apps continue to use their separately authenticated
+port and Quick Connect; HA Web uses a root-owned, *different* session broker.
 
-Caveat: HAOS ingress puts all panels on the same *Home Assistant origin*, so
-Jellyfin's browser bearer token is stored in that origin's localStorage. A
-malicious HA custom panel/integration sharing the origin could access it.
-This is one reason the current code remains **unpublished and experimental**;
-for an eventual hardened release we should prefer a dedicated per-service
-origin with a short-lived audience-bound handoff, especially for Jellyfin.
+- Supervisor's verified `X-Remote-User-Id` is bound to a private, versioned
+  non-administrator Jellyfin identity (`jellyfin.web-users.json`) created only
+  on first Web launch. There is **one Web playback account per HA identity**,
+  independent of native household profiles. Managed names are derived from
+  hashes of HA IDs, not browser-supplied account names. Existing users are
+  never silently adopted or privileged. Admin/disabled/renamed accounts fail closed.
+- The broker obtains native user sessions using Jellyfin Quick Connect:
+  server-side admin authorization specifies the **non-admin Web user ID**;
+  server-side redemption verifies it, then caches the real bearer in root-only
+  process memory. No password or Jellyfin bearer is ever persisted in the
+  browser or account mapping. A legacy-admin `jellyfin_credentials` entry
+  is purged when the new HA login bootstrap runs.
+- Jellyfin Web's localStorage holds only the constant **non-secret** placeholder
+  `ha-managed-jellyfin-session-v1`, allowing it to use upstream's normal
+  credential format. Every Jellyfin browser API request passes through nginx's
+  **internal** `auth_request` check; the broker verifies the current HA
+  identity and returns its non-admin Jellyfin bearer to nginx alone. The proxy
+  overwrites incoming auth headers, strips query auth parameters and blocks
+  native login endpoints. Mutating requests require matching HA Origin.
+  The real token **never leaves server-side nginx/broker/Jellyfin**.
+- HA ingress's trusted peer, authenticated HA identity, and administrator group
+  checks remain intact. No non-admin HA access is granted by this change; the
+  installed HA dashboard remains administrator-only. Server-side Jellyfin
+  sessions are cached for at most one hour and account policy is rechecked
+  every 30 seconds; browser clients can re-open the SSO bootstrap when expired.
+- **Opt-in Web/native identity continuity:** the HA-admin `/jellyfin/pair`
+  form includes a self-only link for a household profile whose root-owned
+  `created_by` is the currently verified HA ID. The private versioned
+  `jellyfin.web-links.json` maps that HA ID to its own opaque managed profile
+  key, not an arbitrary Jellyfin ID. A user cannot claim a different HA
+  user's household profile; the shared Viewer is never offered as a personal
+  Web identity. Linking invalidates the previous browser backend session and
+  re-opening `/jellyfin/sso` signs in as the **same** non-admin Jellyfin user
+  selected for native Quick Connect devices. Watch history, playback resume,
+  favourites and recommendation inputs now follow that user ID. Existing
+  Web-only Jellyfin history is **not** merged automatically, and non-admin HA
+  users still lack access to the administrator-only ingress.
+- **Web account unlink and revocation (2.2):** an HA user who owns an
+  explicitly linked profile can disconnect it through a separate one-use,
+  purpose-bound, same-origin CSRF form. The broker logs out **only** its active
+  Web token with Jellyfin `POST /Sessions/Logout` (expected HTTP 204), then
+  atomically removes the `ha_id -> opaque profile_key` mapping. Native
+  TV/phone Quick Connect tokens, Jellyfin account and watched/resume/favourite
+  records are unchanged. The next HA Web sign-in returns to the preserved
+  Web-only account (if one existed), never silently migrates watch history.
+  Relinking or renewing a Web sign-in revokes its prior Web token too. If
+  Jellyfin logout fails, the HA proxy discards the in-memory session and
+  refuses to switch/unlink the persisted identity until a safe retry.
+  Session expiry or policy failure similarly revokes and fails closed.
+  This uses Jellyfin's documented logout endpoint:
+  https://skmtc.dev/jellyfin/apis/jellyfin-api/docs/Sessions/Logout/post
+- **Caller-supplied user selectors:** nginx forwards the original URI into
+  its private broker `auth_request`, which rejects `/Users/<other user ID>`
+  and `UserId`/`UserIds` query values that differ from the HA-verified playback
+  account. It cannot override the `ha_id` or provide a raw Jellyfin ID to
+  the linking form. Jellyfin still enforces its own API authorization for
+  request bodies and other routes. The check protects the HA Web proxy,
+  **not** the separate native API address.
+- **Revocation after broker restart:** transient Web bearer values were not
+  persisted (by design). If the broker restarts before logout, it cannot
+  individually revoke the abandoned token by value. It no longer serves
+  that token to HA browsers, but a Jellyfin administrator should revoke
+  historical Web devices if a stronger server-side revocation is needed.
+  This is not a blanket logout of all native household devices.
+- **Shared-origin caveat:** another malicious HA-origin script can still make
+  same-origin requests *as the currently signed-in HA user*. This design avoids
+  exposing a reusable privileged/Jellyfin bearer but is **not** script isolation.
+  A separate Jellyfin service origin remains preferable if untrusted scripts
+  need to coexist with Web SSO. Native Jellyfin 8096 remains independently
+  authenticated; the same-origin Web proxy cannot mint a native token for it.
+- Previously issued administrator tokens from older preview releases are **not
+  automatically revoked server-side**. On upgrading an existing preview,
+  restart the browser SSO and revoke historical `HA Browser` sessions
+  from Jellyfin's Devices UI to invalidate previously exposed admin tokens.
+
 
 ## Test matrix / release gate
 

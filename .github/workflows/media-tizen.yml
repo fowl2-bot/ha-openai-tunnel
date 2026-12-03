@@ -1,0 +1,38 @@
+name: Media Tizen offline client contract
+
+on:
+  push:
+    paths:
+      - '.github/workflows/media-tizen.yml'
+      - 'media_stack/experiments/tizen/**'
+  pull_request:
+    paths:
+      - '.github/workflows/media-tizen.yml'
+      - 'media_stack/experiments/tizen/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout own tests
+        uses: actions/checkout@v4
+      - name: Checkout immutable upstream Tizen adapter
+        uses: actions/checkout@v4
+        with:
+          repository: jellyfin/jellyfin-tizen
+          ref: 31408c121e34e73c9f50c4e201c05e95140675df
+          path: upstream-jellyfin-tizen
+          persist-credentials: false
+      - name: Verify upstream revision
+        run: test "$(git -C upstream-jellyfin-tizen rev-parse HEAD)" = 31408c121e34e73c9f50c4e201c05e95140675df
+      - name: Test Tizen native-shell functionality in mock API
+        run: node media_stack/experiments/tizen/verify-shell.cjs upstream-jellyfin-tizen/tizen.js
+      - name: Validate offline staging script syntax
+        run: bash -n media_stack/experiments/tizen/prepare-offline.sh
+      - name: Test offline package inspector and malicious ZIP fixtures
+        run: python3 -W error -m unittest discover -s media_stack/experiments/tizen -p 'test_*.py' -v

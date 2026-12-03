@@ -1,0 +1,79 @@
+name: Media Stack — audited Jellyfin Enhanced server-only package
+
+on:
+  pull_request:
+    paths:
+      - 'media_stack/plugins/**'
+      - 'media_stack/sso/experience/**'
+      - 'media_stack/flake.nix'
+      - 'media_stack/configure.py'
+      - '.github/workflows/media-je-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-attested-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout exact reviewed Jellyfin Enhanced source
+        uses: actions/checkout@v4
+        with:
+          repository: n00bcodr/Jellyfin-Enhanced
+          ref: 321701aeb2f27eee5d9514a8ec8ce87b90074247
+          path: third_party/je
+          persist-credentials: false
+          sparse-checkout: |
+            Jellyfin.Plugin.JellyfinEnhanced
+            tests
+            images
+          sparse-checkout-cone-mode: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Prove the source and patch are approved
+        run: |
+          [[ "$(git -C third_party/je rev-parse HEAD)" == '321701aeb2f27eee5d9514a8ec8ce87b90074247' ]]
+          printf '%s  %s\n' '35392ddd81623dea215c081cbed9a9211868835613544b1517dbcf459fe25309' \
+            media_stack/sso/experience/patch_je_server_only.py | sha256sum -c -
+          python3 media_stack/sso/experience/patch_je_server_only.py third_party/je
+      - name: Compile pinned server-only DLL
+        run: >-
+          dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj
+          --configuration Release --property:JellyfinTarget=jf12
+          -p:RestoreLockedMode=true --output "$RUNNER_TEMP/je-one"
+      - name: Prove independent repeat build is identical
+        run: |
+          dotnet build third_party/je/Jellyfin.Plugin.JellyfinEnhanced/JellyfinEnhanced.csproj \
+            --configuration Release --property:JellyfinTarget=jf12 \
+            -p:RestoreLockedMode=true --no-incremental --output "$RUNNER_TEMP/je-two"
+          cmp "$RUNNER_TEMP/je-one/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+              "$RUNNER_TEMP/je-two/Jellyfin.Plugin.JellyfinEnhanced.dll"
+      - name: Verify committed preview package reproduces byte-for-byte
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          artifact = Path(os.environ['RUNNER_TEMP']) / 'je-one'
+          dll = artifact / 'Jellyfin.Plugin.JellyfinEnhanced.dll'
+          patch = Path('media_stack/sso/experience/patch_je_server_only.py')
+          sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+          (artifact / 'provenance.json').write_text(json.dumps({
+              'variant': 'media-stack-server-only-ci-not-production',
+              'upstream_commit': '321701aeb2f27eee5d9514a8ec8ce87b90074247',
+              'source_patch_sha256': sha(patch),
+              'assembly_sha256': sha(dll),
+          }))
+          PY
+          python3 media_stack/plugins/package_je_server_only.py \
+            --assembly "$RUNNER_TEMP/je-one/Jellyfin.Plugin.JellyfinEnhanced.dll" \
+            --provenance "$RUNNER_TEMP/je-one/provenance.json" \
+            --output media_stack/plugins/vendor/je-server-only-12.16.0.0.zip --verify
+      - name: Require secure configuration and offline plugin-lock regression tests
+        run: |
+          python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -q
+          python3 -m unittest discover -s media_stack -p 'test_*.py' -q
+          python3 -m unittest discover -s media_stack/experiments/subtitles -p 'test_*.py' -q

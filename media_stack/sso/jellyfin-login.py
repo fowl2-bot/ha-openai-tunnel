@@ -2,35 +2,54 @@
 """Jellyfin HA-ingress-only Web session bootstrap (unpublished experiment).
 
 The HA ingress nginx boundary validates the Supervisor peer and admin identity.
-This root-only broker exchanges a stored credential for a native Jellyfin Web
-session. The browser receives only the *normal* Jellyfin bearer token and
-stores it using Jellyfin Web's own credential structure, never the password.
-Jellyfin's original port remains independently authenticated for native apps.
+This root-only broker creates a distinct least-privileged Jellyfin identity
+for each verified HA user and keeps native session tokens ONLY on the server.
+Jellyfin Web sees a non-secret compatibility placeholder. Nginx auth_request
+binds every backend API request to Supervisor's current HA user identity.
+Neither the admin token nor any native Jellyfin bearer enters HA browser storage.
+Native clients use Jellyfin's independently authenticated port and accounts.
 """
 from http.server import BaseHTTPRequestHandler
 import http.client
+import hashlib
 import html
+import fcntl
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import socketserver
 import threading
 import time
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
 
 DATA = Path(os.environ.get('MEDIA_STACK_DATA_DIR', '/data'))
 PASSWORD = DATA / 'internal/jellyfin.admin-password'
 VIEWER_ID = DATA / 'internal/jellyfin.viewer-id'
+PROFILES_FILE = DATA / 'internal/jellyfin.profiles.json'
+WEB_USERS_FILE = DATA / 'internal/jellyfin.web-users.json'
+WEB_LINKS_FILE = DATA / 'internal/jellyfin.web-links.json'
 SOCKET_PATH = Path('/run/media-stack-jellyfin-login.sock')
 INGRESS = re.compile(r'^/api/hassio_ingress/[a-zA-Z0-9_-]{1,128}$')
 DEVICE = re.compile(r'^[a-zA-Z0-9._:-]{8,100}$')
 PAIR_CODE = re.compile(r'^[1-9][0-9]{5}$')
+PROFILE_LABEL = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,30}[A-Za-z0-9])?$')
+PROFILE_KEY = re.compile(r'^p-[0-9a-f]{24}$')
 USER_ID = re.compile(r'^[0-9a-fA-F]{32}$|^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
 PAIR_TOKENS = {}
 PAIR_LOCK = threading.Lock()
 PAIR_TTL = 600
+# An intentionally NON-SECRET Web compatibility marker, NOT a Jellyfin token.
+# It is only meaningful behind Supervisor ingress; auth_request ignores it.
+WEB_PLACEHOLDER = 'ha-managed-jellyfin-session-v1'
+WEB_SESSIONS = {}
+WEB_SESSION_LOCK = threading.RLock()
+WEB_POLICY_RECHECK = 30  # seconds before a disabled/elevated user loses access
+WEB_SESSION_TTL = 3600  # do not keep server-side Jellyfin bearer indefinitely
+WEB_MAX_USERS = 32
 
 HTML = r'''<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -48,6 +67,7 @@ HTML = r'''<!DOCTYPE html><html><head><meta charset="utf-8">
         (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2));
       localStorage.setItem('_deviceId2', device);
     }
+    localStorage.removeItem('jellyfin_credentials');
     const response = await fetch(base + '/sso-token', {
       method: 'POST', credentials: 'same-origin',
       headers: {'Content-Type': 'application/json'},
@@ -58,11 +78,10 @@ HTML = r'''<!DOCTYPE html><html><head><meta charset="utf-8">
     if (!result.AccessToken || !result.ServerId || !result.UserId) {
       throw new Error('Invalid Jellyfin session');
     }
-    let saved = {Servers: []};
-    try { saved = JSON.parse(localStorage.getItem('jellyfin_credentials')) || saved; }
-    catch (_) { /* corrupt previous browser state */ }
-    if (!Array.isArray(saved.Servers)) saved.Servers = [];
-    saved.Servers = saved.Servers.filter(s => s && s.Id !== result.ServerId && s.ManualAddress !== base);
+    // Existing preview builds wrote a REAL Jellyfin administrator token on
+    // this shared HA origin. Purge the old Jellyfin credentials, not HA data.
+    // Do not preserve other stale user/server credentials in this origin.
+    const saved = {Servers: []};
     saved.Servers.push({
       Id: result.ServerId, Name: result.ServerName || 'Jellyfin',
       ManualAddress: base, manualAddressOnly: true, LastConnectionMode: 2,
@@ -79,16 +98,732 @@ HTML = r'''<!DOCTYPE html><html><head><meta charset="utf-8">
 </script></body></html>'''
 
 
-def pair_page(prefix, token=None, message=None, success=False):
-    # No browser credential or admin token ever enters the generated HTML.
+def _read_private(path, *, maximum=32768):
+    """Read an owner-only regular file without following symlinks."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > maximum):
+            raise ValueError('Unsafe protected identity file')
+        content = os.read(fd, maximum + 1)
+        if len(content) > maximum:
+            raise ValueError('Protected identity file too large')
+        return content
+    finally:
+        os.close(fd)
+
+
+def _validate_profiles(raw):
+    if not isinstance(raw, dict) or set(raw) != {'version', 'profiles'} or raw['version'] != 1:
+        raise ValueError('Unknown managed profile state version')
+    profiles = raw['profiles']
+    if not isinstance(profiles, list) or len(profiles) > 16:
+        raise ValueError('Invalid managed profile state')
+    seen_keys, seen_names, seen_ids = set(), set(), set()
+    for profile in profiles:
+        if not isinstance(profile, dict) or set(profile) != {'key', 'name', 'id', 'created_by'}:
+            raise ValueError('Invalid managed profile entry')
+        key, name, uid, creator = (profile[k] for k in ('key', 'name', 'id', 'created_by'))
+        if (not isinstance(key, str) or not PROFILE_KEY.fullmatch(key) or
+                not isinstance(name, str) or not PROFILE_LABEL.fullmatch(name) or
+                not isinstance(uid, str) or not USER_ID.fullmatch(uid) or
+                not isinstance(creator, str) or not 1 <= len(creator) <= 128):
+            raise ValueError('Invalid managed profile entry')
+        if key in seen_keys or name.casefold() in seen_names or uid.lower().replace('-', '') in seen_ids:
+            raise ValueError('Duplicate managed profile entry')
+        seen_keys.add(key)
+        seen_names.add(name.casefold())
+        seen_ids.add(uid.lower().replace('-', ''))
+    return profiles
+
+
+def _load_profiles():
+    try:
+        content = _read_private(PROFILES_FILE)
+    except FileNotFoundError:
+        return []
+    try:
+        data = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Corrupt managed profile state') from exc
+    return _validate_profiles(data)
+
+
+def list_profiles():
+    # The immutable shared Viewer remains a separate backward-compatible
+    # selection. All explicit household profiles are visible to HA admins.
+    return list(_load_profiles())
+
+
+@contextlib.contextmanager
+def _profiles_lock():
+    """Serialize provisioning across broker processes with an owner-only lock."""
+    directory = PROFILES_FILE.parent
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(parent)
+        if (info.st_uid != os.geteuid() or not stat.S_ISDIR(info.st_mode) or
+                info.st_mode & 0o077):
+            raise ValueError('Unsafe managed profile directory')
+        fd = os.open(PROFILES_FILE.name + '.lock',
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                     dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('Unsafe managed profile lock')
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield parent
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
+def _save_profiles(directory_fd, profiles):
+    # Validate before any write. os.replace + fsync makes interrupted writes
+    # recover to either the complete old or complete new state.
+    _validate_profiles({'version': 1, 'profiles': profiles})
+    try:
+        existing = os.open(PROFILES_FILE.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=directory_fd)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            info = os.fstat(existing)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('Unsafe managed profile state destination')
+        finally:
+            os.close(existing)
+    temp_name = '.jellyfin.profiles.' + secrets.token_hex(12) + '.tmp'
+    fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory_fd)
+    try:
+        payload = (json.dumps({'version': 1, 'profiles': profiles},
+                              separators=(',', ':'), ensure_ascii=True) + '\n').encode('ascii')
+        with os.fdopen(fd, 'wb', closefd=True) as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, PROFILES_FILE.name,
+                   src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.fsync(directory_fd)
+    finally:
+        try:
+            os.unlink(temp_name, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+
+
+def _jellyfin_request(method, path, token=None, payload=None, expected=200, device=None):
+    if device is None:
+        auth = ('MediaBrowser Client="Media Stack", Device="HA device pairing", '
+                'DeviceId="ha-pairing", Version="1.0"')
+    else:
+        if not isinstance(device, str) or not DEVICE.fullmatch(device):
+            raise ValueError('Invalid internal Jellyfin Web device')
+        auth = ('MediaBrowser Client="Jellyfin Web", Device="HA Ingress Web", '
+                'DeviceId="' + device + '", Version="12.4.0"')
+    if token:
+        auth += f', Token="{token}"'
+    body = None if payload is None else json.dumps(payload).encode('utf-8')
+    headers = {'Authorization': auth, 'Accept': 'application/json'}
+    if body is not None:
+        headers['Content-Type'] = 'application/json'
+    conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
+    try:
+        conn.request(method, path, body, headers)
+        response = conn.getresponse()
+        content = response.read(128 * 1024 + 1)
+        if response.status != expected or len(content) > 128 * 1024:
+            raise ValueError('Jellyfin local API request failed')
+        return json.loads(content) if content else None
+    except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Jellyfin local API unavailable') from exc
+    finally:
+        conn.close()
+
+
+def _admin_token():
+    password = _read_private(PASSWORD, maximum=1024).decode('utf-8').rstrip('\n')
+    if not 16 <= len(password) <= 512:
+        raise ValueError('Admin credential unavailable')
+    data = _jellyfin_request('POST', '/Users/AuthenticateByName',
+                            payload={'Username': 'admin', 'Pw': password})
+    token = data.get('AccessToken') if isinstance(data, dict) else None
+    if not isinstance(token, str) or len(token) < 20:
+        raise ValueError('Administrator login unavailable')
+    return token
+
+
+def _user_id(value):
+    return isinstance(value, str) and USER_ID.fullmatch(value) is not None
+
+
+def _verified_user(token, user_id):
+    """Never pair until Jellyfin itself confirms current least privilege."""
+    if not _user_id(user_id):
+        raise ValueError('Invalid managed user ID')
+    user = _jellyfin_request('GET', '/Users/' + quote(user_id), token=token)
+    policy = user.get('Policy') if isinstance(user, dict) else None
+    if (not isinstance(policy, dict) or policy.get('IsAdministrator') is not False or
+            policy.get('IsDisabled') is not False or
+            not isinstance(user.get('Id'), str) or
+            user['Id'].lower().replace('-', '') != user_id.lower().replace('-', '')):
+        raise ValueError('Managed playback account no longer has verified non-admin policy')
+    return user
+
+
+def _shared_viewer_id():
+    try:
+        value = _read_private(VIEWER_ID, maximum=128).decode('ascii').strip()
+    except (FileNotFoundError, UnicodeError) as exc:
+        raise ValueError('Shared playback account unavailable') from exc
+    if not _user_id(value):
+        raise ValueError('Invalid shared playback account')
+    return value
+
+
+def _resolve_profile(profile_key, profiles):
+    if profile_key == 'shared':
+        return _shared_viewer_id(), 'Media Stack Viewer'
+    matches = [p for p in profiles if p['key'] == profile_key]
+    if len(matches) != 1:
+        raise ValueError('Unknown managed playback profile')
+    return matches[0]['id'], 'Media Stack - ' + matches[0]['name']
+
+
+def create_profile(label, creator):
+    """Create one Jellyfin non-admin; never adopt an unmanaged name collision."""
+    if not isinstance(label, str) or not PROFILE_LABEL.fullmatch(label):
+        raise ValueError('Profile name must be 1-32 letters, numbers, spaces, dots, underscores or hyphens')
+    if not isinstance(creator, str) or not 1 <= len(creator) <= 128:
+        raise ValueError('Invalid Home Assistant identity')
+    # Name collisions and a single local state transaction are checked under
+    # a process-wide POSIX lock, including any simultaneous provisioning calls.
+    with _profiles_lock() as directory_fd:
+        profiles = _load_profiles()
+        if len(profiles) >= 16:
+            raise ValueError('Household profile limit reached')
+        if any(p['name'].casefold() == label.casefold() for p in profiles):
+            raise ValueError('A profile with this name already exists')
+        jellyfin_name = 'Media Stack - ' + label
+        token = _admin_token()
+        users = _jellyfin_request('GET', '/Users', token=token)
+        if not isinstance(users, list) or any(
+                not isinstance(u, dict) or not isinstance(u.get('Name'), str) for u in users):
+            raise ValueError('Cannot verify Jellyfin user names')
+        if any(u['Name'].casefold() == jellyfin_name.casefold() for u in users):
+            raise ValueError('Jellyfin account name belongs to an unmanaged user')
+        # Jellyfin owns passwords for direct native login. They are generated
+        # only once, never persisted or shown to the HA browser.
+        created = _jellyfin_request(
+            'POST', '/Users/New', token=token,
+            payload={'Name': jellyfin_name, 'Password': secrets.token_urlsafe(36)})
+        user_id = created.get('Id') if isinstance(created, dict) else None
+        if not _user_id(user_id):
+            raise ValueError('Jellyfin did not create a valid managed user')
+        _verified_user(token, user_id)
+        profile = {'key': 'p-' + secrets.token_hex(12), 'name': label,
+                   'id': user_id, 'created_by': creator}
+        _save_profiles(directory_fd, profiles + [profile])
+        return profile
+
+
+def _web_name(ha_id):
+    # Stable account name avoids exposing HA usernames and forbids an HA
+    # attacker from selecting a Jellyfin admin/user by name.
+    return 'Media Stack Web - ' + hashlib.sha256(ha_id.encode('utf-8')).hexdigest()[:24]
+
+
+def _validate_web_users(raw):
+    if (not isinstance(raw, dict) or set(raw) != {'version', 'users'} or
+            raw['version'] != 1 or not isinstance(raw['users'], list) or
+            len(raw['users']) > WEB_MAX_USERS):
+        raise ValueError('Unsupported managed Web identity state')
+    seen_ha, seen_ids = set(), set()
+    for user in raw['users']:
+        if not isinstance(user, dict) or set(user) != {'ha_id', 'id', 'name'}:
+            raise ValueError('Invalid managed Web identity entry')
+        ha_id, uid, name = user['ha_id'], user['id'], user['name']
+        if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in ha_id) or
+                not _user_id(uid) or not isinstance(name, str) or
+                name != _web_name(ha_id)):
+            raise ValueError('Invalid managed Web identity entry')
+        if ha_id in seen_ha or uid.lower().replace('-', '') in seen_ids:
+            raise ValueError('Duplicate managed Web identity')
+        seen_ha.add(ha_id)
+        seen_ids.add(uid.lower().replace('-', ''))
+    return raw['users']
+
+
+def _load_web_users():
+    try:
+        data = json.loads(_read_private(WEB_USERS_FILE))
+    except FileNotFoundError:
+        return []
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Corrupt managed Web identity state') from exc
+    return _validate_web_users(data)
+
+
+def _save_web_users(directory, users):
+    _validate_web_users({'version': 1, 'users': users})
+    # Protect the persisted mapping with identical permissions and atomicity
+    # as the independently-managed native household profile identities.
+    try:
+        fd = os.open(WEB_USERS_FILE.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=directory)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('Unsafe managed Web identity file')
+        finally:
+            os.close(fd)
+    temporary = '.jellyfin.web-users.' + secrets.token_hex(12) + '.tmp'
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write((json.dumps({'version': 1, 'users': users},
+                                     ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, WEB_USERS_FILE.name,
+                   src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+
+def _validate_web_links(raw):
+    if (not isinstance(raw, dict) or set(raw) != {'version', 'links'} or
+            type(raw['version']) is not int or raw['version'] != 1 or
+            not isinstance(raw['links'], list) or len(raw['links']) > WEB_MAX_USERS):
+        raise ValueError('Unsupported Web household link state')
+    seen_ha, seen_keys = set(), set()
+    for entry in raw['links']:
+        if not isinstance(entry, dict) or set(entry) != {'ha_id', 'profile_key'}:
+            raise ValueError('Invalid Web household link')
+        ha_id, key = entry['ha_id'], entry['profile_key']
+        if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in ha_id) or
+                not isinstance(key, str) or not PROFILE_KEY.fullmatch(key) or
+                ha_id in seen_ha or key in seen_keys):
+            raise ValueError('Invalid or duplicate Web household link')
+        seen_ha.add(ha_id)
+        seen_keys.add(key)
+    return raw['links']
+
+
+def _load_web_links():
+    try:
+        payload = _read_private(WEB_LINKS_FILE)
+    except FileNotFoundError:
+        return []
+    try:
+        raw = json.loads(payload)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Corrupt Web household link state') from exc
+    return _validate_web_links(raw)
+
+
+def _save_web_links(directory, links):
+    _validate_web_links({'version': 1, 'links': links})
+    # Same owner-only atomic write pattern as private Web accounts. The file
+    # contains no Jellyfin secrets, passwords, or caller-provided user IDs.
+    try:
+        fd = os.open(WEB_LINKS_FILE.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=directory)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('Unsafe Web household link state')
+        finally:
+            os.close(fd)
+    temporary = '.jellyfin.web-links.' + secrets.token_hex(12) + '.tmp'
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write((json.dumps({'version': 1, 'links': links},
+                                     ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, WEB_LINKS_FILE.name,
+                   src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def _linked_identity(ha_id):
+    """Resolve explicit, creator-owned link; never trust a browser userId.
+
+    An invalid/reassigned profile must fail closed, not silently revert to
+    an older Web-only identity (which might expose different watch history).
+    """
+    links = [x for x in _load_web_links() if x['ha_id'] == ha_id]
+    if not links:
+        return None
+    entry = links[0]
+    profile = next((p for p in _load_profiles() if p['key'] == entry['profile_key']), None)
+    if not profile or profile['created_by'] != ha_id:
+        raise ValueError('Web household link no longer belongs to this HA user')
+    return {'ha_id': ha_id, 'id': profile['id'],
+            'name': 'Media Stack - ' + profile['name']}
+
+
+def _existing_web_identity(ha_id):
+    linked = _linked_identity(ha_id)
+    if linked:
+        return linked
+    return next((u for u in _load_web_users() if u['ha_id'] == ha_id), None)
+
+
+
+def _revoke_web_session(ha_id):
+    """Discard HA's browser authority and revoke ONLY that Jellyfin Web token.
+
+    Must be called under WEB_SESSION_LOCK. The native TV/phone's independent
+    token/device is never touched. On backend failure the HA proxy remains
+    fail-closed; caller sees the failure before changing the persisted link.
+    """
+    previous = WEB_SESSIONS.pop(ha_id, None)
+    if previous is not None:
+        _jellyfin_request('POST', '/Sessions/Logout', token=previous['token'],
+                          device=previous.get('device'), expected=204)
+
+
+def unlink_web_profile(ha_id):
+    """Explicitly disconnect this HA user's Web identity from their devices.
+
+    The next Web SSO returns to the immutable legacy Web-only account, or
+    creates a new Web-only user. Native devices remain signed in and keep all
+    their existing history; neither the link nor unlink migrates watch data.
+    """
+    if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in ha_id)):
+        raise ValueError('Invalid HA identity for Web unlink')
+    with WEB_SESSION_LOCK:
+        with _profiles_lock() as directory:
+            links = _load_web_links()
+            selected = next((x for x in links if x['ha_id'] == ha_id), None)
+            if selected is None:
+                raise ValueError('No household Web link to revoke')
+            # An orphaned or reassigned link must not silently reset state.
+            # Only the original creator may explicitly break this binding.
+            linked = _linked_identity(ha_id)
+            if linked is None:
+                raise ValueError('Web household link no longer valid')
+            _revoke_web_session(ha_id)
+            _save_web_links(directory, [x for x in links if x['ha_id'] != ha_id])
+            return selected['profile_key']
+
+
+def link_web_profile(ha_id, profile_key):
+    """User-initiated, one-to-one link to a profile they themselves created.
+
+    The trusted nginx/HA ingress supplies ha_id. No form field can assign
+    another HA identity or arbitrary Jellyfin account ID. A profile can be
+    paired to other devices but not linked into a different HA user's Web SSO.
+    """
+    if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in ha_id) or
+            not isinstance(profile_key, str) or not PROFILE_KEY.fullmatch(profile_key)):
+        raise ValueError('Invalid Web household profile link')
+    with WEB_SESSION_LOCK:
+        with _profiles_lock() as directory:
+            profiles = _load_profiles()
+            profile = next((p for p in profiles if p['key'] == profile_key), None)
+            if not profile or profile['created_by'] != ha_id:
+                raise ValueError('Cannot link an unowned household profile')
+            links = _load_web_links()
+            if any(link['ha_id'] != ha_id and link['profile_key'] == profile_key for link in links):
+                raise ValueError('Household profile already linked to another HA user')
+            token = _admin_token()
+            actual = _verified_user(token, profile['id'])
+            if actual.get('Name') != 'Media Stack - ' + profile['name']:
+                raise ValueError('Managed household account was renamed')
+            updated = [link for link in links if link['ha_id'] != ha_id]
+            updated.append({'ha_id': ha_id, 'profile_key': profile_key})
+            # No-op linking should not unnecessarily revoke the current Web
+            # session; a real switch logs out only the previous Web token.
+            if updated != links:
+                _revoke_web_session(ha_id)
+                _save_web_links(directory, updated)
+            return profile
+
+
+def _web_identity(ha_id, token):
+    if (not isinstance(ha_id, str) or not 1 <= len(ha_id) <= 128 or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in ha_id)):
+        raise ValueError('Invalid Home Assistant user identity')
+    # Same POSIX process-wide lock as household profile creation; avoids
+    # duplicate users on concurrent browser loads across child threads.
+    with _profiles_lock() as directory:
+        identity = _existing_web_identity(ha_id)
+        if identity is None:
+            users = _load_web_users()
+            if len(users) >= WEB_MAX_USERS:
+                raise ValueError('Maximum managed Web account count reached')
+            name = _web_name(ha_id)
+            existing = _jellyfin_request('GET', '/Users', token=token)
+            if (not isinstance(existing, list) or any(
+                    not isinstance(u, dict) or not isinstance(u.get('Name'), str)
+                    for u in existing)):
+                raise ValueError('Cannot enumerate Jellyfin users')
+            if any(u['Name'].casefold() == name.casefold() for u in existing):
+                raise ValueError('Web playback account name belongs to an unmanaged user')
+            created = _jellyfin_request('POST', '/Users/New', token=token,
+                                       payload={'Name': name,
+                                                'Password': secrets.token_urlsafe(36)})
+            uid = created.get('Id') if isinstance(created, dict) else None
+            if not _user_id(uid):
+                raise ValueError('No valid managed Web account ID was returned')
+            _verified_user(token, uid)
+            identity = {'ha_id': ha_id, 'id': uid, 'name': name}
+            _save_web_users(directory, users + [identity])
+        actual = _verified_user(token, identity['id'])
+        if actual.get('Name') != identity['name']:
+            raise ValueError('Managed Web account renamed')
+        return identity
+
+
+def _web_jellyfin_login(user_id, admin, device):
+    """Acquire a non-admin native session via Jellyfin's own Quick Connect.
+
+    The broker is the trusted *client*, authorizer and redeemer. No reusable
+    user password or Quick Connect code/secret is sent to a browser.
+    """
+    request_device = 'ha-web-' + hashlib.sha256(
+        (user_id + ':' + device).encode('ascii')).hexdigest()[:28]
+    initiated = _jellyfin_request('POST', '/QuickConnect/Initiate', device=request_device)
+    code = initiated.get('Code') if isinstance(initiated, dict) else None
+    secret = initiated.get('Secret') if isinstance(initiated, dict) else None
+    if (not isinstance(code, str) or not PAIR_CODE.fullmatch(code) or
+            not isinstance(secret, str) or not 12 <= len(secret) <= 512):
+        raise ValueError('Jellyfin native Web sign-in unavailable')
+    approved = _jellyfin_request(
+        'POST', f'/QuickConnect/Authorize?code={quote(code)}&userId={quote(user_id)}',
+        token=admin, device=request_device)
+    if approved is not True:
+        raise ValueError('Jellyfin Web sign-in was not approved')
+    signed = _jellyfin_request('POST', '/Users/AuthenticateWithQuickConnect',
+                              payload={'Secret': secret}, device=request_device)
+    if not isinstance(signed, dict):
+        raise ValueError('Jellyfin Web sign-in returned no session')
+    token = signed.get('AccessToken')
+    server_id = signed.get('ServerId')
+    user = signed.get('User') or {}
+    policy = user.get('Policy') if isinstance(user, dict) else None
+    if (not isinstance(token, str) or len(token) < 20 or
+            not isinstance(server_id, str) or not server_id or
+            not isinstance(policy, dict) or policy.get('IsAdministrator') is not False or
+            policy.get('IsDisabled') is not False or
+            not isinstance(user.get('Id'), str) or
+            user['Id'].replace('-', '').lower() != user_id.replace('-', '').lower()):
+        raise ValueError('Unexpected privileged or mismatched Web session')
+    return {'token': token, 'user_id': user_id, 'server_id': server_id,
+            'device': request_device}
+
+
+def new_web_session(ha_id, device):
+    if not isinstance(device, str) or not DEVICE.fullmatch(device):
+        raise ValueError('Invalid Jellyfin browser device ID')
+    # Serialize issuance for a given broker process; credentials remain
+    # in memory rather than HA browser storage or persistent state.
+    with WEB_SESSION_LOCK:
+        admin = _admin_token()
+        identity = _web_identity(ha_id, admin)
+        # Logout the old browser token before creating a new session. Avoid
+        # the same-device Jellyfin login retiring or mixing session records.
+        _revoke_web_session(ha_id)
+        session = _web_jellyfin_login(identity['id'], admin, device)
+        now = time.monotonic()
+        WEB_SESSIONS[ha_id] = dict(session, expires=now + WEB_SESSION_TTL,
+                                   verified=now)
+        return {'AccessToken': WEB_PLACEHOLDER, 'ServerId': session['server_id'],
+                'UserId': session['user_id'], 'ServerName': 'Jellyfin'}
+
+
+
+def _assert_web_request_identity(uri, user_id):
+    """Refuse browser-supplied Jellyfin *user selectors* outside its HA user.
+
+    Jellyfin may legitimately accept a UserId query on recommendations and
+    per-user endpoints; it must always name the account validated by the
+    broker. This is defence in depth, not a replacement for Jellyfin's API
+    policy or the Supervisor ingress admin gate.
+    """
+    if not isinstance(uri, str) or not 1 <= len(uri) <= 4096 or '\r' in uri or '\n' in uri:
+        raise ValueError('Missing or unsafe proxied Jellyfin request')
+    parsed = urlsplit(uri)
+    if parsed.scheme or parsed.netloc or not parsed.path.startswith('/jellyfin/'):
+        raise ValueError('Unexpected proxied Jellyfin path')
+    path = unquote(parsed.path, errors='strict')
+    segments = path.split('/')
+    # On /Users routes, avoid path decoders disagreeing about double-encoded
+    # aliases; elsewhere ordinary Jellyfin media names may contain '%' safely.
+    if len(segments) >= 3 and segments[2].casefold() == 'users' and '%' in path:
+        raise ValueError('Ambiguous Jellyfin user request path')
+    if len(segments) >= 4 and segments[2].casefold() == 'users':
+        selected = segments[3]
+        # /Users/Me and public/auth API paths have no arbitrary user selector.
+        if _user_id(selected) and selected.replace('-', '').casefold() != user_id.replace('-', '').casefold():
+            raise ValueError('Cross-user Jellyfin API path')
+    if parsed.query:
+        if len(parsed.query) > 2048:
+            raise ValueError('Excessive Jellyfin query')
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True,
+                                    strict_parsing=False, max_num_fields=64):
+            if key.casefold() in ('userid', 'user_id', 'userids', 'user_ids'):
+                ids = [v.strip() for v in value.split(',')]
+                if not ids or any(not _user_id(v) or
+                                  v.replace('-', '').casefold() != user_id.replace('-', '').casefold()
+                                  for v in ids):
+                    raise ValueError('Cross-user Jellyfin API query')
+
+
+def backend_web_authorization(ha_id, request_uri=None):
+    """Return sensitive header ONLY to nginx internal auth_request, never JS."""
+    with WEB_SESSION_LOCK:
+        session = WEB_SESSIONS.get(ha_id)
+        now = time.monotonic()
+        if not session:
+            raise ValueError('No active HA-identity-bound Jellyfin Web session')
+        if session['expires'] < now:
+            _revoke_web_session(ha_id)
+            raise ValueError('Expired HA-identity-bound Jellyfin Web session')
+        if now - session['verified'] >= WEB_POLICY_RECHECK:
+            admin = _admin_token()
+            try:
+                identity = _existing_web_identity(ha_id)
+            except (OSError, ValueError):
+                _revoke_web_session(ha_id)
+                raise
+            if not identity or session['user_id'].replace('-', '').lower() != identity['id'].replace('-', '').lower():
+                _revoke_web_session(ha_id)
+                raise ValueError('Managed Web session identity no longer valid')
+            try:
+                user = _verified_user(admin, identity['id'])
+                if user.get('Name') != identity['name']:
+                    raise ValueError('Managed Web session name changed')
+            except (OSError, ValueError):
+                _revoke_web_session(ha_id)
+                raise
+            session['verified'] = now
+        _assert_web_request_identity(request_uri, session['user_id'])
+        # This is used as an internal subrequest response *header*, invisible
+        # to browsers, native Jellyfin clients and other HA network peers.
+        return ('MediaBrowser Client="Jellyfin Web", Device="HA Ingress", '
+                'DeviceId="ha-web-proxy", Version="12.4.0", '
+                'Token="' + session['token'] + '"')
+
+def authorize_viewer(code, profile='shared'):
+    if not isinstance(code, str) or not PAIR_CODE.fullmatch(code):
+        raise ValueError('Invalid Quick Connect code')
+    # The browser supplies an opaque selection key, never a Jellyfin userId.
+    user_id, name = _resolve_profile(profile, list_profiles())
+    token = _admin_token()
+    user = _verified_user(token, user_id)
+    if user.get('Name') != name:
+        raise ValueError('Managed playback account was renamed')
+    # Jellyfin's authorize endpoint permits administrators to specify the
+    # target userId. The native client MUST redeem that identity, not admin.
+    result = _jellyfin_request(
+        'POST', f'/QuickConnect/Authorize?code={quote(code)}&userId={quote(user_id)}',
+        token=token)
+    if not isinstance(result, bool):
+        raise ValueError('Unexpected Jellyfin Quick Connect response')
+    return result
+
+
+def pair_page(prefix, token=None, message=None, success=False, profiles=None,
+              create_token=None, selected='shared', owner=None,
+              web_link_token=None, linked_key=None, unlink_token=None):
     heading = 'Device linked' if success else 'Connect a phone or TV'
+    profiles = profiles or []
+    selections = [('shared', 'Media Stack Viewer (shared history)')] + [
+        (profile['key'], profile['name']) for profile in profiles]
+    options = ''.join(
+        f'<option value="{html.escape(key, quote=True)}"'
+        f'{" selected" if selected == key else ""}>{html.escape(name)}</option>'
+        for key, name in selections
+    )
     form = '' if token is None else f"""
     <form method="post" action="pair" autocomplete="off">
       <input type="hidden" name="csrf" value="{html.escape(token, quote=True)}">
+      <input type="hidden" name="action" value="pair">
+      <label for="profile">Playback profile</label>
+      <select id="profile" name="profile" required>{options}</select>
       <label for="code">Six-digit Quick Connect code</label>
       <input id="code" name="code" type="text" inputmode="numeric"
              pattern="[1-9][0-9]{{5}}" maxlength="6" required autofocus>
       <button type="submit">Connect device</button>
+    </form>"""
+    create = '' if create_token is None else f"""
+    <h2>Add a household profile</h2>
+    <p>Each profile has separate watch history, playback progress, and favourites.
+    This profile can later be selected for any household device.</p>
+    <form method="post" action="pair" autocomplete="off">
+      <input type="hidden" name="csrf" value="{html.escape(create_token, quote=True)}">
+      <input type="hidden" name="action" value="create">
+      <label for="name">Profile name</label>
+      <input id="name" name="name" type="text" maxlength="32" required
+             pattern="[A-Za-z0-9][A-Za-z0-9 _.-]*">
+      <button type="submit">Add profile</button>
+    </form>"""
+    owned = [profile for profile in profiles if owner and profile['created_by'] == owner]
+    owned_options = ''.join(
+        f'<option value="{html.escape(p["key"], quote=True)}"'
+        f'{" selected" if p["key"] == linked_key else ""}>{html.escape(p["name"])}</option>'
+        for p in owned)
+    web_link = '' if not owned or web_link_token is None else f"""
+    <h2>Use my profile in Jellyfin Web</h2>
+    <p>Select a profile you created for yourself and also pair to your own
+    phone or TV. Your Web and native devices will then share Jellyfin watch
+    history, resume position, favourites and recommendation inputs.
+    Existing Web-only history is not automatically merged. This changes only
+    the current authenticated HA user's Web session; other household members
+    cannot select your profile for theirs.</p>
+    <form method="post" action="pair" autocomplete="off">
+      <input type="hidden" name="csrf" value="{html.escape(web_link_token, quote=True)}">
+      <input type="hidden" name="action" value="web-link">
+      <label for="web-profile">My Web playback profile</label>
+      <select id="web-profile" name="profile" required>{owned_options}</select>
+      <button type="submit">Use this profile for my Web session</button>
+    </form>"""
+    unlink = '' if linked_key is None or unlink_token is None else f"""
+    <h2>Disconnect Web profile</h2>
+    <p>Stop sharing watch history and resume position with this profile in
+    HA Web. Your TVs and phones remain linked and retain all their watch data.
+    Your next Web sign-in uses the previous Web-only account, not this profile.</p>
+    <form method="post" action="pair" autocomplete="off">
+      <input type="hidden" name="csrf" value="{html.escape(unlink_token, quote=True)}">
+      <input type="hidden" name="action" value="web-unlink">
+      <button type="submit">Disconnect my Web profile</button>
     </form>"""
     feedback = f'<p role="status">{html.escape(message)}</p>' if message else ''
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -96,93 +831,89 @@ def pair_page(prefix, token=None, message=None, success=False):
     <title>Jellyfin device pairing</title><style>
     body{{max-width:40rem;margin:2rem auto;padding:1rem;background:#121923;
         color:#e9f0f7;font:16px system-ui,sans-serif;line-height:1.6}}
-    input,button{{font:inherit;padding:.65rem;margin:.5rem 0}}
-    input{{width:12rem;max-width:90%;display:block}}
+    input,button,select{{font:inherit;padding:.65rem;margin:.5rem 0}}
+    input,select{{width:18rem;max-width:90%;display:block}}
     button{{display:block;background:#5d8dd4;border:0;border-radius:.4rem;color:#fff}}
-    a{{color:#a9d1ff}}
     </style></head><body><h1>{heading}</h1>
-    <p>Open Jellyfin on the device and select <b>Quick Connect</b>.
-    Enter its code here to sign in as <b>Media Stack Viewer</b>
-    (a non-admin Jellyfin profile).</p>
-    {feedback}{form}
-    <p><small>Codes expire after 10 minutes. Pair only a device you recognise.</small></p>
+    <p>Open Jellyfin on your device and select <b>Quick Connect</b>.
+    Choose the non-admin playback profile and enter the code shown on that device.
+    The default shared profile is <b>Media Stack Viewer</b>.</p>
+    {feedback}{form}{create}{web_link}{unlink}
+    <p><small>Codes expire after 10 minutes. Only pair devices you recognise.
+    All Home Assistant administrators can pair any household profile.</small></p>
     </body></html>""".encode('utf-8')
 
 
-def new_pair_token(user):
+def new_pair_token(user, purpose='pair'):
     now = time.monotonic()
     token = secrets.token_urlsafe(30)
     with PAIR_LOCK:
-        for old, (_, deadline) in list(PAIR_TOKENS.items()):
+        for old, (_, _, deadline) in list(PAIR_TOKENS.items()):
             if deadline < now:
                 del PAIR_TOKENS[old]
         if len(PAIR_TOKENS) >= 128:
-            # Fail closed rather than allowing unbounded pending tokens.
             raise ValueError('Too many concurrent pairing forms')
-        PAIR_TOKENS[token] = (user, now + PAIR_TTL)
+        PAIR_TOKENS[token] = (user, purpose, now + PAIR_TTL)
     return token
 
 
-def consume_pair_token(token, user):
+def consume_pair_token(token, user, purpose='pair'):
     with PAIR_LOCK:
         record = PAIR_TOKENS.pop(token, None)
-    return record is not None and record[0] == user and record[1] > time.monotonic()
-
-
-def authorize_viewer(code):
-    if not PAIR_CODE.fullmatch(code):
-        raise ValueError('Invalid Quick Connect code')
-    if VIEWER_ID.is_symlink() or not VIEWER_ID.is_file():
-        raise ValueError('Playback account not configured')
-    viewer_id = VIEWER_ID.read_text(encoding='ascii').strip()
-    if not USER_ID.fullmatch(viewer_id):
-        raise ValueError('Invalid managed playback identity')
-    password = PASSWORD.read_text(encoding='utf-8').rstrip('\n')
-    if not 16 <= len(password) <= 512:
-        raise ValueError('Admin credential unavailable')
-    header = 'MediaBrowser Client="Media Stack", Device="HA device pairing", DeviceId="ha-pairing", Version="1.0"'
-    conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
-    try:
-        payload = json.dumps({'Username': 'admin', 'Pw': password}).encode('utf-8')
-        conn.request('POST', '/Users/AuthenticateByName', payload,
-                     {'Authorization': header, 'Content-Type': 'application/json'})
-        response = conn.getresponse()
-        body = response.read(128 * 1024)
-        if response.status != 200:
-            raise ValueError('Jellyfin administrator authorization unavailable')
-        admin_token = json.loads(body)['AccessToken']
-        if not isinstance(admin_token, str) or len(admin_token) < 20:
-            raise ValueError('Invalid Jellyfin token')
-        # A Jellyfin administrator can authorize another user by userId.
-        # Never pass the authenticated admin user ID to Quick Connect.
-        path = f'/QuickConnect/Authorize?code={quote(code)}&userId={quote(viewer_id)}'
-        conn.request('POST', path, headers={
-            'Authorization': header + f', Token="{admin_token}"'})
-        response = conn.getresponse()
-        answer = response.read(128 * 1024)
-        if response.status != 200 or answer.strip().lower() != b'true':
-            return False
-        return True
-    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError) as exc:
-        raise ValueError('Jellyfin could not authorize this Quick Connect request') from exc
-    finally:
-        conn.close()
-
+    return (record is not None and record[0] == user and record[1] == purpose
+            and record[2] > time.monotonic())
 
 class Handler(BaseHTTPRequestHandler):
     def check_ingress(self):
         return bool(INGRESS.fullmatch(self.headers.get('X-Ingress-Path', '')))
 
     def do_GET(self):
+        if self.path == '/authorize' and self.check_ingress():
+            user = self.headers.get('X-Media-Ha-User-Id', '')
+            method = self.headers.get('X-Media-Request-Method', '')
+            scheme = self.headers.get('X-Forwarded-Proto', '')
+            host = self.headers.get('X-Forwarded-Host', '')
+            origin = self.headers.get('X-Media-Request-Origin', '')
+            if (not user or len(user) > 128 or
+                    method not in ('GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE') or
+                    scheme not in ('http', 'https') or
+                    not host or '/' in host or '\r' in host or '\n' in host or
+                    (method not in ('GET', 'HEAD', 'OPTIONS') and
+                     origin != f'{scheme}://{host}')):
+                return self.respond(403)
+            try:
+                header = backend_web_authorization(
+                    user, self.headers.get('X-Media-Request-Uri', ''))
+            except (OSError, ValueError, KeyError):
+                return self.respond(401)
+            self.send_response(204)
+            self.send_header('X-Jellyfin-Backend-Authorization', header)
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if self.path == '/pair' and self.check_ingress():
             user = self.headers.get('X-Media-Ha-User-Id', '')
             if not user or len(user) > 128:
                 return self.respond(403)
             try:
-                token = new_pair_token(user)
-            except ValueError:
+                profiles = list_profiles()
+                links = _load_web_links()
+                linked_key = next((link['profile_key'] for link in links
+                                   if link['ha_id'] == user), None)
+                token = new_pair_token(user, 'pair')
+                create = new_pair_token(user, 'create')
+                web_link_token = (new_pair_token(user, 'web-link') if any(
+                    p['created_by'] == user for p in profiles) else None)
+                unlink_token = (new_pair_token(user, 'web-unlink') if linked_key else None)
+            except (OSError, ValueError):
                 return self.respond(503)
-            return self.html_response(pair_page(self.headers['X-Ingress-Path'], token=token))
+            return self.html_response(pair_page(self.headers['X-Ingress-Path'],
+                                               token=token, create_token=create,
+                                               profiles=profiles, owner=user,
+                                               linked_key=linked_key,
+                                               web_link_token=web_link_token,
+                                               unlink_token=unlink_token))
         if self.path != '/entry' or not self.check_ingress():
             return self.respond(403)
         nonce = secrets.token_urlsafe(20)
@@ -210,66 +941,89 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(403)
             try:
                 count = int(self.headers.get('Content-Length', '-1'))
-                if self.headers.get('Content-Type', '').split(';', 1)[0] != 'application/x-www-form-urlencoded' or not 1 <= count <= 256:
+                if (self.headers.get('Content-Type', '').split(';', 1)[0] !=
+                        'application/x-www-form-urlencoded' or not 1 <= count <= 512):
                     return self.respond(400)
                 params = parse_qs(self.rfile.read(count).decode('ascii'), strict_parsing=True,
-                                  max_num_fields=3)
-                token = params.get('csrf', [''])[0]
-                code = params.get('code', [''])[0]
-                if not isinstance(token, str) or not consume_pair_token(token, user):
+                                  max_num_fields=4)
+                purpose = params.get('action', [''])[0]
+                if purpose not in ('pair', 'create', 'web-link', 'web-unlink'):
+                    return self.respond(400)
+                allowed = ({'csrf', 'action', 'profile', 'code'} if purpose == 'pair'
+                           else {'csrf', 'action', 'profile'} if purpose == 'web-link'
+                           else {'csrf', 'action'} if purpose == 'web-unlink'
+                           else {'csrf', 'action', 'name'})
+                if set(params) != allowed or any(len(values) != 1 for values in params.values()):
+                    return self.respond(400)
+                token = params['csrf'][0]
+                if not consume_pair_token(token, user, purpose):
                     return self.respond(403)
-                if not isinstance(code, str) or not PAIR_CODE.fullmatch(code):
+                if purpose == 'web-unlink':
+                    unlink_web_profile(user)
+                    profiles = list_profiles()
+                    return self.html_response(pair_page(
+                        '', token=new_pair_token(user, 'pair'),
+                        create_token=new_pair_token(user, 'create'),
+                        web_link_token=(new_pair_token(user, 'web-link') if any(
+                            p['created_by'] == user for p in profiles) else None),
+                        owner=user, profiles=profiles,
+                        message='Web profile disconnected. Reopen Jellyfin Web to use your separate Web-only account.'))
+                if purpose == 'web-link':
+                    linked = link_web_profile(user, params['profile'][0])
+                    profiles = list_profiles()
+                    return self.html_response(pair_page(
+                        '', token=new_pair_token(user, 'pair'),
+                        create_token=new_pair_token(user, 'create'),
+                        web_link_token=new_pair_token(user, 'web-link'),
+                        owner=user, linked_key=linked['key'],
+                        unlink_token=new_pair_token(user, 'web-unlink'), profiles=profiles,
+                        message='Web profile linked. Open Jellyfin Web again to use the same profile as your devices.'))
+                if purpose == 'create':
+                    profile = create_profile(params['name'][0], user)
+                    profiles = list_profiles()
+                    return self.html_response(pair_page(
+                        '', token=new_pair_token(user, 'pair'),
+                        create_token=new_pair_token(user, 'create'),
+                        profiles=profiles, selected=profile['key'], owner=user,
+                        web_link_token=new_pair_token(user, 'web-link'),
+                        message='Profile created. Pair a device, then use the same profile for your Web session if it is yours.'))
+                code, profile = params['code'][0], params['profile'][0]
+                if not PAIR_CODE.fullmatch(code):
                     return self.html_response(pair_page('', message='Invalid six-digit code'), 400)
-                confirmed = authorize_viewer(code)
+                confirmed = authorize_viewer(code, profile)
                 return self.html_response(pair_page('', success=confirmed,
                     message=('Device authorized. Return to Jellyfin on your phone or TV.'
                              if confirmed else 'Code expired or unrecognized. Request a new code.')),
                     200 if confirmed else 400)
             except (OSError, ValueError, UnicodeError):
-                return self.html_response(pair_page('', message='Could not pair device; try a fresh code.'), 503)
+                return self.html_response(pair_page('', message='Could not complete request; try again.'), 503)
         if self.path != '/token' or not self.check_ingress():
+            return self.respond(403)
+        user = self.headers.get('X-Media-Ha-User-Id', '')
+        scheme = self.headers.get('X-Forwarded-Proto', '')
+        host = self.headers.get('X-Forwarded-Host', '')
+        if (not user or len(user) > 128 or scheme not in ('http', 'https') or
+                not host or '/' in host or '\r' in host or '\n' in host or
+                self.headers.get('Origin', '') != f'{scheme}://{host}'):
             return self.respond(403)
         try:
             count = int(self.headers.get('Content-Length', '-1'))
-            if not 1 <= count <= 256:
+            if (not 1 <= count <= 256 or
+                    self.headers.get('Content-Type', '').split(';', 1)[0] != 'application/json'):
                 return self.respond(400)
             incoming = json.loads(self.rfile.read(count))
-            device = incoming.get('deviceId', '')
-            if not isinstance(device, str) or not DEVICE.fullmatch(device):
+            if not isinstance(incoming, dict) or set(incoming) != {'deviceId'}:
                 return self.respond(400)
-            password = PASSWORD.read_text(encoding='utf-8').rstrip('\n')
-            if not 16 <= len(password) <= 512:
-                return self.respond(503)
-            credentials = json.dumps({'Username': 'admin', 'Pw': password}).encode('utf-8')
-            auth = 'MediaBrowser Client="Jellyfin Web", Device="HA Browser", DeviceId="' + device + '", Version="12.0.0"'
-            conn = http.client.HTTPConnection('127.0.0.1', 8096, timeout=10)
-            try:
-                conn.request('POST', '/Users/AuthenticateByName', credentials,
-                             {'Authorization': auth, 'Content-Type': 'application/json'})
-                response = conn.getresponse()
-                payload = response.read(128 * 1024)
-                if response.status != 200:
-                    return self.respond(503)
-                data = json.loads(payload)
-            finally:
-                conn.close()
-            user = data.get('User') or {}
-            result = {
-                'AccessToken': data.get('AccessToken'),
-                'ServerId': data.get('ServerId'),
-                'UserId': user.get('Id'),
-                'ServerName': 'Jellyfin',
-            }
-            if not all(isinstance(v, str) and v for k, v in result.items() if k != 'ServerName'):
-                return self.respond(503)
-            body = json.dumps(result).encode('utf-8')
+            data = new_web_session(user, incoming['deviceId'])
+            body = json.dumps(data).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'no-store')
+            self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        except (OSError, ValueError, json.JSONDecodeError, http.client.HTTPException):
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError, http.client.HTTPException):
             return self.respond(503)
 
     def html_response(self, body, code=200):
