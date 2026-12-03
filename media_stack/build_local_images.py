@@ -20,7 +20,7 @@ BUILD = """set -eu
 nix --version > /output/nix-version.txt
 for target in mediaImage ssoPrototypeImage; do
     nix build --no-update-lock-file --no-write-lock-file \
-      --option sandbox false --option build-users-group "" \
+      --option sandbox true --option sandbox-fallback false --option build-users-group "" \
       --max-jobs 1 --cores 2 --out-link /tmp/"$target" \
       "path:/source/media_stack#$target"
     case "$target" in

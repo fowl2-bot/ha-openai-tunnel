@@ -34,8 +34,12 @@ requires a digest rather than a floating tag.
 The command extracts only the media tree into a temporary directory,
 mounts it read-only, builds both targets using the unchanged lock file,
 and creates the destination only after both images exist. Nix's internal
-sandbox is disabled **inside the rootless container**; this is not an
-OS sandbox for untrusted build definitions. The container is disposable
+sandbox is required (no fallback to unsandboxed builds) inside the
+rootless container; the runner must support nested Linux namespaces.
+A sandboxed minimal derivation passed on jLap with the pinned Nix image.
+The initial unsandboxed full build failed the /homeless-shelter purity
+check after dependency resolution (Orch op-2135-v7batz).
+The container is disposable
 and its Nix store is not retained; initial cache downloads/builds can be
 large. The output contains two archives, Nix version and BUILD-MANIFEST.json
 with the Git commit, source/lock/runner pins and image digests. It does

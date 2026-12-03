@@ -48,6 +48,8 @@ class BuildDriverTests(unittest.TestCase):
         self.assertNotIn("--network=host", args)
         self.assertIn("--no-update-lock-file", args[-1])
         self.assertIn("--no-write-lock-file", args[-1])
+        self.assertIn("--option sandbox true", args[-1])
+        self.assertIn("--option sandbox-fallback false", args[-1])
         source_arg = next(x for x in args if x.endswith("dst=/source,ro=true"))
         source = Path(source_arg.split("src=", 1)[1].split(",dst=", 1)[0])
         self.assertEqual((source / "media_stack/flake.lock").read_bytes(), b"lock")
