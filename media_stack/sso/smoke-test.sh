@@ -16,14 +16,6 @@ diagnose_stopped_container() {
   printf 'Container stopped: exit=%s oom=%s; raw error and logs suppressed to prevent credential disclosure\n' \
     "$exit_code" "$oom_killed" >&2
 }
-diagnostic_dump_logs() {
-  if [[ "${SMOKE_DUMP_LOGS:-0}" == 1 ]]; then
-    echo 'SMOKE_DUMP_LOGS=1 explicitly enables unsanitized container logs' >&2
-    docker logs --tail "${1:-60}" "$name" >&2 || true
-  else
-    echo 'Container logs suppressed to prevent credential disclosure' >&2
-  fi
-}
 cleanup() {
   if docker inspect "$name" >/dev/null 2>&1; then
     diagnose_stopped_container || true
@@ -262,7 +254,7 @@ Path("/data/options.json").write_text(json.dumps(options) + "\n")
 PYOPTIONS
 if ! docker exec "$name" /bin/media-stack-configure; then
   echo 'Full automatic provisioning failed under SSO prototype' >&2
-  diagnostic_dump_logs 90
+  echo 'Container logs suppressed to prevent credential disclosure' >&2
   exit 1
 fi
 state="$(docker exec "$name" cat /data/status/provisioning.json)"
