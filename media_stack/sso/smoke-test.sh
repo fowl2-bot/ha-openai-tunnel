@@ -7,7 +7,19 @@ root="$(mktemp -d)"
 name="sso-media-$$"
 mock="sso-ha-$$"
 net="sso-bridge-$$"
+diagnose_stopped_container() {
+  local running exit_code oom_killed
+  running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || true)"
+  [[ "$running" == true ]] && return 0
+  exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$name" 2>/dev/null || true)"
+  oom_killed="$(docker inspect -f '{{.State.OOMKilled}}' "$name" 2>/dev/null || true)"
+  printf 'Container stopped: exit=%s oom=%s; raw error and logs suppressed to prevent credential disclosure\n' \
+    "$exit_code" "$oom_killed" >&2
+}
 cleanup() {
+  if docker inspect "$name" >/dev/null 2>&1; then
+    diagnose_stopped_container || true
+  fi
   docker rm -f "$mock" >/dev/null 2>&1 || true
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
@@ -62,7 +74,7 @@ for spec in "${specs[@]}"; do
   code=''
   for attempt in $(seq 1 90); do
     if ! docker inspect -f '{{.State.Running}}' "$name" | grep -qx true; then
-      docker logs "$name" 2>&1 | tail -80
+      diagnose_stopped_container
       echo 'Prototype exited during startup' >&2
       exit 1
     fi
@@ -496,8 +508,7 @@ restart_ready=false
 for attempt in $(seq 1 60); do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
     echo 'Media stack exited during plugin/profile restart validation' >&2
-    docker inspect -f 'State: ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$name" >&2
-    docker logs --tail 100 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+    diagnose_stopped_container
     exit 1
   fi
   if docker exec "$name" /bin/media-stack-plugins verify >/dev/null 2>&1 && \
@@ -510,8 +521,7 @@ for attempt in $(seq 1 60); do
 done
 if [[ "$restart_ready" != true ]]; then
   echo 'Media stack restart did not become ready within 120s' >&2
-  docker inspect -f 'State: ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$name" >&2
-  docker logs --tail 100 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token)[=: ][^[:space:]]+/\1=[redacted]/Ig' >&2
+  diagnose_stopped_container
   exit 1
 fi
 docker exec "$name" /bin/media-stack-plugins verify >/dev/null
