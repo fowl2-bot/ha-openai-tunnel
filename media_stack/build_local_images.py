@@ -36,7 +36,7 @@ def digest(file):
     return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def build(archive, commit, archive_sha256, runner, output):
+def build(archive, commit, archive_sha256, runner, output, no_cache=False):
     if not SHA.fullmatch(commit) or not DIGEST.fullmatch(archive_sha256):
         raise ValueError("Exact commit and SHA256 are required")
     if not RUNNER.fullmatch(runner):
@@ -81,6 +81,10 @@ def build(archive, commit, archive_sha256, runner, output):
             lock_sha = digest(stream)
         if not (source / "media_stack" / "flake.nix").is_file():
             raise ValueError("Missing flake")
+        # A named volume copies the base image's initial /nix on first use.
+        # Pin to the full runner digest to avoid Nix DB/profile version drift.
+        volume = None if no_cache else "media-nix-" + runner.rsplit(":", 1)[1]
+        cache_args = [] if volume is None else ["--volume", f"{volume}:/nix"]
         subprocess.run([
             "podman", "--remote=false", "run", "--rm", "--pull=missing",
             "--userns=host", "--user", "0:0",
@@ -88,6 +92,7 @@ def build(archive, commit, archive_sha256, runner, output):
             # inside the rootless user namespace. No host-root privileges.
             "--cap-add=SYS_ADMIN", "--security-opt=unmask=/proc/*",
             "--security-opt=no-new-privileges",
+            *cache_args,
             "--mount", f"type=bind,src={source},dst=/source,ro=true",
             "--mount", f"type=bind,src={artifacts},dst=/output",
             "--env", "NIX_CONFIG=experimental-features = nix-command flakes",
@@ -101,6 +106,7 @@ def build(archive, commit, archive_sha256, runner, output):
             "source_archive_sha256": archive_sha256,
             "flake_lock_sha256": lock_sha,
             "runner": runner,
+            "nix_cache_volume": volume,
             "nix_version": (artifacts / "nix-version.txt").read_text().strip(),
             "images": {},
             "installed": False,
@@ -128,6 +134,7 @@ def main():
     parser.add_argument("--archive-sha256", required=True)
     parser.add_argument("--runner", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--no-cache", action="store_true", help="Use a disposable Nix store")
     print(json.dumps(build(**vars(parser.parse_args())), indent=2))
 
 

@@ -65,6 +65,7 @@ class BuildDriverTests(unittest.TestCase):
     def test_two_outputs_with_manifest(self):
         with patch.object(driver.subprocess, "run", side_effect=self.fake_run):
             manifest = self.build()
+        self.assertEqual(manifest["nix_cache_volume"], "media-nix-" + "b" * 64)
         self.assertFalse(manifest["installed"])
         self.assertFalse(manifest["smoke_tested"])
         self.assertEqual(set(manifest["images"]), set(driver.OUTPUTS))
@@ -72,6 +73,17 @@ class BuildDriverTests(unittest.TestCase):
         for entry in manifest["images"].values():
             self.assertEqual(hashlib.sha256((self.output / entry["file"]).read_bytes()).hexdigest(),
                              entry["sha256"])
+
+    def test_cold_build_opt_out(self):
+        with patch.object(driver.subprocess, "run", side_effect=self.fake_run) as run:
+            manifest = self.build(no_cache=True)
+        self.assertIsNone(manifest["nix_cache_volume"])
+        self.assertNotIn("--volume", run.call_args.args[0])
+
+    def test_persistent_volume_pinned_to_runner(self):
+        with patch.object(driver.subprocess, "run", side_effect=self.fake_run) as run:
+            self.build()
+        self.assertIn("media-nix-" + "b" * 64 + ":/nix", run.call_args.args[0])
 
     def test_invalid_inputs_no_build(self):
         with patch.object(driver.subprocess, "run") as run:

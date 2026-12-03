@@ -1,0 +1,25 @@
+name: Nix SSH Cache
+version: "0.0.1"
+slug: nix_cache
+description: Private shared Nix store for trusted build machines
+arch:
+  - amd64
+stage: experimental
+startup: application
+boot: manual
+init: false
+backup: cold
+ports:
+  2222/tcp: null
+ports_description:
+  2222/tcp: Nix SSH store (keep disabled until tailnet-only routing verified)
+options:
+  read_keys: []
+  publisher_keys: []
+  min_free_gib: 15
+schema:
+  read_keys:
+    - str
+  publisher_keys:
+    - str
+  min_free_gib: int(5,100)

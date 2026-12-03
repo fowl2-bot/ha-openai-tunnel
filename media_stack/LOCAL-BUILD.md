@@ -47,9 +47,12 @@ full strict retry op-2139-75ynz9 failed the namespace check before these
 two settings were added.
 The initial unsandboxed full build failed the /homeless-shelter purity
 check after dependency resolution (Orch op-2135-v7batz).
-The container is disposable
-and its Nix store is not retained; initial cache downloads/builds can be
-large. The output contains two archives, Nix version and BUILD-MANIFEST.json
+The container is disposable but its Nix store persists in a named
+Podman volume keyed by the full pinned runner digest. Reserve the runner
+before use; use --no-cache for an independent cold build. First-time
+downloads can be large. Inspect volume usage with podman system df -v;
+never prune shared volumes blindly. The separate nix_cache app provides
+optional shared SSH store access (see its README). The output contains two archives, Nix version and BUILD-MANIFEST.json
 with the Git commit, source/lock/runner pins and image digests. It does
 not import images or modify any existing container tags.
 
