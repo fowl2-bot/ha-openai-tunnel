@@ -1,23 +1,26 @@
 """Host-only negative tests for obsolete, unactivated Seerr 3.0 runner."""
+import os
 import pathlib
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from je_seerr import ExperienceError
 import real_seerr
 
 
 class RetiredNativeSeerrRunnerTests(unittest.TestCase):
-    def test_main_fails_before_any_backend_http_or_import_even_disposable(self):
-        # The module no longer imports HTTP, file readers, auth or Seerr
-        # provisioning functions at all; even an explicit disposable flag
-        # cannot resurrect the obsolete account-import logic.
-        self.assertFalse(hasattr(real_seerr, 'request'))
-        self.assertFalse(hasattr(real_seerr, 'link_profiles'))
-        self.assertFalse(hasattr(real_seerr, 'private_secret'))
-        with self.assertRaisesRegex(ExperienceError, 'RETIRED'):
-            real_seerr.main(pathlib.Path('/does-not-exist'))
+    def test_replacement_native_runner_requires_disposable_opt_in(self):
+        # The 3.1 native runner replaces the retired 3.0 entrypoint.
+        # Without explicit opt-in, refuse before reading credentials or HTTP.
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(real_seerr, 'private_secret') as secret, \
+                patch.object(real_seerr, 'request') as request:
+            with self.assertRaisesRegex(ExperienceError, 'disposable-only'):
+                real_seerr.main(pathlib.Path('/does-not-exist'))
+            secret.assert_not_called()
+            request.assert_not_called()
 
     def test_legacy_profile_apply_cli_refuses_before_reading_secrets(self):
         runner = pathlib.Path(real_seerr.__file__).with_name('profile_seerr.py')
@@ -43,9 +46,11 @@ class RetiredNativeSeerrRunnerTests(unittest.TestCase):
         runner = pathlib.Path(real_seerr.__file__).resolve()
         result = subprocess.run([sys.executable, '-B', str(runner),
                                  '/intentionally-absent-private-fixture'],
+                                env={k: v for k, v in os.environ.items()
+                                     if k != 'MEDIA_EXPERIENCE_DISPOSABLE'},
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('RETIRED', result.stderr)
+        self.assertIn('disposable-only', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
 

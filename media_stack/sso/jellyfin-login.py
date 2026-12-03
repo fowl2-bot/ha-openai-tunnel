@@ -9,6 +9,7 @@ binds every backend API request to Supervisor's current HA user identity.
 Neither the admin token nor any native Jellyfin bearer enters HA browser storage.
 Native clients use Jellyfin's independently authenticated port and accounts.
 """
+import argparse
 from http.server import BaseHTTPRequestHandler
 import http.client
 import hashlib
@@ -22,6 +23,7 @@ import re
 import secrets
 import stat
 import socketserver
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
@@ -30,6 +32,8 @@ DATA = Path(os.environ.get('MEDIA_STACK_DATA_DIR', '/data'))
 PASSWORD = DATA / 'internal/jellyfin.admin-password'
 VIEWER_ID = DATA / 'internal/jellyfin.viewer-id'
 PROFILES_FILE = DATA / 'internal/jellyfin.profiles.json'
+PROFILE_CREATE_OPS_FILE = DATA / 'internal/jellyfin.profile-creates.json'
+PROFILE_CREATE_AUDIT_FILE = DATA / 'internal/jellyfin.profile-create-recovery.log'
 WEB_USERS_FILE = DATA / 'internal/jellyfin.web-users.json'
 WEB_LINKS_FILE = DATA / 'internal/jellyfin.web-links.json'
 SOCKET_PATH = Path('/run/media-stack-jellyfin-login.sock')
@@ -38,6 +42,7 @@ DEVICE = re.compile(r'^[a-zA-Z0-9._:-]{8,100}$')
 PAIR_CODE = re.compile(r'^[1-9][0-9]{5}$')
 PROFILE_LABEL = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,30}[A-Za-z0-9])?$')
 PROFILE_KEY = re.compile(r'^p-[0-9a-f]{24}$')
+PROFILE_CREATE_OPERATION = re.compile(r'^[A-Za-z0-9_-]{32,128}$')
 USER_ID = re.compile(r'^[0-9a-fA-F]{32}$|^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
 PAIR_TOKENS = {}
 PAIR_LOCK = threading.Lock()
@@ -298,41 +303,381 @@ def _resolve_profile(profile_key, profiles):
     return matches[0]['id'], 'Media Stack - ' + matches[0]['name']
 
 
-def create_profile(label, creator):
-    """Create one Jellyfin non-admin; never adopt an unmanaged name collision."""
+def _validate_create_operations(data):
+    """Strict durable create journal; v1 loads as pending, v2 has tombstones.
+
+    Retired operations retain their key and token forever. Their name and
+    capacity reservation are released, but the original operation may never
+    be reused even if a new account subsequently takes the same name.
+    """
+    if (not isinstance(data, dict) or type(data.get('version')) is not int or
+            data['version'] not in (1, 2) or
+            set(data) != {'version', 'operations'} or
+            not isinstance(data['operations'], list) or
+            len(data['operations']) > 64):
+        raise ValueError('Unsupported profile creation operation state')
+    seen_ops, seen_keys, seen_names, seen_ids = set(), set(), set(), set()
+    normalised = []
+    for item in data['operations']:
+        if (not isinstance(item, dict) or
+                set(item) != ({'operation', 'name', 'created_by', 'key', 'id'}
+                              if data['version'] == 1 else
+                              {'operation', 'name', 'created_by', 'key', 'id', 'state'})):
+            raise ValueError('Invalid profile creation record')
+        entry = dict(item)
+        if data['version'] == 1:
+            entry['state'] = 'pending'
+        op, name, creator, key, uid, state = (entry[field] for field in (
+            'operation', 'name', 'created_by', 'key', 'id', 'state'))
+        if (not isinstance(op, str) or not PROFILE_CREATE_OPERATION.fullmatch(op) or
+                not isinstance(name, str) or not PROFILE_LABEL.fullmatch(name) or
+                not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+                any(ord(c) < 32 or ord(c) == 127 for c in creator) or
+                not isinstance(key, str) or not PROFILE_KEY.fullmatch(key) or
+                (uid is not None and not _user_id(uid)) or
+                state not in ('pending', 'retired') or
+                (state == 'retired' and uid is not None)):
+            raise ValueError('Invalid profile creation record')
+        normalized_name = name.casefold()
+        normalized_uid = uid.lower().replace('-', '') if uid else None
+        if (op in seen_ops or key in seen_keys or
+                (state == 'pending' and normalized_name in seen_names) or
+                (normalized_uid is not None and normalized_uid in seen_ids)):
+            raise ValueError('Duplicate profile creation record')
+        seen_ops.add(op)
+        seen_keys.add(key)
+        if state == 'pending':
+            seen_names.add(normalized_name)
+        if normalized_uid is not None:
+            seen_ids.add(normalized_uid)
+        normalised.append(entry)
+    return normalised
+
+
+def _load_create_operations():
+    try:
+        content = _read_private(PROFILE_CREATE_OPS_FILE, maximum=65536)
+    except FileNotFoundError:
+        return []
+    try:
+        data = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Corrupt profile creation operation state') from exc
+    return _validate_create_operations(data)
+
+
+def _save_create_operations(directory_fd, operations):
+    """Durable intent *before* Jellyfin create; durable UID before registry."""
+    operations = _validate_create_operations({'version': 2, 'operations': operations})
+    name = PROFILE_CREATE_OPS_FILE.name
+    try:
+        existing = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=directory_fd)
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            info = os.fstat(existing)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('Unsafe create operation destination')
+        finally:
+            os.close(existing)
+    temp_name = '.jellyfin.create-' + secrets.token_hex(12) + '.tmp'
+    fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory_fd)
+    try:
+        raw = (json.dumps({'version': 2, 'operations': operations},
+                          separators=(',', ':'), ensure_ascii=True) + '\n').encode('ascii')
+        with os.fdopen(fd, 'wb', closefd=True) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.fsync(directory_fd)
+    finally:
+        try:
+            os.unlink(temp_name, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+
+
+def create_profile(label, creator, operation=None):
+    """Idempotent creator-bound native profile create, with durable fail-closed intent.
+
+    A lost native create response leaves an intent without a UID. NEVER
+    automatically create again or adopt by name. Only an administrator
+    may reconcile that ambiguous operation using verified native evidence.
+    """
     if not isinstance(label, str) or not PROFILE_LABEL.fullmatch(label):
         raise ValueError('Profile name must be 1-32 letters, numbers, spaces, dots, underscores or hyphens')
-    if not isinstance(creator, str) or not 1 <= len(creator) <= 128:
+    if (not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator)):
         raise ValueError('Invalid Home Assistant identity')
-    # Name collisions and a single local state transaction are checked under
-    # a process-wide POSIX lock, including any simultaneous provisioning calls.
+    if operation is None:
+        operation = secrets.token_urlsafe(32)
+    if not isinstance(operation, str) or not PROFILE_CREATE_OPERATION.fullmatch(operation):
+        raise ValueError('Invalid profile create operation')
     with _profiles_lock() as directory_fd:
         profiles = _load_profiles()
+        operations = _load_create_operations()
+        existing = next((record for record in operations
+                         if record['operation'] == operation), None)
+        if existing is not None and existing['state'] == 'retired':
+            raise ValueError('Profile create operation permanently retired')
+        if existing is not None and (existing['name'] != label or
+                                     existing['created_by'] != creator):
+            raise ValueError('Profile create operation belongs to a different request')
+        if existing is None:
+            # The native account may already exist for an uncommitted intent.
+            # Reserve a slot for EVERY unresolved operation (including
+            # id:null) so another owner cannot consume its last slot and
+            # permanently strand recovery. Count completed operations by
+            # their profile key ONCE, not once per registry+ledger entry.
+            occupied_keys = {profile['key'] for profile in profiles}
+            occupied_keys.update(record['key'] for record in operations
+                                 if record['state'] == 'pending')
+            if len(occupied_keys) >= 16 or len(operations) >= 64:
+                raise ValueError('Household profile creation limit reached')
+            if any(p['name'].casefold() == label.casefold() for p in profiles):
+                raise ValueError('A profile with this name already exists')
+            if any(entry['state'] == 'pending' and
+                   entry['name'].casefold() == label.casefold()
+                   for entry in operations):
+                raise ValueError('Profile create requires original operation or trusted recovery')
+
+        # Never reissue POST if a previous external create may have run.
+        if existing is not None and existing['id'] is None:
+            raise ValueError('Profile creation uncertain; trusted recovery required')
+        token = _admin_token()
+        expected_name = 'Media Stack - ' + label
+        if existing is None:
+            users = _jellyfin_request('GET', '/Users', token=token)
+            if not isinstance(users, list) or any(
+                    not isinstance(u, dict) or not isinstance(u.get('Name'), str)
+                    for u in users):
+                raise ValueError('Cannot verify Jellyfin user names')
+            if any(u['Name'].casefold() == expected_name.casefold() for u in users):
+                raise ValueError('Jellyfin account name belongs to an unmanaged user')
+            reserved = {record['key'] for record in operations}
+            key = 'p-' + secrets.token_hex(12)
+            while key in reserved or any(p['key'] == key for p in profiles):
+                key = 'p-' + secrets.token_hex(12)
+            existing = {'operation': operation, 'name': label,
+                        'created_by': creator, 'key': key, 'id': None,
+                        'state': 'pending'}
+            operations.append(existing)
+            # Stop BEFORE native side effect unless the intent is durable.
+            _save_create_operations(directory_fd, operations)
+            created = _jellyfin_request(
+                'POST', '/Users/New', token=token,
+                payload={'Name': expected_name, 'Password': secrets.token_urlsafe(36)})
+            uid = created.get('Id') if isinstance(created, dict) else None
+            if not _user_id(uid):
+                raise ValueError('Native user creation returned unknown identity')
+            existing['id'] = uid
+            # An error here may leave the last intent (UID unknown).
+            # Never blindly retry native POST after any such error.
+            _save_create_operations(directory_fd, operations)
+
+        uid = existing['id']
+        user = _verified_user(token, uid)
+        if user.get('Name') != expected_name:
+            raise ValueError('Native profile name changed; trusted recovery required')
+        result = {'key': existing['key'], 'name': label,
+                  'id': uid, 'created_by': creator}
+        matches = [p for p in profiles
+                   if (p['key'] == result['key'] or
+                       p['name'].casefold() == label.casefold() or
+                       p['id'].lower().replace('-', '') == uid.lower().replace('-', ''))]
+        if matches:
+            if len(matches) != 1 or matches[0] != result:
+                raise ValueError('Profile registry conflicts with durable create intent')
+            return result
         if len(profiles) >= 16:
             raise ValueError('Household profile limit reached')
-        if any(p['name'].casefold() == label.casefold() for p in profiles):
-            raise ValueError('A profile with this name already exists')
-        jellyfin_name = 'Media Stack - ' + label
+        _save_profiles(directory_fd, profiles + [result])
+        return result
+
+
+def _recovery_audit(directory_fd, event):
+    """Durable root-only append of an *attempt* before operator identity binding.
+
+    The event proves an approved recovery was attempted, not that it
+    completed; the operation journal remains the canonical outcome.
+    """
+    name = PROFILE_CREATE_AUDIT_FILE.name
+    fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW |
+                 os.O_CLOEXEC, 0o600, dir_fd=directory_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError('Unsafe profile recovery audit log')
+        raw = (json.dumps(event, ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii')
+        if os.write(fd, raw) != len(raw):
+            raise OSError('Partial operator recovery audit')
+        os.fsync(fd)
+        # When the audit log was created for the first time, its directory
+        # entry must also be durable before committing the UID journal.
+        os.fsync(directory_fd)
+    finally:
+        os.close(fd)
+
+
+def reconcile_profile_create(operation, creator, user_id, *,
+                             confirmed_uid, evidence, apply=False):
+    """Explicit operator-bound recovery for a creation whose native UID was lost.
+
+    There is NO automated name-based adoption. The operator must use
+    independent evidence identifying the exact native Jellyfin UID
+    originating in this previously submitted operation. This checks
+    the candidate's exact native identity and policy, and refuses
+    duplicates, but it CANNOT prove provenance by itself. Never call
+    from an unprivileged HA HTTP endpoint.
+    """
+    if (not isinstance(operation, str) or not PROFILE_CREATE_OPERATION.fullmatch(operation) or
+            not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator) or
+            not _user_id(user_id) or
+            not isinstance(confirmed_uid, str) or
+            confirmed_uid != user_id or
+            not isinstance(evidence, str) or not 16 <= len(evidence) <= 512 or
+            any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+        raise ValueError('Recovery requires exact operation, creator, repeated UID and evidence')
+    with _profiles_lock() as directory_fd:
+        profiles = _load_profiles()
+        operations = _load_create_operations()
+        row = next((item for item in operations
+                    if item['operation'] == operation), None)
+        if row is None or row['created_by'] != creator or row['state'] != 'pending':
+            raise ValueError('Unknown recovery operation or owner')
+        if row['id'] is not None:
+            raise ValueError('Recovery operation already has a recorded native UID')
+        if len(profiles) >= 16:
+            raise ValueError('Household profile limit reached')
+        normalized_uid = user_id.lower().replace('-', '')
+        if (any(p['key'] == row['key'] or
+                p['name'].casefold() == row['name'].casefold() or
+                p['id'].lower().replace('-', '') == normalized_uid for p in profiles) or
+                any(item is not row and item['id'] is not None and
+                    item['id'].lower().replace('-', '') == normalized_uid
+                    for item in operations)):
+            raise ValueError('Recovery native UID conflicts with an existing profile')
         token = _admin_token()
         users = _jellyfin_request('GET', '/Users', token=token)
+        expected_name = 'Media Stack - ' + row['name']
         if not isinstance(users, list) or any(
-                not isinstance(u, dict) or not isinstance(u.get('Name'), str) for u in users):
-            raise ValueError('Cannot verify Jellyfin user names')
-        if any(u['Name'].casefold() == jellyfin_name.casefold() for u in users):
-            raise ValueError('Jellyfin account name belongs to an unmanaged user')
-        # Jellyfin owns passwords for direct native login. They are generated
-        # only once, never persisted or shown to the HA browser.
-        created = _jellyfin_request(
-            'POST', '/Users/New', token=token,
-            payload={'Name': jellyfin_name, 'Password': secrets.token_urlsafe(36)})
-        user_id = created.get('Id') if isinstance(created, dict) else None
-        if not _user_id(user_id):
-            raise ValueError('Jellyfin did not create a valid managed user')
-        _verified_user(token, user_id)
-        profile = {'key': 'p-' + secrets.token_hex(12), 'name': label,
-                   'id': user_id, 'created_by': creator}
-        _save_profiles(directory_fd, profiles + [profile])
-        return profile
+                not isinstance(u, dict) or not isinstance(u.get('Name'), str) or
+                not _user_id(u.get('Id')) for u in users):
+            raise ValueError('Cannot verify native account inventory')
+        matching_names = [u for u in users if u['Name'].casefold() == expected_name.casefold()]
+        if (len(matching_names) != 1 or
+                matching_names[0]['Id'].lower().replace('-', '') != normalized_uid):
+            raise ValueError('Native recovery candidate not uniquely identified')
+        native = _verified_user(token, user_id)
+        if native.get('Name') != expected_name:
+            raise ValueError('Native recovery name mismatch')
+        result = {'operation': operation, 'created_by': creator,
+                  'name': row['name'], 'id': user_id, 'verified': True}
+        if not apply:
+            return result
+        # This is an explicit human decision. If audit persistence fails,
+        # do not mutate the identity journal. Neither approval nor the
+        # readback is sufficient to infer provenance automatically.
+        _recovery_audit(directory_fd, {
+            'event': 'operator-approved-uid-binding',
+            'time_unix': int(time.time()), 'operation': operation,
+            'creator': creator, 'native_uid': user_id, 'evidence': evidence,
+        })
+        row['id'] = user_id
+        _save_create_operations(directory_fd, operations)
+        return result
+
+
+def retire_no_effect_profile_create(operation, creator, *, confirmed_operation,
+                                    evidence, apply=False):
+    """Explicit root-operator retirement ONLY after independent no-effect proof.
+
+    Native name absence cannot establish whether /Users/New ran or might
+    still complete. The operator must independently prove a final no-effect
+    outcome before --apply. Tombstones are retained indefinitely to prevent
+    stale browser retries from resurrecting an old creation operation.
+    """
+    if (not isinstance(operation, str) or
+            not PROFILE_CREATE_OPERATION.fullmatch(operation) or
+            not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator) or
+            confirmed_operation != operation or
+            not isinstance(evidence, str) or not 32 <= len(evidence) <= 512 or
+            any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+        raise ValueError('Retirement requires exact operation, owner, repeated operation and independent no-effect evidence')
+    with _profiles_lock() as directory_fd:
+        profiles = _load_profiles()
+        operations = _load_create_operations()
+        row = next((item for item in operations
+                    if item['operation'] == operation), None)
+        if row is None or row['created_by'] != creator:
+            raise ValueError('Unknown retirement operation or owner')
+        if row['state'] != 'pending':
+            raise ValueError('Operation already retired; tombstone is permanent')
+        if row['id'] is not None:
+            raise ValueError('Cannot retire an operation with a recorded native UID')
+        if (any(p['key'] == row['key'] or
+                p['name'].casefold() == row['name'].casefold()
+                for p in profiles) or
+                any(item is not row and item['state'] == 'pending' and
+                    item['name'].casefold() == row['name'].casefold()
+                    for item in operations)):
+            raise ValueError('Retirement conflicts with a current registered profile')
+        # This is an additional conservative check, NOT proof of no effect.
+        # An account could have been renamed or an in-flight POST might later
+        # finish. Independent operator evidence must cover those cases.
+        token = _admin_token()
+        users = _jellyfin_request('GET', '/Users', token=token)
+        expected_name = 'Media Stack - ' + row['name']
+        if not isinstance(users, list) or any(
+                not isinstance(user, dict) or
+                not isinstance(user.get('Name'), str) or
+                not _user_id(user.get('Id')) for user in users):
+            raise ValueError('Cannot verify native account inventory')
+        if any(user['Name'].casefold() == expected_name.casefold()
+               for user in users):
+            raise ValueError('Native account still exists; refuse no-effect retirement')
+        result = {'operation': operation, 'created_by': creator,
+                  'name': row['name'], 'verified_no_matching_name': True}
+        if not apply:
+            return result
+        _recovery_audit(directory_fd, {
+            'event': 'operator-approved-no-effect-retirement',
+            'time_unix': int(time.time()),
+            'operation': operation, 'creator': creator,
+            'name': row['name'], 'evidence': evidence,
+        })
+        row['state'] = 'retired'
+        # Atomic durable journal state change: release slot/name and fence
+        # stale operation in the SAME rename+fsync transaction.
+        _save_create_operations(directory_fd, operations)
+        return result
+
+
+def pending_profile_creates(creator, profiles=None):
+    """Only the original HA creator may see/resume their pending intents.
+
+    A known exact native UID can be reverified on POST. Unknown native
+    result remains operator-only; do not offer a blind retry button.
+    """
+    if (not isinstance(creator, str) or not 1 <= len(creator) <= 128 or
+            any(ord(c) < 32 or ord(c) == 127 for c in creator)):
+        raise ValueError('Invalid trusted HA identity')
+    if profiles is None:
+        profiles = list_profiles()
+    complete_keys = {p['key'] for p in profiles}
+    return [{'operation': item['operation'], 'name': item['name'],
+             'recoverable': item['id'] is not None}
+            for item in _load_create_operations()
+            if item['created_by'] == creator and item['state'] == 'pending'
+            and item['key'] not in complete_keys]
 
 
 def _web_name(ha_id):
@@ -683,6 +1028,15 @@ def _assert_web_request_identity(uri, user_id):
     if parsed.scheme or parsed.netloc or not parsed.path.startswith('/jellyfin/'):
         raise ValueError('Unexpected proxied Jellyfin path')
     path = unquote(parsed.path, errors='strict')
+    # nginx routes using its canonical $uri, while auth_request sees the raw
+    # $request_uri. Both MUST resolve to the same user selector: nginx may
+    # compress //, resolve /../ and decode %XX before forwarding to Jellyfin.
+    # Preserve legitimate one-time-encoded literal '%' in item names (e.g.
+    # /Items/123%25), but reject a second decoding layer such as %2555sers.
+    if (('\\' in path) or '//' in path or
+            any(segment in ('.', '..') for segment in path.split('/')) or
+            re.search(r'%[0-9a-f]{2}', path, re.IGNORECASE)):
+        raise ValueError('Ambiguous Jellyfin request path normalization')
     segments = path.split('/')
     # On /Users routes, avoid path decoders disagreeing about double-encoded
     # aliases; elsewhere ordinary Jellyfin media names may contain '%' safely.
@@ -762,7 +1116,8 @@ def authorize_viewer(code, profile='shared'):
 
 def pair_page(prefix, token=None, message=None, success=False, profiles=None,
               create_token=None, selected='shared', owner=None,
-              web_link_token=None, linked_key=None, unlink_token=None):
+              web_link_token=None, linked_key=None, unlink_token=None,
+              create_operation=None, create_label='', pending_creates=None):
     heading = 'Device linked' if success else 'Connect a phone or TV'
     profiles = profiles or []
     selections = [('shared', 'Media Stack Viewer (shared history)')] + [
@@ -783,6 +1138,8 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
              pattern="[1-9][0-9]{{5}}" maxlength="6" required autofocus>
       <button type="submit">Connect device</button>
     </form>"""
+    if create_token is not None and create_operation is None:
+        create_operation = secrets.token_urlsafe(32)
     create = '' if create_token is None else f"""
     <h2>Add a household profile</h2>
     <p>Each profile has separate watch history, playback progress, and favourites.
@@ -790,11 +1147,28 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
     <form method="post" action="pair" autocomplete="off">
       <input type="hidden" name="csrf" value="{html.escape(create_token, quote=True)}">
       <input type="hidden" name="action" value="create">
+      <input type="hidden" name="operation" value="{html.escape(create_operation, quote=True)}">
       <label for="name">Profile name</label>
-      <input id="name" name="name" type="text" maxlength="32" required
+      <input id="name" name="name" type="text" maxlength="32"
+             value="{html.escape(create_label, quote=True)}" required
              pattern="[A-Za-z0-9][A-Za-z0-9 _.-]*">
       <button type="submit">Add profile</button>
     </form>"""
+    pending_html = ''
+    for pending in pending_creates or []:
+        escaped_name = html.escape(pending['name'])
+        if pending['recoverable']:
+            pending_html += f"""
+    <form method="post" action="pair" autocomplete="off">
+      <input type="hidden" name="csrf" value="{html.escape(pending['csrf'], quote=True)}">
+      <input type="hidden" name="action" value="create">
+      <input type="hidden" name="operation" value="{html.escape(pending['operation'], quote=True)}">
+      <input type="hidden" name="name" value="{html.escape(pending['name'], quote=True)}">
+      <button type="submit">Resume profile: {escaped_name}</button>
+    </form>"""
+        else:
+            pending_html += f"""<p role="status">Profile {escaped_name}
+    needs administrator recovery. Native creation could not be confirmed.</p>"""
     owned = [profile for profile in profiles if owner and profile['created_by'] == owner]
     owned_options = ''.join(
         f'<option value="{html.escape(p["key"], quote=True)}"'
@@ -838,10 +1212,36 @@ def pair_page(prefix, token=None, message=None, success=False, profiles=None,
     <p>Open Jellyfin on your device and select <b>Quick Connect</b>.
     Choose the non-admin playback profile and enter the code shown on that device.
     The default shared profile is <b>Media Stack Viewer</b>.</p>
-    {feedback}{form}{create}{web_link}{unlink}
+    {feedback}{form}{create}{pending_html}{web_link}{unlink}
     <p><small>Codes expire after 10 minutes. Only pair devices you recognise.
     All Home Assistant administrators can pair any household profile.</small></p>
     </body></html>""".encode('utf-8')
+
+
+def jellyfin_web_menu_config(ingress, stock_config):
+    """Stock Jellyfin Web menu entry; never include native tokens or HA IDs.
+
+    Only the Supervisor-verified HA ingress may request this response.
+    All other stock Web config keys and native/direct client behavior stay
+    untouched. The linked page requires fresh HA user/CSRF on actions.
+    """
+    if not isinstance(ingress, str) or not INGRESS.fullmatch(ingress):
+        raise ValueError('Invalid trusted ingress path')
+    if not isinstance(stock_config, dict):
+        raise ValueError('Missing native Jellyfin Web config')
+    links = stock_config.get('menuLinks')
+    if (not isinstance(links, list) or len(links) > 32 or
+            any(not isinstance(link, dict) for link in links)):
+        raise ValueError('Unexpected native Jellyfin Web menu links')
+    url = ingress + '/jellyfin/pair'
+    result = dict(stock_config)
+    # Preserve native menu entries; avoid duplicate broker entries on replay.
+    result['menuLinks'] = [dict(link) for link in links]
+    if not any(link.get('url') == url for link in result['menuLinks']):
+        result['menuLinks'].append({
+            'name': 'Profiles & devices', 'url': url, 'icon': 'people',
+        })
+    return result
 
 
 def new_pair_token(user, purpose='pair'):
@@ -868,6 +1268,28 @@ class Handler(BaseHTTPRequestHandler):
         return bool(INGRESS.fullmatch(self.headers.get('X-Ingress-Path', '')))
 
     def do_GET(self):
+        if self.path == '/web-config' and self.check_ingress():
+            user = self.headers.get('X-Media-Ha-User-Id', '')
+            if (not isinstance(user, str) or not 1 <= len(user) <= 128 or
+                    any(ord(c) < 32 or ord(c) == 127 for c in user)):
+                return self.respond(403)
+            try:
+                stock = _jellyfin_request('GET', '/web/config.json')
+                config = jellyfin_web_menu_config(
+                    self.headers['X-Ingress-Path'], stock)
+                body = json.dumps(config, ensure_ascii=True,
+                                  separators=(',', ':')).encode('utf-8')
+            except (OSError, ValueError, KeyError, TypeError):
+                return self.respond(503)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == '/authorize' and self.check_ingress():
             user = self.headers.get('X-Media-Ha-User-Id', '')
             method = self.headers.get('X-Media-Request-Method', '')
@@ -903,6 +1325,10 @@ class Handler(BaseHTTPRequestHandler):
                                    if link['ha_id'] == user), None)
                 token = new_pair_token(user, 'pair')
                 create = new_pair_token(user, 'create')
+                pending_creates = pending_profile_creates(user, profiles)
+                for pending in pending_creates:
+                    if pending['recoverable']:
+                        pending['csrf'] = new_pair_token(user, 'create')
                 web_link_token = (new_pair_token(user, 'web-link') if any(
                     p['created_by'] == user for p in profiles) else None)
                 unlink_token = (new_pair_token(user, 'web-unlink') if linked_key else None)
@@ -913,7 +1339,8 @@ class Handler(BaseHTTPRequestHandler):
                                                profiles=profiles, owner=user,
                                                linked_key=linked_key,
                                                web_link_token=web_link_token,
-                                               unlink_token=unlink_token))
+                                               unlink_token=unlink_token,
+                                               pending_creates=pending_creates))
         if self.path != '/entry' or not self.check_ingress():
             return self.respond(403)
         nonce = secrets.token_urlsafe(20)
@@ -945,14 +1372,14 @@ class Handler(BaseHTTPRequestHandler):
                         'application/x-www-form-urlencoded' or not 1 <= count <= 512):
                     return self.respond(400)
                 params = parse_qs(self.rfile.read(count).decode('ascii'), strict_parsing=True,
-                                  max_num_fields=4)
+                                  max_num_fields=5)
                 purpose = params.get('action', [''])[0]
                 if purpose not in ('pair', 'create', 'web-link', 'web-unlink'):
                     return self.respond(400)
                 allowed = ({'csrf', 'action', 'profile', 'code'} if purpose == 'pair'
                            else {'csrf', 'action', 'profile'} if purpose == 'web-link'
                            else {'csrf', 'action'} if purpose == 'web-unlink'
-                           else {'csrf', 'action', 'name'})
+                           else {'csrf', 'action', 'name', 'operation'})
                 if set(params) != allowed or any(len(values) != 1 for values in params.values()):
                     return self.respond(400)
                 token = params['csrf'][0]
@@ -979,7 +1406,23 @@ class Handler(BaseHTTPRequestHandler):
                         unlink_token=new_pair_token(user, 'web-unlink'), profiles=profiles,
                         message='Web profile linked. Open Jellyfin Web again to use the same profile as your devices.'))
                 if purpose == 'create':
-                    profile = create_profile(params['name'][0], user)
+                    create_operation = params['operation'][0]
+                    create_name = params['name'][0]
+                    try:
+                        profile = create_profile(create_name, user, create_operation)
+                    except (OSError, ValueError):
+                        # The same durable operation ID MUST be retained when
+                        # refreshing the one-shot CSRF after an ambiguous
+                        # native POST or directory fsync failure. A new ID
+                        # must NEVER silently adopt a colliding user by name.
+                        return self.html_response(pair_page(
+                            '', token=new_pair_token(user, 'pair'),
+                            create_token=new_pair_token(user, 'create'),
+                            create_operation=create_operation, create_label=create_name,
+                            profiles=list_profiles(), owner=user,
+                            message=('Creation not confirmed. Retry this same form. '
+                                     'If still pending, ask an administrator to reconcile '
+                                     'the account before starting a new profile.')), 503)
                     profiles = list_profiles()
                     return self.html_response(pair_page(
                         '', token=new_pair_token(user, 'pair'),
@@ -1065,5 +1508,55 @@ def main():
         server.serve_forever()
 
 
+def _operator_recovery_cli(argv):
+    parser = argparse.ArgumentParser(
+        description='Root-only, exact UID profile-create reconciliation; dry-run by default')
+    parser.add_argument('--operation', required=True)
+    parser.add_argument('--creator', required=True)
+    parser.add_argument('--native-uid', required=True)
+    parser.add_argument('--confirm-native-uid', required=True)
+    parser.add_argument('--evidence', required=True,
+                        help='Non-secret explanation of independently verified native creation provenance')
+    parser.add_argument('--apply', action='store_true',
+                        help='Explicitly bind UID into the existing pending creation intent')
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        raise ValueError('Operator profile recovery requires root')
+    result = reconcile_profile_create(
+        args.operation, args.creator, args.native_uid,
+        confirmed_uid=args.confirm_native_uid, evidence=args.evidence,
+        apply=args.apply)
+    print(json.dumps({'status': 'bound' if args.apply else 'verified-only',
+                      'operation': result['operation'],
+                      'creator': result['created_by'],
+                      'native_uid': result['id']}))
+
+
+def _operator_retire_cli(argv):
+    parser = argparse.ArgumentParser(
+        description='Root-only no-effect retirement; independent proof required; dry-run default')
+    parser.add_argument('--operation', required=True)
+    parser.add_argument('--confirm-operation', required=True)
+    parser.add_argument('--creator', required=True)
+    parser.add_argument('--evidence', required=True,
+                        help='Non-secret independent proof that native user creation did NOT complete and cannot complete late')
+    parser.add_argument('--apply', action='store_true',
+                        help='Audit and permanently tombstone a proven no-effect intent; releases reserved slot/name')
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        raise ValueError('Operator profile retirement requires root')
+    result = retire_no_effect_profile_create(
+        args.operation, args.creator, confirmed_operation=args.confirm_operation,
+        evidence=args.evidence, apply=args.apply)
+    print(json.dumps({'status': 'retired' if args.apply else 'verified-only',
+                      'operation': result['operation'],
+                      'creator': result['created_by']}))
+
+
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == 'retire-no-effect':
+        _operator_retire_cli(sys.argv[2:])
+    elif len(sys.argv) > 1:
+        _operator_recovery_cli(sys.argv[1:])
+    else:
+        main()

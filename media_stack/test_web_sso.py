@@ -258,6 +258,22 @@ class WebSessionTests(unittest.TestCase):
                 'X-Media-Request-Uri': bad_uri})[0], 401)
             self.assertEqual(call('GET', '/authorize', headers={
                 'X-Media-Request-Uri': '/jellyfin/Movies/Recommendations?UserId=' + uid})[0], 204)
+            # The nginx proxy authorizes the raw request URI but proxies
+            # its normalized $uri. Exercise the real broker HTTP boundary,
+            # not merely its path-validation helper.
+            for raw in (
+                    '/jellyfin/Users/../Users/ffffffffffffffffffffffffffffffff',
+                    '/jellyfin/Users/%2e%2e/Users/ffffffffffffffffffffffffffffffff',
+                    '/jellyfin//Users/ffffffffffffffffffffffffffffffff',
+                    '/jellyfin/%2555sers/ffffffffffffffffffffffffffffffff',
+                    '/jellyfin/Users%5cffffffffffffffffffffffffffffffff'):
+                with self.subTest(raw=raw):
+                    response_code, response_headers, _ = call(
+                        'GET', '/authorize', headers={'X-Media-Request-Uri': raw})
+                    self.assertEqual(response_code, 401)
+                    self.assertNotIn('X-Jellyfin-Backend-Authorization', response_headers)
+            self.assertEqual(call('GET', '/authorize', headers={
+                'X-Media-Request-Uri': '/jellyfin/Items/123%25?foo&bar=baz'})[0], 204)
             self.assertNotIn('root-only-access-token', BROKER.HTML)
             self.assertIn("localStorage.removeItem('jellyfin_credentials')", BROKER.HTML)
 
@@ -582,6 +598,11 @@ class WebSessionTests(unittest.TestCase):
             self.assertIn(required, conf)
         self.assertIn('jellyfin_safe_args', nginx)
         self.assertIn('jellyfin_sensitive_endpoint', nginx)
+        # The route forwarded to Jellyfin is nginx's normalized $uri;
+        # identity authorization sees raw $request_uri. Keep both parts
+        # visible to these deliberate canonicalization regression tests.
+        self.assertIn('map $uri $jellyfin_backend_path', nginx)
+        self.assertIn('proxy_pass http://127.0.0.1:8096$jellyfin_backend_path?$jellyfin_safe_args;', conf)
 
 
 if __name__ == '__main__':

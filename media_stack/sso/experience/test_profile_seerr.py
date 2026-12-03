@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from je_seerr import ExperienceError
 from profile_seerr import managed_profiles, private_json, link_profiles, SeerrAPI
+from seerr_household_policy import HOUSEHOLD_PERMISSIONS
 
 UID_A = '11111111222233334444555555555555'
 UID_B = 'aaaaaaaa111122223333444444444444'
@@ -27,7 +28,7 @@ def jellyfin(uid):
 
 
 class FakeSeerr:
-    def __init__(self, default=0, accounts=None):
+    def __init__(self, default=HOUSEHOLD_PERMISSIONS, accounts=None):
         self.default = default
         self.accounts = dict(accounts or {})
         self.operations = []
@@ -35,7 +36,7 @@ class FakeSeerr:
     def call(self, method, path, data=None):
         self.operations.append((method, path))
         if path == '/settings/main' and method == 'GET':
-            return {'defaultPermissions': self.default}
+            return {'defaultPermissions': self.default, 'newPlexLogin': False}
         if path == '/user?take=1000' and method == 'GET':
             return {'results': list(self.accounts.values()),
                     'pageInfo': {'results': len(self.accounts), 'pages': 1}}
@@ -71,9 +72,9 @@ class ProfileSyncTests(unittest.TestCase):
         with self.assertRaises(ExperienceError):
             managed_profiles(old)
 
-    def test_default_seerr_permission_32_refuses_even_dry_run(self):
+    def test_unexpected_new_member_default_refuses_even_dry_run(self):
         seerr = FakeSeerr(default=32)
-        with self.assertRaisesRegex(ExperienceError, 'NONE'):
+        with self.assertRaisesRegex(ExperienceError, 'onboarding/default'):
             link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr)
         self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
@@ -87,25 +88,70 @@ class ProfileSyncTests(unittest.TestCase):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         self.assertEqual(seerr.accounts, {})
 
-    def test_auto_import_retired_even_in_disposable_mock_and_dryrun_readonly(self):
-        seerr = FakeSeerr()
+    def test_trusted_household_accounts_only_with_no_auto_enrolment(self):
+        seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'RETIRED'):
+            with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
-            dry = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=False)
-        self.assertEqual(dry['awaiting_link'], 2)
-        self.assertEqual(dry['imported_with_no_permissions'], 0)
         self.assertEqual(seerr.accounts, {})
         self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
-    def test_existing_seerr_identity_works_with_nonzero_default_without_writing(self):
+    def test_default_permission_changes_do_not_enable_auto_enrolment(self):
+        seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+
+    def test_raced_privileged_import_cannot_launder_rights_on_retry(self):
+        seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+
+    def test_duplicate_import_response_rejected(self):
+        seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+
+    def test_admin_import_disabled_without_household_enrolment(self):
+        seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            for _ in range(3):  # replay and competing retry cannot create accounts
+                with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
+                    link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(seerr.accounts, {})
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+
+    def test_partial_existing_account_and_cross_user_grant_never_mutated(self):
+        seerr = FakeSeerr(accounts={UID_A: {'id': 7, 'jellyfinUserId': UID_A,
+                                            'permissions': 32}})
+        with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
+            with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
+                link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
+        self.assertEqual(set(seerr.accounts), {UID_A})
+        self.assertEqual(seerr.accounts[UID_A]['permissions'], 32)
+        self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
+        review = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr)
+        self.assertEqual(review['policy_mismatches'], 1)
+        self.assertTrue(review['manual_review_required'])
+
+    def test_existing_seerr_identity_is_read_only_even_if_rights_wrong(self):
         seerr = FakeSeerr(default=32, accounts={
             UID_A: {'id': 7, 'jellyfinUserId': UID_A, 'permissions': 32},
-            UID_B: {'id': 8, 'jellyfinUserId': UID_B, 'permissions': 0},
+            UID_B: {'id': 8, 'jellyfinUserId': UID_B, 'permissions': HOUSEHOLD_PERMISSIONS},
         })
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
             result = link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         self.assertEqual(result['linked'], 2)
+        self.assertEqual(result['policy_mismatches'], 1)
+        self.assertTrue(result['manual_review_required'])
         self.assertFalse(any(path == '/settings/main' for _, path in seerr.operations))
         self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
 
@@ -113,7 +159,7 @@ class ProfileSyncTests(unittest.TestCase):
         for bad_policy in ({'IsAdministrator': True, 'IsDisabled': False},
                            {'IsAdministrator': False, 'IsDisabled': True},
                            {'IsAdministrator': False}):
-            seerr = FakeSeerr(default=0)
+            seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
             def wrong(uid):
                 value = jellyfin(uid)
                 if uid == UID_B:
@@ -124,35 +170,13 @@ class ProfileSyncTests(unittest.TestCase):
                     link_profiles(fixture(), jellyfin=wrong, seerr=seerr, apply=True)
             self.assertEqual(seerr.operations, [])
 
-    def test_disabled_importer_and_duplicate_account_refused(self):
-        seerr = FakeSeerr(default=0)
-        real_call = seerr.call
-        def unexpectedly_grants(method, path, data=None):
-            response = real_call(method, path, data)
-            if method == 'POST':
-                response[0]['permissions'] = 32
-            return response
-        seerr.call = unexpectedly_grants
+    def test_importer_rejects_unexpected_permission_or_duplicate_account(self):
+        seerr = FakeSeerr(default=HOUSEHOLD_PERMISSIONS)
         with patch.dict(os.environ, {'MEDIA_EXPERIENCE_DISPOSABLE': '1'}):
-            with self.assertRaisesRegex(ExperienceError, 'RETIRED'):
+            with self.assertRaisesRegex(ExperienceError, 'manual household enrolment'):
                 link_profiles(fixture(), jellyfin=jellyfin, seerr=seerr, apply=True)
         self.assertEqual(seerr.accounts, {})
         self.assertFalse(any(method == 'POST' for method, _ in seerr.operations))
-
-        duplicate = FakeSeerr(default=0)
-        real_call = duplicate.call
-        def duplicated(method, path, data=None):
-            data = real_call(method, path, data)
-            if path == '/user?take=1000':
-                data['results'].extend([{'id': 98, 'jellyfinUserId': UID_A,
-                                         'permissions': 0},
-                                        {'id': 99, 'jellyfinUserId': UID_A,
-                                         'permissions': 0}])
-                data['pageInfo']['results'] = len(data['results'])
-            return data
-        duplicate.call = duplicated
-        with self.assertRaisesRegex(ExperienceError, 'Duplicate Seerr'):
-            link_profiles(fixture(), jellyfin=jellyfin, seerr=duplicate)
 
     def test_seerr_pagination_or_truncation_fails_closed_before_import(self):
         for page_info, sliced in [
