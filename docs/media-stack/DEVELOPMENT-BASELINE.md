@@ -1,0 +1,10 @@
+# Development baseline — 2026-12-03 (Orch #562)
+
+The operator authorized consolidating all media branches into main as an unreleased development baseline, with remaining issues resolved sequentially. Main is **not a release approval**. No installation, version bump, production configuration change or hardware acceptance is implied.
+
+- Merge ancestry includes the 2.x coordinator, 3.0 release, 3.1 identity, six specialist handoffs, 2.7 ebook research, and older onboarding/sidebar/preview heads. The old onboarding and sidebar code is superseded by the newer per-profile implementation; the old preview version is not restored.
+- Preserve the previously reviewed v3 runner runbook and local-app staging files. Seerr role 176 is the approved candidate; automatic import remains disabled, including the old apply CLI. The replacement native acceptance script requires explicit disposable opt-in; the retired Docker launcher still refuses before doing work. Browser Seerr remains HTTP 503.
+- Retain historical GHCR workflow source, but disable its publish jobs and automatic workflow-run triggers. No use of the suspended GitHub account. Local-first delivery still requires a reviewed local build/install plan.
+- Host regression: 479 tests passed after conflict resolution (138 core, 279 experience, 6 books, 35 subtitles, 21 Tizen); plugin source and bundle audit passed. Pinned TheIntroDB patch contains upstream diff-context whitespace; do not rewrite it (digest attested).
+- ISSUE-13 and ISSUE-14 remain open. Full exact-head six-service Nix/OCI build, native Seerr three-session acceptance, HA ingress/WebKit, actual TV/iOS, backup/restore and rollback are outstanding. Bonfire, Seerr and profile-picker candidates are not automatically enabled. Ebooks remain research-only.
+- Historical status and coordination docs preserve their original evidence and are not current ownership instructions. This baseline supersedes their separate branch ownership. Further work should use small Orch workspaces based on main.

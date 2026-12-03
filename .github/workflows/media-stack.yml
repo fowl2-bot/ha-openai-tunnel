@@ -7,9 +7,6 @@ on:
       - "media_stack_sso/config.yaml"
       - ".github/workflows/media-stack.yml"
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Validate and release HAOS apps"]
-    types: [completed]
 
 permissions:
   contents: read
@@ -134,11 +131,8 @@ jobs:
           echo "Supervisor image packaging and required labels verified"
 
   publish:
-    if: >-
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.conclusion == 'success'
+    # Historical GHCR publisher; local-first pre-release baseline only.
+    if: ${{ false }}
     permissions:
       contents: read
       packages: write
