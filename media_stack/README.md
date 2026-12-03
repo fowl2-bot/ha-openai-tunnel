@@ -68,12 +68,11 @@ Process supervisor: **runit** (PID1 tini), not systemd. Each service has a non-r
 
 ## Build and release
 
-- The committed `flake.lock` pins nixpkgs. `flake.nix` produces one OCI archive.
-- The dedicated [image CI](../.github/workflows/media-stack.yml) checks six services, API authorization, persistence and recreation.
-- The shared HAOS release workflow versions the app; after a successful main release, the media workflow builds/tests the image, labels it with the exact app version, and publishes `ghcr.io/fowl2-bot/haos-media-stack-amd64:<version>`.
-- **The GHCR package needs public visibility for anonymous HAOS pulls.** Verify visibility after first publication.
+- The committed `flake.lock` pins nixpkgs. `flake.nix` produces separate regular and SSO image archives.
+- Main is a pre-release development baseline, not a deployment authorization. Legacy GHCR publication is disabled; do not use the suspended repository/account or old image-only manifests.
+- Use [the local build procedure](LOCAL-BUILD.md) on a reserved AMD64 Linux runner with rootless Podman. Neither the build nor the offline staging step installs HAOS apps.
+- The [historical image CI](../.github/workflows/media-stack.yml) contains native smoke checks; the exact merged revision must pass its own native acceptance.
 - AMD64 only for now. Existing tunnel apps remain unchanged.
-- HAOS Ingress displays the status dashboard. It does not yet proxy the six web UIs.
 
 ## Reusing Arrsenal's provisioning library (in progress)
 
