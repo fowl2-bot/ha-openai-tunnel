@@ -96,7 +96,7 @@ def main():
     (RUN / "sshd_config").write_text(SSHD_CONFIG)
     subprocess.run(["/usr/sbin/sshd", "-t", "-f", str(RUN / "sshd_config")], check=True)
     subprocess.run(["ssh-keygen", "-lf", str(key) + ".pub"], check=True)
-    os.execv("/usr/sbin/sshd", ["sshd", "-D", "-e", "-f", str(RUN / "sshd_config")])
+    os.execv("/usr/sbin/sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", str(RUN / "sshd_config")])
 
 
 if __name__ == "__main__":

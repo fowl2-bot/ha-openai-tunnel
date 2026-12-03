@@ -43,3 +43,21 @@ All cache objects are disposable. The free-space guard is not a hard
 quota, and concurrent/large uploads can exceed it. An explicit storage
 quota or dedicated filesystem is required for a hard cap. No cache
 service has been installed or exposed yet.
+
+## Native prototype evidence (2026-12-03)
+
+On reserved jLap, Debian-based cache image built and ran on an isolated
+internal Podman network, without publishing any host port. Nix 2.28.5
+client generated a synthetic non-content-addressed derivation, signed it,
+and uploaded over native ssh:// with the publisher key. Read-only query
+succeeded. The cache container was removed/recreated with the same
+/data: pinned host key and signed path survived. Fresh client rejected
+the path before trusting the synthetic builder signing key and accepted
+it after trust was configured. Unauthorized SSH key, read-key upload and
+arbitrary shell command all rejected. Named /nix volume retained the
+probe across client replacement. The first sshd launch exposed an
+absolute argv[0] requirement (fixed); rootless podman restart hit
+network namespace cleanup permission error, so replacement was used.
+This is an isolated synthetic test, not live HAOS or cross-machine
+acceptance. Actual tailnet routing, app installation, storage placement,
+client configuration, hard quota and automated publication remain open.
