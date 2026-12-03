@@ -38,6 +38,11 @@ ICON_TEMP = re.compile(r'^jellyfin-plugin-[a-z0-9_-]+\.png(?:\.[a-z0-9]{8}\.[a-z
 PLUGIN_DIR_MODE = 0o1770  # root-owned, media-group writable, sticky
 JELLYFIN_UID = 2105
 MEDIA_GID = 2100
+# Only the locally rebuilt source-reviewed TheIntroDB may ever be activated.
+INTRO_SAFE_ZIP = 'b50fe4192ca63a25f3f062b4e5373cbedc3892d339c5966ff441403e5c2df369'
+INTRO_SOURCE = '59b2e5aad727cb89ce95ca44e68827c5c246bd2b'
+INTRO_GUID = 'c9e41b95-63e4-45e2-9db6-b83df21ae5e7'
+INTRO_PATCH = '81add33dc1881113158bd26804bc0089a1a158546b384b4b5355aa97011e7710'
 
 
 class PluginError(RuntimeError):
@@ -106,6 +111,23 @@ def enabled(path: Path, known):
         raise PluginError('Supervisor plugins option must be a list of names')
     if len(set(requested)) != len(requested) or not set(requested) <= set(known):
         raise PluginError('Unknown or duplicated Jellyfin plugin option')
+    # Upstream 1.3.1.0 permits unscoped fetches and outbound telemetry on
+    # the initial load. The reviewed source patch makes both paths fail closed
+    # with a missing/invalid library GUID whitelist, before post-start setup.
+    if 'theintrodb' in requested:
+        intro = known['theintrodb']
+        if (intro.get('variant') != 'reviewed-fail-closed' or
+                intro.get('source_commit') != INTRO_SOURCE or
+                intro.get('source_patch_sha256') != INTRO_PATCH or
+                intro.get('sha256') != INTRO_SAFE_ZIP):
+            raise PluginError('TheIntroDB requires the reviewed safe source build')
+        libraries = opts.get('intro_libraries')
+        if (type(libraries) is not list or not 1 <= len(libraries) <= 24 or
+                any(type(n) is not str or n != n.strip() or
+                    not 1 <= len(n) <= 90 or n in ('.', '..') or
+                    '/' in n or '\\' in n or '\x00' in n for n in libraries) or
+                len(set(libraries)) != len(libraries)):
+            raise PluginError('TheIntroDB needs an explicit unique library allowlist')
     return sorted(requested)
 
 
@@ -283,8 +305,14 @@ def detect_collisions(plugins: Path, known, requested):
             raise PluginError('Unsafe existing plugin metadata')
         if meta.is_file():
             found = json.loads(meta.read_text(encoding='utf-8'))
+            # Jellyfin auto-loads user-installed plugins independently of
+            # Supervisor options: an old TheIntroDB would bypass our gate.
+            if str(found.get('guid', '')).lower() == INTRO_GUID:
+                raise PluginError('Unmanaged TheIntroDB could load unsafe upstream defaults')
             if str(found.get('guid', '')).lower() in guids:
                 raise PluginError('Existing user-managed copy of requested plugin: ' + folder.name)
+        if any(p.name.lower() == 'theintrodb.dll' for p in folder.rglob('*.dll')):
+            raise PluginError('Unmanaged TheIntroDB assembly may load outside managed scope')
 
 
 def commit(plugins: Path, prepared: dict, selected: list[str]):

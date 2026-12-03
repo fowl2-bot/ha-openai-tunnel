@@ -50,6 +50,37 @@ def check_je_attestation(manifest: Path, patch: Path, bundle: Path) -> dict:
     return {'je_patch_sha256': provenance['source_patch_sha256'], 'je_bundle_sha256': entry['sha256']}
 
 
+def check_intro_attestation(manifest: Path, patch: Path, bundle: Path) -> dict:
+    """Check the exact-reviewed source-patched TheIntroDB artifact, offline."""
+    catalog = json.loads(manifest.read_text(encoding='utf-8'))
+    entries = [p for p in catalog['plugins'] if p.get('slug') == 'theintrodb']
+    if len(entries) != 1:
+        raise ReleaseBlocked('Missing or duplicate TheIntroDB manifest entry')
+    entry = entries[0]
+    if (entry.get('source_commit') != '59b2e5aad727cb89ce95ca44e68827c5c246bd2b' or
+            entry.get('variant') != 'reviewed-fail-closed' or
+            entry.get('web_injection') is not False or
+            entry.get('local_archive') != './plugins/vendor/theintrodb-safe-1.3.1.0.zip' or
+            entry.get('sha256') != 'b50fe4192ca63a25f3f062b4e5373cbedc3892d339c5966ff441403e5c2df369' or
+            entry.get('source_patch_sha256') != digest(patch.read_bytes()) or
+            entry.get('source_patch_sha256') != '81add33dc1881113158bd26804bc0089a1a158546b384b4b5355aa97011e7710' or
+            digest(bundle.read_bytes()) != entry['sha256']):
+        raise ReleaseBlocked('Unsafe or unreviewed TheIntroDB source/bundle')
+    with zipfile.ZipFile(bundle) as archive:
+        if set(archive.namelist()) != {'TheIntroDB.dll', 'meta.json'}:
+            raise ReleaseBlocked('Unexpected TheIntroDB ZIP entries')
+        meta = json.loads(archive.read('meta.json'))
+        dll = archive.read('TheIntroDB.dll')
+    if (meta.get('guid') != entry['guid'] or
+            meta.get('version') != entry['version'] or
+            meta.get('targetAbi') != entry['target_abi'] or
+            digest(dll) != '346f8063085bc1732066dc683e476bbd223af3e1c4e68ee88155bfd0003dac7a'):
+        raise ReleaseBlocked('TheIntroDB compiled assembly/identity differs from verified build')
+    return {'intro_source_commit': entry['source_commit'],
+            'intro_patch_sha256': entry['source_patch_sha256'],
+            'intro_bundle_sha256': entry['sha256']}
+
+
 def check_reco_candidate(manifest: Path, candidate_dir: Path, patch: Path) -> dict:
     """Audit review-only Reco+ without permitting it in the image manifest."""
     catalog = json.loads(manifest.read_text(encoding='utf-8'))
@@ -110,12 +141,16 @@ def main() -> int:
         reco = check_reco_candidate(stack / 'plugins/manifest.json',
                                     stack / 'plugins/candidates',
                                     stack / 'sso/experience/patch_recoplus_server_only.py')
+        intro = check_intro_attestation(stack / 'plugins/manifest.json',
+                                         stack / 'plugins/theintrodb-safety.patch',
+                                         stack / 'plugins/vendor/theintrodb-safe-1.3.1.0.zip')
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
-        print(f'RELEASE BLOCKED (offline JE attestation): {exc}', file=sys.stderr)
+        print(f'RELEASE BLOCKED (offline plugin attestation): {exc}', file=sys.stderr)
         return 1
     print('JE source/CLR provenance consistency: PASS', result)
     print('Reco+ source/CLR review candidate: PASS', reco)
-    print('Nix/Docker/WebKit and real Jellyfin/Seerr startup/restart remain UNVERIFIED')
+    print('TheIntroDB compiled source whitelist attestation: PASS', intro)
+    print('Exact-head Nix/Docker six-service, WebKit, and Jellyfin/Seerr joint startup remain UNVERIFIED')
     return 0
 
 

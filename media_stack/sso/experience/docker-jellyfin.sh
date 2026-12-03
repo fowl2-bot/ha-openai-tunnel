@@ -2,6 +2,12 @@
 # Real JE binary load/restart smoke on an immutable Jellyfin 12.4 container.
 # CI-only throwaway state; no HAOS port, persistence mount or production access.
 set -euo pipefail
+# Retired standalone 3.0 CI launcher invokes obsolete zero-rights import,
+# Docker pulls and GitHub downloads. Refuse BEFORE mktemp, Docker or curl.
+# Only a separately reviewed 3.1 role-176 non-GitHub acceptance runner may
+# replace it; never run this historical command on DawnHA/HAOS.
+echo 'RETIRED: legacy media 3.0 Docker/Seerr test runner; no GitHub or legacy auto-import' >&2
+exit 2
 image='jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771'
 asset='Jellyfin.Plugin.JellyfinEnhanced_12.0.0.zip'
 sha='2598d53fef00aa5c234c602cf0ee99ad216b83058d0d8e1d6531405479b9db2c'
