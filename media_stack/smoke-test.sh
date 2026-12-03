@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/smoke-runtime.sh"
 
 IMAGE_TAG="${IMAGE_TAG:-haos-media-stack:ci}"
 test_dir="$(mktemp -d)"
@@ -7,7 +8,7 @@ name="media-stack-smoke-${RANDOM}"
 cleanup() {
   docker logs --tail 140 "$name" 2>&1 | sed -E 's/(Password|ApiKey|Token|Secret)[=: ][^[:space:]]+/\1=[redacted]/Ig' || true
   docker rm -f "$name" >/dev/null 2>&1 || true
-  rm -rf "$test_dir" 2>/dev/null || true
+  fixture_remove "$test_dir" 2>/dev/null || true
 }
 trap cleanup EXIT
 

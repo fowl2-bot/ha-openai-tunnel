@@ -6,7 +6,7 @@
 set -euo pipefail
 
 native() {
-  docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
     --noproxy '*' -fsS --max-time 12 "$@"
 }
 

@@ -48,10 +48,19 @@ isolated engine only after checking that the fixed tags
 haos-media-stack:ci and haos-media-stack:sso-ci will not overwrite images
 used by another job. Existing media_stack/smoke-test.sh and
 media_stack/sso/smoke-test.sh use Docker CLI and synthetic directories.
-They are not yet certified for rootless Podman: particularly the SSO
-fixture's sudo/chown, container network and subordinate UID handling.
-Adapt and verify before executing on a shared runner; do not bind real
-media or publish any non-loopback ports.
+They accept an opt-in local rootless Podman engine, with fixture ownership
+and cleanup inside the Podman user namespace. Native compatibility
+still requires validation on the reserved runner. From the repository root
+(after importing and inspecting the local image tags):
+
+    MEDIA_STACK_CONTAINER_ENGINE=podman IMAGE_TAG=localhost/haos-media-stack:ci bash media_stack/smoke-test.sh
+    MEDIA_STACK_CONTAINER_ENGINE=podman MEDIA_STACK_TEST_WITH_ADMIN_PASSWORD=true IMAGE_TAG=localhost/haos-media-stack:ci bash media_stack/smoke-test.sh
+    MEDIA_STACK_CONTAINER_ENGINE=podman RUN_BROWSER_SSO=false IMAGE_TAG=localhost/haos-media-stack:sso-ci bash media_stack/sso/smoke-test.sh
+
+The opt-in rejects rootful/remote Podman and WebKit mode; Docker-based
+WebKit acceptance remains separate. Run only one suite at a time on a
+reserved runner with unused loopback test ports and network subnet.
+Do not bind real media or publish any non-loopback ports.
 
 Use scripts/prepare_local_apps.py on the exact committed checkout to stage
 local app manifests with disabled host ports, manual boot and explicit

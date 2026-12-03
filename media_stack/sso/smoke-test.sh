@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Disposable *arr integrated-HA-auth proof; does not touch live HAOS.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/../smoke-runtime.sh"
 image="${IMAGE_TAG:-haos-media-stack:sso-ci}"
 root="$(mktemp -d)"
 name="sso-media-$$"
@@ -11,7 +12,7 @@ cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   # Protected service state is owned by a non-runner UID in the test image.
-  sudo rm -rf "$root" 2>/dev/null || true
+  fixture_admin rm -rf -- "$root" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -23,13 +24,13 @@ python3 media_stack/sso/create-fixture.py "$root/media/movies/Profile Isolation.
 # The launcher deliberately preserves user-provided folders and refuses
 # non-writable media; prepare this test-owned directory with the same
 # root:media(2100)/2775 ownership as a fresh bootstrap creates.
-sudo chown 0:2100 "$root/media/movies"
-sudo chmod 2775 "$root/media/movies"
+fixture_admin chown 0:2100 "$root/media/movies"
+fixture_admin chmod 2775 "$root/media/movies"
 echo '{"auto_configure": false, "plugins": ["playback-reporting", "jellyfin-enhanced", "open-subtitles"]}' > "$root/data/options.json"
 # The new preboot options gate requires root ownership and mode 0600 before
 # plugin loading. A runner-owned 0644 fixture would fail before Jellyfin starts.
 chmod 0600 "$root/data/options.json"
-sudo chown 0:0 "$root/data/options.json"
+fixture_admin chown 0:0 "$root/data/options.json"
 docker network create --subnet 172.30.32.0/24 "$net" >/dev/null
 docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
   --mount "type=bind,src=$root/data,dst=/data" \
@@ -91,7 +92,7 @@ done
 # Request identity comes from the caller's HA session *only* in production;
 # CI mimics Supervisor's verified headers to exercise proxy controls.
 client() {
-  docker run --rm --network "$net" --ip 172.30.32.2 curlimages/curl:8.16.0 \
+  docker run --rm --network "$net" --ip 172.30.32.2 docker.io/curlimages/curl:8.16.0 \
     --noproxy '*' -sS --max-time 12 \
     -H 'X-Ingress-Path: /api/hassio_ingress/mocktoken' \
     -H "X-Remote-User-Id: ${HA_TEST_USER-admin-test-user}" \
@@ -152,7 +153,7 @@ for spec in "${specs[@]}"; do
     [[ "$code" == 403 ]] || { echo "$svc $check HA identity bypass: $code" >&2; exit 1; }
   done
 
-  code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+  code="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
     --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 \
     "http://$name:$internal/" || true)"
   [[ "$code" == 000 ]] || { echo "$svc raw backend leaked: HTTP $code" >&2; exit 1; }
@@ -169,7 +170,7 @@ code="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 http:/
 [[ "$code" == 403 ]] || { echo "qBittorrent raw port bypass: $code" >&2; exit 1; }
 code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http://$name:8099/qbittorrent/")"
 [[ "$code" == 403 ]] || { echo "qBittorrent non-admin bypass: $code" >&2; exit 1; }
-code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+code="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
   --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 \
   "http://$name:8081/" || true)"
 [[ "$code" == 000 ]] || { echo "qBittorrent raw bypass-enabled backend leaked: HTTP $code" >&2; exit 1; }
@@ -183,7 +184,7 @@ code="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code}' "http:
 [[ "$code" == 403 ]] || { echo "Seerr non-admin SSO bypass: $code" >&2; exit 1; }
 code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:15055/)"
 [[ "$code" == 403 ]] || { echo "Seerr direct port bypass: $code" >&2; exit 1; }
-code="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+code="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
   --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3 \
   "http://$name:5056/" || true)"
 [[ "$code" == 000 ]] || { echo "Seerr internal backend leaked: HTTP $code" >&2; exit 1; }
@@ -396,7 +397,7 @@ code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 \
 
 # Simulate the native Jellyfin client. Its own backend-issued secret remains
 # inside this test and is never shown by the HA browser pairing page.
-quick="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+quick="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
   --noproxy '*' -fsS --max-time 5 -X POST \
   -H 'Authorization: MediaBrowser Client="Jellyfin TV", Device="Demo TV", DeviceId="ci-tv-12345", Version="1.0"' \
   "http://$name:8096/QuickConnect/Initiate")"
@@ -428,13 +429,13 @@ replayed="$(client -X POST -H 'Origin: https://dawnha.local:8123' \
   --data-urlencode "profile=shared" --data-urlencode "code=$quick_code" \
   -o /dev/null -w '%{http_code}' "http://$name:8099/jellyfin/pair")"
 [[ "$replayed" == 403 ]] || { echo 'Pairing token replay accepted'; exit 1; }
-state="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+state="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
   --noproxy '*' -fsS --max-time 6 \
   "http://$name:8096/QuickConnect/Connect?secret=$quick_secret")"
 printf '%s' "$state" | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["Authenticated"] is True'
 # Actually redeem the code as the *native* phone/TV client and confirm the
 # account ID is the limited Viewer, never the HA/Jellyfin administrator.
-authed="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0 \
+authed="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0 \
   --noproxy '*' -fsS --max-time 6 -X POST \
   -H 'Content-Type: application/json' \
   --data-binary "{\"Secret\":\"$quick_secret\"}" \
@@ -527,7 +528,7 @@ qbit_nonadmin="$(HA_TEST_GROUPS=system-users client -o /dev/null -w '%{http_code
 [[ "$qbit_nonadmin" == 403 ]] || {
   echo "qBittorrent non-admin ingress bypass after restart: $qbit_nonadmin" >&2; exit 1;
 }
-qbit_direct="$(docker run --rm --network "$net" --ip 172.30.32.4 curlimages/curl:8.16.0   --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3   "http://$name:8081/" || true)"
+qbit_direct="$(docker run --rm --network "$net" --ip 172.30.32.4 docker.io/curlimages/curl:8.16.0   --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 3   "http://$name:8081/" || true)"
 [[ "$qbit_direct" == 000 ]] || {
   echo "qBittorrent internal port exposed after restart: $qbit_direct" >&2; exit 1;
 }

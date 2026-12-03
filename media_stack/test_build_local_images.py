@@ -41,7 +41,8 @@ class BuildDriverTests(unittest.TestCase):
 
     def fake_run(self, args, *, check):
         self.assertTrue(check)
-        self.assertEqual(args[:3], ["podman", "run", "--rm"])
+        self.assertEqual(args[:4], ["podman", "--remote=false", "run", "--rm"])
+        self.assertIn("--userns=host", args)
         self.assertNotIn("--privileged", args)
         self.assertNotIn("--publish", args)
         self.assertNotIn("--network=host", args)

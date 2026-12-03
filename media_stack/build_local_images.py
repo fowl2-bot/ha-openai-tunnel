@@ -49,7 +49,7 @@ def build(archive, commit, archive_sha256, runner, output):
         raise ValueError("Unsafe Podman mount path")
     # A rootful Podman invocation is deliberately rejected.
     if subprocess.check_output(
-        ["podman", "info", "--format", "{{.Host.Security.Rootless}}"], text=True
+        ["podman", "--remote=false", "info", "--format", "{{.Host.Security.Rootless}}"], text=True
     ).strip() != "true":
         raise RuntimeError("Rootless Podman is required")
     with tempfile.TemporaryDirectory(prefix=".media-build-", dir=parent) as temp:
@@ -82,7 +82,8 @@ def build(archive, commit, archive_sha256, runner, output):
         if not (source / "media_stack" / "flake.nix").is_file():
             raise ValueError("Missing flake")
         subprocess.run([
-            "podman", "run", "--rm", "--pull=missing", "--user", "0:0",
+            "podman", "--remote=false", "run", "--rm", "--pull=missing",
+            "--userns=host", "--user", "0:0",
             "--security-opt=no-new-privileges",
             "--mount", f"type=bind,src={source},dst=/source,ro=true",
             "--mount", f"type=bind,src={artifacts},dst=/output",
