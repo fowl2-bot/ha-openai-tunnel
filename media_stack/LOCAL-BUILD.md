@@ -83,3 +83,44 @@ local image tags. Staging is not image import, installation, or release
 acceptance. The full six-service build/smoke issue #563 and native
 acceptance #13/#14 remain separate from deployment. The Seerr fail-closed
 route must remain disabled until its native household security gate passes.
+
+## Optional shared SSH cache
+
+Local persistent caching works without a shared server. For an approved,
+reachable private SSH cache, pass the additional arguments:
+
+    --cache-host dawnha-cache.example.ts.net --cache-port 2222 \
+    --cache-credentials /absolute/private/cache-credentials
+
+The bundle is an operator-provisioned real directory owned by the build
+user, mode 0700, outside the source archive and output directory.
+It contains:
+
+* `known_hosts`: verified server public host key, pinned for the selected
+  host and port (e.g. `[dawnha-cache.example.ts.net]:2222 ssh-ed25519 ...`).
+* `read_key`: dedicated private SSH reader key, mode 0600, usable
+  noninteractively. No SSH agent forwarding.
+* `trusted-public-keys`: whitespace-separated Nix public signing keys,
+  in `name:base64` format. The upstream default trust is retained.
+
+The build uses a generated SSH config, strict host-key checking, native
+`ssh://` substitution and Nix signature verification. The endpoint must
+be private and reachable from the rootless container. No host network
+mode or host SSH config is imported. If cache substitution fails, Nix
+can still use its normal upstream cache/build path.
+
+Add `--publish` to explicitly sign and publish both output closures.
+This requires a persistent local store (not `--no-cache`), and two
+additional mode-0600 files: `publish_key` (dedicated trusted publisher
+SSH key) and `signing_key` (Nix secret signing key). The signing key and
+publisher key are mounted only into a separate publication container,
+never into the source build container. Credentials are copied into
+private temporary directories with restrictive permissions, mounted
+read-only and removed on normal cleanup. Do not archive the temporary
+directory or use an untrusted host/runner. The manifest records whether
+SSH substitution was configured and publication succeeded (not whether
+the remote cache actually supplied any paths). An explicit publication
+failure fails the invocation without promoting its output directory;
+the already-built local Nix paths remain cached for retry. This
+interface is opt-in; do not configure real keys or a deployed endpoint
+before validating the isolated end-to-end test.

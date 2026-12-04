@@ -1,4 +1,5 @@
 """Host-only build driver tests; no container engine or network."""
+import base64
 import hashlib
 import io
 import json
@@ -59,6 +60,9 @@ class BuildDriverTests(unittest.TestCase):
         dest_arg = next(x for x in args if x.endswith("dst=/output"))
         dest = Path(dest_arg.split("src=", 1)[1].split(",dst=", 1)[0])
         (dest / "nix-version.txt").write_text("nix (test)\n")
+        (dest / "nix-store-paths.txt").write_text(
+            "/nix/store/" + "a" * 32 + "-media.tar.gz\n"
+            "/nix/store/" + "b" * 32 + "-sso.tar.gz\n")
         for name in driver.OUTPUTS.values():
             (dest / name).write_bytes(name.encode())
 
@@ -84,6 +88,123 @@ class BuildDriverTests(unittest.TestCase):
         with patch.object(driver.subprocess, "run", side_effect=self.fake_run) as run:
             self.build()
         self.assertIn("media-nix-" + "b" * 64 + ":/nix", run.call_args.args[0])
+
+    def credentials(self):
+        bundle = self.root / "credentials"
+        bundle.mkdir(mode=0o700)
+        for name, value in {
+            "known_hosts": "pinned host key",
+            "trusted-public-keys": "builder:" + base64.b64encode(bytes(32)).decode(),
+            "read_key": "READ-SECRET",
+            "publish_key": "PUBLISH-SECRET",
+            "signing_key": "SIGNING-SECRET",
+        }.items():
+            path = bundle / name
+            path.write_text(value)
+            path.chmod(0o600)
+        return bundle
+
+    def test_read_only_ssh_cache(self):
+        bundle = self.credentials()
+        def run(args, *, check):
+            mount = next(x for x in args if x.endswith("dst=/cache,ro=true"))
+            directory = Path(mount.split("src=", 1)[1].split(",dst=", 1)[0])
+            self.assertEqual(set(x.name for x in directory.iterdir()),
+                             {"known_hosts", "read_key", "ssh_config"})
+            config = (directory / "ssh_config").read_text()
+            self.assertIn("StrictHostKeyChecking yes", config)
+            self.assertIn("HostName cache.example.ts.net", config)
+            self.assertIn("IdentityAgent none", config)
+            self.assertIn("extra-substituters = ssh://nix-cache-read?priority=10",
+                          " ".join(args))
+            self.assertIn("require-sigs = true", " ".join(args))
+            self.assertNotIn("trusted=true", " ".join(args))
+            self.assertNotIn("READ-SECRET", " ".join(args))
+            self.fake_run(args, check=check)
+        with patch.object(driver.subprocess, "run", side_effect=run) as cmd:
+            manifest = self.build(cache_host="cache.example.ts.net", cache_credentials=bundle)
+        self.assertEqual(cmd.call_count, 1)
+        self.assertTrue(manifest["ssh_cache_enabled"])
+        self.assertFalse(manifest["ssh_cache_published"])
+        self.assertFalse((self.output / "nix-store-paths.txt").exists())
+
+    def test_publication_separate_from_build(self):
+        bundle = self.credentials()
+        stages = []
+        def run(args, *, check):
+            mount = next(x for x in args if x.endswith("dst=/cache,ro=true"))
+            directory = Path(mount.split("src=", 1)[1].split(",dst=", 1)[0])
+            names = set(x.name for x in directory.iterdir())
+            stages.append(names)
+            if len(stages) == 1:
+                self.fake_run(args, check=check)
+                self.assertNotIn("signing_key", names)
+                self.assertNotIn("publish_key", names)
+            else:
+                self.assertIn("signing_key", names)
+                self.assertIn("publish_key", names)
+                self.assertNotIn("read_key", names)
+                self.assertNotIn("--cap-add=SYS_ADMIN", args)
+                self.assertIn("nix store sign", args[-1])
+                self.assertIn("nix copy --to ssh://nix-cache-publish", args[-1])
+                self.assertIn("media-nix-" + "b" * 64 + ":/nix", args)
+                self.assertNotIn("SIGNING-SECRET", " ".join(args))
+        with patch.object(driver.subprocess, "run", side_effect=run):
+            manifest = self.build(cache_host="cache.example.ts.net", cache_credentials=bundle,
+                                  publish=True)
+        self.assertEqual(len(stages), 2)
+        self.assertTrue(manifest["ssh_cache_published"])
+        self.assertFalse((self.output / "nix-store-paths.txt").exists())
+
+    def test_invalid_cache_configuration(self):
+        bundle = self.credentials()
+        with patch.object(driver.subprocess, "run") as run:
+            for changes in (
+                {"cache_host": "cache.example.ts.net"},
+                {"cache_credentials": bundle},
+                {"cache_host": "host\nProxyCommand malicious", "cache_credentials": bundle},
+                {"cache_host": "host", "cache_port": 0, "cache_credentials": bundle},
+                {"publish": True},
+                {"cache_host": "host", "cache_credentials": bundle, "publish": True,
+                 "no_cache": True},
+            ):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    self.build(**changes)
+            (bundle / "read_key").chmod(0o644)
+            with self.assertRaises(ValueError):
+                self.build(cache_host="host", cache_credentials=bundle)
+            run.assert_not_called()
+
+    def test_symlink_credential_rejected(self):
+        bundle = self.credentials()
+        (bundle / "read_key").unlink()
+        (bundle / "read_key").symlink_to(bundle / "publish_key")
+        with patch.object(driver.subprocess, "run") as run, self.assertRaises(OSError):
+            self.build(cache_host="host", cache_credentials=bundle)
+        run.assert_not_called()
+
+    def test_bad_public_signing_key(self):
+        bundle = self.credentials()
+        (bundle / "trusted-public-keys").write_text("builder:invalid")
+        with patch.object(driver.subprocess, "run") as run, self.assertRaises(ValueError):
+            self.build(cache_host="host", cache_credentials=bundle)
+        run.assert_not_called()
+
+    def test_failed_publication_no_success_directory(self):
+        bundle = self.credentials()
+        with patch.object(driver.subprocess, "run", side_effect=[
+            None, subprocess.CalledProcessError(1, ["podman"])
+        ]) as run:
+            def stage(args, *, check):
+                if run.call_count == 1:
+                    self.fake_run(args, check=check)
+                else:
+                    raise subprocess.CalledProcessError(1, ["podman"])
+            run.side_effect = stage
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.build(cache_host="host", cache_credentials=bundle, publish=True)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.root.glob(".media-build-*")), [])
 
     def test_invalid_inputs_no_build(self):
         with patch.object(driver.subprocess, "run") as run:
