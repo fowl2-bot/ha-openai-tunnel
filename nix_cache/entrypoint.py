@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import stat
 import subprocess
 import sys
 
@@ -48,6 +49,52 @@ def render(options):
         raise ValueError("Configure at least one authorized public key")
     return "\n".join(lines) + "\n"
 
+def mount_record(mountinfo, path):
+    """Select an unambiguous exact mount point, not a parent directory."""
+    matches = []
+    for line in mountinfo.splitlines():
+        before, sep, after = line.partition(" - ")
+        if not sep:
+            continue
+        fields, tail = before.split(), after.split()
+        if len(fields) >= 6 and len(tail) >= 3 and fields[4] == str(path):
+            matches.append((fields[2], fields[3], set(fields[5].split(",")),
+                            tail[0], tail[1]))
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one mount at {path}")
+    return matches[0]
+
+
+def verify_external_store(mountinfo, data, store):
+    data_dev, _, _, _, data_source = mount_record(mountinfo, data)
+    cache_dev, root, flags, fs, source = mount_record(mountinfo, store)
+    # A nested bind of the specifically provisioned HDD subvolume must
+    # already exist when Docker creates the container. Neither a directory
+    # on the app data disk nor a bind of an arbitrary media tree qualifies.
+    if (fs != "btrfs" or root != "/@nix-cache" or "rw" not in flags
+            or data_dev == cache_dev or data_source == source):
+        raise ValueError("Cache requires writable dedicated HDD subvolume @nix-cache")
+
+
+def prepare_store(options, data=DATA, mountinfo=None):
+    required = options.get("require_external_store", True)
+    if type(required) is not bool:
+        raise ValueError("require_external_store must be boolean")
+    store = data / "cache"
+    if required:
+        if mountinfo is None:
+            mountinfo = Path("/proc/self/mountinfo").read_text()
+        verify_external_store(mountinfo, data, store)
+    else:
+        # Explicit opt-out only for disposable/private-store testing.
+        store.mkdir(mode=0o700, exist_ok=True)
+    info = store.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Invalid persistent store directory")
+    os.chown(store, UID, UID)
+    store.chmod(0o700)
+    return store
+
 
 SSHD_CONFIG = """Port 2222
 ListenAddress 0.0.0.0
@@ -75,15 +122,11 @@ LoginGraceTime 30
 
 def main():
     os.umask(0o077)
-    authorized = render(json.loads((DATA / "options.json").read_text()))
+    options = json.loads((DATA / "options.json").read_text())
+    authorized = render(options)
+    prepare_store(options)
     RUN.mkdir(mode=0o755, exist_ok=True)
     RUN.chmod(0o755)
-    store = DATA / "cache"
-    store.mkdir(mode=0o700, exist_ok=True)
-    if store.is_symlink() or not store.is_dir():
-        raise ValueError("Invalid persistent store directory")
-    os.chown(store, UID, UID)
-    store.chmod(0o700)
     key = DATA / "ssh_host_ed25519_key"
     if not key.exists():
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)

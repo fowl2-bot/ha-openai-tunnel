@@ -1,9 +1,12 @@
 """Host-only tests for the public key role configuration."""
 import base64
 import struct
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
 import unittest
 
-from entrypoint import render, canonical_key
+from entrypoint import render, canonical_key, verify_external_store, prepare_store
 
 
 def key(byte):
@@ -34,6 +37,56 @@ class ConfigTests(unittest.TestCase):
                      {"publisher_keys": [key(1)], "min_free_gib": 0}):
             with self.subTest(opts=opts), self.assertRaises(ValueError):
                 render(opts)
+
+
+class StorageTests(unittest.TestCase):
+    DATA_MOUNT = "10 1 8:8 /supervisor/addons/data/local_nix_cache /data rw - ext4 /dev/sda8 rw"
+    CACHE_MOUNT = "11 10 0:97 /@nix-cache /data/cache rw - btrfs /dev/sdb1 rw"
+
+    def verify(self, *lines):
+        return verify_external_store("\n".join(lines), Path("/data"), Path("/data/cache"))
+
+    def test_dedicated_nested_mount(self):
+        self.verify(self.DATA_MOUNT, self.CACHE_MOUNT)
+
+    def test_missing_or_wrong_mount_rejected(self):
+        for mount in ("", self.CACHE_MOUNT.replace("/@nix-cache", "/@library"),
+                      self.CACHE_MOUNT.replace("/dev/sdb1", "/dev/sda8"),
+                      self.CACHE_MOUNT.replace("0:97", "8:8"),
+                      self.CACHE_MOUNT.replace("rw -", "ro -"),
+                      self.CACHE_MOUNT.replace("btrfs", "ext4"),
+                      self.CACHE_MOUNT + "\n" + self.CACHE_MOUNT):
+            with self.subTest(mount=mount), self.assertRaises(ValueError):
+                self.verify(self.DATA_MOUNT, mount)
+
+    def test_missing_external_mount_does_not_create_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            with patch("entrypoint.os.chown") as chown:
+                with self.assertRaises(ValueError):
+                    prepare_store({}, data, "")
+                chown.assert_not_called()
+                self.assertFalse((data / "cache").exists())
+
+    def test_explicit_private_test_store(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            with patch("entrypoint.os.chown") as chown:
+                store = prepare_store({"require_external_store": False}, data, "")
+                chown.assert_called_once()
+                self.assertEqual(store, data / "cache")
+                self.assertEqual(store.stat().st_mode & 0o777, 0o700)
+
+    def test_symlink_and_non_boolean_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            (data / "cache").symlink_to(data)
+            with patch("entrypoint.os.chown") as chown:
+                with self.assertRaises(ValueError):
+                    prepare_store({"require_external_store": False}, data, "")
+                with self.assertRaises(ValueError):
+                    prepare_store({"require_external_store": "false"}, data, "")
+                chown.assert_not_called()
 
 
 if __name__ == "__main__":

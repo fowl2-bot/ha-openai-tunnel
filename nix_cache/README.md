@@ -7,8 +7,9 @@ mapping alone is not a tailnet ACL). Do not enable public forwarding.
 
 The pinned Debian base installs Nix/OpenSSH from Debian's package repositories.
 The runtime is separate from the persistent cache at /data/cache (Nix
-logical store /nix/store). HAOS owns /data; verify actual disk placement and
-capacity, especially before moving to an HDD. Host key persists in /data.
+logical store /nix/store). HAOS owns /data; by default the app refuses
+to start unless /data/cache is a separately mounted dedicated Btrfs
+subvolume @nix-cache on a different filesystem. Host key persists in /data.
 Use a dedicated Ed25519 key for each read and publisher identity; only raw
 public keys go in app options. Verify the host fingerprint locally before
 pinning the public host key in clients' known_hosts. Do not disable strict
@@ -61,3 +62,81 @@ network namespace cleanup permission error, so replacement was used.
 This is an isolated synthetic test, not live HAOS or cross-machine
 acceptance. Actual tailnet routing, app installation, storage placement,
 client configuration, hard quota and automated publication remain open.
+
+## DawnHA deployment candidate (not deployed)
+
+DawnHA's HDD is mounted at /media/dawnha_storage (Btrfs /dev/sdb1,
+about 1.8 TiB available as of 2026-12-04). Its HAOS /data disk is
+/dev/sda8, with only 28 GiB available. Do not write a large cache
+there or grant the app the entire media/share tree.
+
+Supervisor app map entries can change the destination but not select
+an arbitrary source subdirectory. The candidate is therefore a
+host-managed nested bind mount of a dedicated HDD subvolume into the
+app's existing private data directory. No new app capabilities,
+media map, Docker socket, host networking or Supervisor API access
+are required. The host-side mount is a custom HAOS configuration
+and must be validated on the installed release before relying on it.
+
+Provisioning checklist (operator approval and production reservation
+required; these steps have NOT been executed):
+
+1. Verify the real HDD mount and existing Btrfs quota configuration.
+   Create a new dedicated @nix-cache subvolume on that filesystem;
+   do not reuse, delete or alter @archive, @library or @backups.
+   Apply a reviewed per-subvolume hard quota (proposed initial
+   100 GiB) and verify actual enforcement with a small disposable
+   fixture. Do not enable filesystem-wide quota accounting on the
+   existing media disk without assessing its impact.
+2. Stage/install app with manual boot, port mapping disabled, and
+   public SSH keys only. Discover its actual private data directory
+   from Supervisor/host metadata, not an assumed legacy path.
+   While the app is stopped, create an empty real cache directory
+   within it. Bind mount only the dedicated HDD subvolume there.
+   Verify exact source, root, filesystem, ownership and mount
+   ordering on the host. Persist via a reviewed host mount unit
+   with the HDD mount as a dependency; do not make ad-hoc Docker
+   container edits. Remove the bind before uninstalling/recreating
+   the app data directory.
+3. Start with require_external_store=true (default). Startup
+   requires exact /data and /data/cache mount records, writable
+   Btrfs root /@nix-cache, distinct source devices, and a real
+   directory. Existing Docker nested mounts must be visible when
+   the container is created. If the guard rejects the actual
+   mount, stop and diagnose rather than disable it. Verify after
+   restart/reboot; deliberately test missing mount refusal in a
+   disposable instance. Store quota enforcement is a separate
+   host-side prerequisite: the app's guard does not measure quota.
+4. Keep host key/options in the app's small SSD private data
+   directory. Cache files are reproducible and excluded from app
+   backups (backup_exclude: cache/*). Verify exclusion on a small
+   disposable backup and avoid backing up the cache via media
+   backup. Never restore cache data onto the SSD.
+5. Use the existing Tailscale app's TCP Services configuration.
+   Installed 0.30.7 exposes the services option and already uses
+   svc:t3-dawnha. Add a separate svc:nix-cache-dawnha TCP service
+   on port 2222, targeting the private Nix app container listener
+   via reachable internal address; no published host port, no
+   Funnel. Verify the exact installed app/service target support
+   and connectivity first (Docker DNS may not be available in the
+   Tailscale host network namespace). Restrict service grants to
+   the intended build identities; do not broaden existing grants.
+   Confirm authorized tailnet TCP/SSH works, unauthorized tailnet
+   identities and LAN/public direct connections fail, and existing
+   services are unchanged. Use the pinned host key and distinct
+   SSH reader/publisher credentials as described above.
+6. Validate PR198 runner integration end-to-end with synthetic
+   credentials before provisioning real ones. Confirm signature
+   failure when untrusted, successful substitution when trusted,
+   read-key write rejection, second-container publication, store
+   persistence and quota behavior. Then test each actual builder.
+
+The mount guard does not prove a physical HDD versus another Btrfs
+device: the operator must validate the actual source and quota.
+For disposable local container tests only, set
+require_external_store=false and bind a private fixture /data; this
+restores the original private-store mode. Do not use that opt-out
+on production DawnHA. A host-managed mount is not a standard
+Supervisor feature; if recursive bind visibility or lifecycle
+ordering cannot be reliably validated, leave the app stopped and
+choose a supported alternate storage isolation method instead.
