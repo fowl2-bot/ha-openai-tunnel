@@ -10,6 +10,7 @@ LABEL io.hass.version="${BUILD_VERSION}" \
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/devshell/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV T3CODE_ENVIRONMENT_LABEL=DawnHA
 
 # Base OS/runtime tools only. Do not install python/python3/pip packages.
 RUN apt-get update \
