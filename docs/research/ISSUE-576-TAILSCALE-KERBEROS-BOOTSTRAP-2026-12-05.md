@@ -16,7 +16,7 @@ Tailscale can attest **who/what is on the wire** (a user, a tagged device, or a 
 The realistic conclusion:
 
 - **Workloads / automation (Linux, containers, `kinit`, SSSD):** feasible today with a **broker-assisted PKINIT** flow (Tailscale whois/app-capability → OIDC → step-ca certificate → MIT KDC `pkinit_san`/`pkinit_cert_match`), or simply a **keytab** for the service identity. This is the smallest viable prototype and the only part that can be shown to work without native-client unknowns.
-- **Native interactive clients (Windows Explorer, iOS Files):** **hard blockers.** Windows' LSA does not natively consume third-party credential caches (KfW MSLSA is read-write since Vista but native Explorer consumption is not established); iOS Kerberos SSO requires **MDM + on-prem AD**, activates on HTTP 401, and its **Files/SMB** integration is not documented.
+- **Native interactive clients (Windows Explorer, iOS Files):** **hard blockers.** Windows' LSA does not natively consume third-party credential caches; KfW MSLSA is documented read-write on Vista in 3.2.x-era notes, but current KfW 4.4 behaviour and native Explorer consumption are **not established** (§3.5); iOS Kerberos SSO requires **MDM + on-prem AD**, activates on HTTP 401, and its **Files/SMB** integration is not documented.
 - **Service acceptor:** a **dedicated keytab** lets Samba verify tickets from an external MIT KDC, but **PAC/authorization** semantics (groups, claims) generally need AD or winbind; a dedicated keytab proves *acceptor* support, not full AD authorization. KSMBD is tracked separately in #575.
 - **Revocation** is the weakest property: Kerberos tickets are valid until expiry; PKINIT CRL checking is optional and often not enforced. Short TGT lifetimes are the practical mitigation.
 
@@ -39,6 +39,8 @@ Consequence: a tagged workload (the likely shape of a cache/automation node) **c
 
 The destination application reads source identity via the host's `tailscaled` LocalAPI; identity headers from Tailscale Serve are "populated only for users, not tagged devices" ([Tailscale identity](https://tailscale.com/docs/concepts/tailscale-identity)). The trust boundary is therefore **the node running `tailscaled`**: a broker must run on that node (or over a channel the node's operator controls). A compromised endpoint that can speak to the broker can claim any user the broker will map — so the broker must bind issuance to the **node key / whois result**, not to a self-asserted username.
 
+**whois attests the node, not the process.** Any local process (including malware with code execution on the node) can call the same LocalAPI/broker and request a ticket for the mapped user. Network reachability is therefore **not** an authorization decision. A safe broker must require a **local capability or credential beyond network reachability** (e.g. a per-host secret, a hardware-backed key, or an admin-installed policy) before issuing, and must be treated as an **admin-trusted host** component. This limits the model to hosts whose operator is trusted not to mint arbitrary tickets, and it is the reason the broker cannot be a thin, unauthenticated whois→cert relay.
+
 ### 2.3 tsidp = OIDC, not Kerberos
 
 `tsidp` is an experimental OIDC/OAuth server that uses LocalAPI `whois` to identify the caller and issues ID/access tokens ([tsidp](https://tailscale.com/docs/features/tsidp), validated 2026-03-10). App-capability grants (`tailscale.com/cap/tsidp`) support `users`, `resources`, and `extraClaims`, and grants are per-request and updated immediately ([Application capabilities](https://tailscale.com/docs/features/access-control/grants/grants-app-capabilities), validated 2025-12-01). This gives an **explicit, admin-controlled principal mapping** (via `extraClaims`) that a downstream broker can trust — but tsidp speaks OIDC, **not** Kerberos. The docs describe OIDC discovery, DCR, and MCP use; they do **not** document an RFC 8628 device-authorization grant. **Device grant is not established for tsidp** (treat as unsupported until proven).
@@ -59,7 +61,7 @@ MIT `krb5.conf` ships a `certauth` interface (since 1.16) with three built-in mo
 - `pkinit_eku` — rejects certs lacking an EKU consistent with `pkinit_eku_checking`.
 - `dbmatch` — authorizes/rejects by the per-principal `pkinit_cert_match` string attribute.
 
-Client side, `pkinit_cert_match` selects exactly one cert (SAN/EKU/KU/Subject/Issuer rules), `pkinit_eku_checking` validates the KDC cert, and `pkinit_revok` / `pkinit_require_cr_l_checking` control CRL checking (default: check available CRLs, but **absent CRL is OK unless `pkinit_require_cr_l_checking = true`**). `preferred_preauth_types` defaults to `17, 16, 15, 14`, i.e. PKINIT is attempted first. **No arbitrary SAN issuance is implied**: the KDC only trusts certs whose SAN/UPN matches the requested principal (or matches `pkinit_cert_match`); a CA that issues arbitrary SANs would break this, so the CA must be constrained (see §3.3).
+Client side, `pkinit_cert_match` selects exactly one cert (SAN/EKU/KU/Subject/Issuer rules), `pkinit_eku_checking` validates the KDC cert, and `pkinit_revoke` / `pkinit_require_crl_checking` control CRL checking (default: check available CRLs, but **absent CRL is OK unless `pkinit_require_crl_checking = true`**). `preferred_preauth_types` defaults to `17, 16, 15, 14` — SPAKE (17) first, PKINIT (16) second, then encrypted-timestamp (15) and encrypted-challenge/FAST (14) — so PKINIT is attempted **early but after SPAKE**, not strictly first. **No arbitrary SAN issuance is implied**: the KDC only trusts certs whose SAN/UPN matches the requested principal (or matches `pkinit_cert_match`); a CA that issues arbitrary SANs would break this, so the CA must be constrained (see §3.3).
 
 ### 3.2 FreeIPA external-IdP "idp" preauth = the closest OIDC→Kerberos bridge
 
@@ -98,6 +100,8 @@ Apple's Kerberos SSO extension ([Apple Platform Deployment](https://support.appl
 
 **Blockers for this issue:** (a) it targets **AD**, not a plain MIT KDC; (b) **Files/SMB integration is not documented** — the extension is described for websites/apps/file servers generically, not for the Files app SMB client; (c) MDM is mandatory. So "iOS Files over SMB with no prompts" is **not established**.
 
+**Trajectory note:** Apple is steering macOS toward **Platform SSO** (with the Kerberos SSO extension payload positioned as the AD-oriented, extensible-SSO mechanism). A reviewer should treat the AD+MDM Kerberos-extension path as the current documented option but expect it to be superseded; do not build a long-lived design on it without re-checking Apple's deployment guidance.
+
 ---
 
 ## 4. Service acceptor: Samba vs KSMBD
@@ -105,6 +109,10 @@ Apple's Kerberos SSO extension ([Apple Platform Deployment](https://support.appl
 A **dedicated keytab** lets Samba verify tickets from an external KDC: `kerberos method = dedicated keytab` + `dedicated keytab file = ...`, where "the latter method relies on kerberos to find the correct keytab entry instead of filtering based on expected principals" ([smb.conf](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html)). `kerberos encryption types = strong` restricts to AES (avoid `legacy`/RC4, CVE-2022-37966).
 
 **But acceptor ≠ full authorization.** Samba maps SIDs→POSIX identities via idmap and, for AD semantics (group membership from the PAC, claims), generally expects `security = ads`/`domain` with winbind or an AD DC. A standalone Samba server with a dedicated keytab can **authenticate** a Kerberos client but does not by itself reproduce AD PAC/claims authorization. **Do not assume a dedicated keytab implies PAC support.** KSMBD acceptor/PAC handling is tracked separately in **#575** and must be verified against the exact HAOS kernel, not inferred from Samba.
+
+**SPN/DNS mechanics (common acceptor failure mode).** The service keytab must contain the exact SPN the client requests — for SMB that is `cifs/<host-fqdn>@REALM` (and often `cifs/<shortname>@REALM`). Clients build the SPN from the name they dial, so **reverse-DNS / canonical name mismatches** break ticket validation even when the KDC issued a valid TGT. KDC discovery uses DNS SRV records (`_kerberos._tcp.<realm>`), and `dns_canonicalize_hostname` / `rdns` behaviour changes which host string is used. Any prototype must pin consistent forward/reverse DNS and the exact SPN, or it will fail for reasons unrelated to the identity bootstrap.
+
+**Acceptor hardening is non-optional for interop.** Enforce SMB3 **signing and encryption** (do not weaken them to make a broken identity flow "work"), and explicitly disable NTLM (`ntlm auth = disabled`) so there is no silent NTLM fallback. Recent Windows SMB-signing defaults make this mandatory for a passwordless, Kerberos-only target; leaving NTLM enabled would undermine the entire threat model.
 
 ---
 
@@ -129,12 +137,14 @@ A **dedicated keytab** lets Samba verify tickets from an external KDC: `kerberos
 1. **Native Windows Explorer consumption of KfW/LSA-injected tickets is unproven.** This is the single biggest blocker for "passwordless Explorer." Needs a real Windows test with KfW 4.4 + `mit2ms` against a KDC, checking whether Explorer issues SMB3 without a prompt.
 2. **iOS Files + SMB is not documented.** Apple's extension is AD-oriented and MDM-gated; Files integration is unproven. Treat as a blocker, not a maybe.
 3. **Revocation vs session lifetime.** Kerberos has no immediate revocation; PKINIT CRL checking is optional and frequently not enforced. Mitigation: short TGT/cert lifetimes + principal disable. A compromised endpoint keeps access until expiry.
-4. **Trust boundary / compromised endpoint.** The broker must bind issuance to the **node's whois result / node key**, not a self-asserted username, or any process on the node can mint any principal's ticket. Prefer app-capability-gated issuance with an explicit principal claim.
+4. **Trust boundary / compromised endpoint.** The broker must bind issuance to the **node's whois result / node key**, not a self-asserted username — and because whois attests the **node, not the process**, any local process can invoke the broker. Issuance must require a **local capability/credential beyond network reachability** (per-host secret, hardware-backed key, admin-installed policy), limiting the model to **admin-trusted hosts**. A thin unauthenticated whois→cert relay is unsafe.
 5. **tsidp device grant not established.** If a headless client needs OIDC, tsidp's documented flows are browser/DCR; RFC 8628 is not documented. Do not depend on it.
 6. **CA must not issue arbitrary SANs.** The whole PKINIT mapping rests on the CA constraining identity (step-ca non-admin = own email only; `pkinit_san`/`pkinit_cert_match` on the KDC). A permissive CA breaks the model.
 7. **Samba dedicated keytab ≠ PAC.** Acceptor authentication is not authorization; AD group/claims need AD or winbind. Verify KSMBD separately (#575).
-8. **Heimdal bx509d is an impersonation service.** Avoid unless a strong reason; prefer client-side key generation.
-9. **Current KfW 4.4 MSLSA behaviour unverified** (4.4/3.2.2 relnotes unreachable during this research). Re-validate before any Windows recommendation.
+8. **SPN/DNS is a top acceptor failure mode.** The keytab must hold the exact `cifs/<host>@REALM` SPN the client dials; forward/reverse DNS and canonicalization must be consistent, or valid TGTs still fail. Pin this in any prototype.
+9. **Acceptor hardening.** Enforce SMB3 signing/encryption and set `ntlm auth = disabled`; a passwordless Kerberos-only target must not keep an NTLM fallback.
+10. **Heimdal bx509d is an impersonation service.** Avoid unless a strong reason; prefer client-side key generation.
+11. **Current KfW 4.4 MSLSA behaviour unverified** (4.4/3.2.2 relnotes unreachable during this research). Re-validate before any Windows recommendation.
 
 ---
 
@@ -154,7 +164,9 @@ A **dedicated keytab** lets Samba verify tickets from an external KDC: `kerberos
 
 ---
 
-## 8. Evidence / sources (all accessed 2026-12-05)
+## 8. Evidence / sources
+
+All sources were **accessed 2026-12-05**. Inline "validated" dates in §2–§3 are the **source pages' own "last validated" stamps** (e.g. Tailscale's "Last validated …"), not the access date; they are reproduced to help judge freshness.
 
 - Tailscale identity (user/node/tag, LocalAPI, Serve headers): https://tailscale.com/docs/concepts/tailscale-identity
 - tsidp (OIDC, whois, app capability `extraClaims`; no device grant documented): https://tailscale.com/docs/features/tsidp
