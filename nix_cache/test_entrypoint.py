@@ -3,10 +3,10 @@ import base64
 import struct
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import unittest
 
-from entrypoint import render, canonical_key, verify_external_store, prepare_store
+from entrypoint import render, canonical_key, verify_external_store, prepare_store, allow_store_traversal
 
 
 def key(byte):
@@ -87,6 +87,31 @@ class StorageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     prepare_store({"require_external_store": "false"}, data, "")
                 chown.assert_not_called()
+
+
+class DataTraversalTests(unittest.TestCase):
+    def test_private_root_directory_gets_execute_only(self):
+        import stat
+        data = Mock()
+        data.lstat.return_value = Mock(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+        allow_store_traversal(data)
+        data.chmod.assert_called_once_with(0o701)
+
+    def test_existing_traversal_is_preserved(self):
+        import stat
+        data = Mock()
+        data.lstat.return_value = Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        allow_store_traversal(data)
+        data.chmod.assert_not_called()
+
+    def test_wrong_owner_or_symlink_fails(self):
+        import stat
+        for mode, uid in ((stat.S_IFDIR | 0o700, 10001), (stat.S_IFLNK | 0o777, 0)):
+            data = Mock()
+            data.lstat.return_value = Mock(st_mode=mode, st_uid=uid)
+            with self.assertRaises(ValueError):
+                allow_store_traversal(data)
+            data.chmod.assert_not_called()
 
 
 if __name__ == "__main__":

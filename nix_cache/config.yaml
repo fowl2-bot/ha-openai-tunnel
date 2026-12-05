@@ -1,5 +1,5 @@
 name: Nix SSH Cache
-version: "0.0.2"
+version: "0.0.3"
 slug: nix_cache
 description: Private shared Nix store for trusted build machines
 arch:

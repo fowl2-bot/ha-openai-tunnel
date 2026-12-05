@@ -96,6 +96,18 @@ def prepare_store(options, data=DATA, mountinfo=None):
     return store
 
 
+def allow_store_traversal(data):
+    # sshd's non-root forced command must traverse the app's private
+    # data mount to reach its UID-owned store. Do not grant directory
+    # listing/read/write access or relax any private key permissions.
+    info = data.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
+        raise ValueError("App data directory must be a real root-owned directory")
+    mode = stat.S_IMODE(info.st_mode)
+    if not mode & stat.S_IXOTH:
+        data.chmod(mode | stat.S_IXOTH)
+
+
 SSHD_CONFIG = """Port 2222
 ListenAddress 0.0.0.0
 HostKey /data/ssh_host_ed25519_key
@@ -133,6 +145,7 @@ def main():
     if key.is_symlink():
         raise ValueError("Invalid SSH host key")
     key.chmod(0o600)
+    allow_store_traversal(DATA)
     (RUN / "authorized_keys").write_text(authorized)
     # sshd opens the authorized_keys as the target user.
     (RUN / "authorized_keys").chmod(0o644)
