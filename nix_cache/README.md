@@ -238,9 +238,19 @@ the operator must validate both. Per-session checks narrow the window for
 mount-loss failures; they are not an atomic guarantee during an existing
 RPC. Do not unmount the disk while the service is running.
 For disposable local container tests only, set
-require_external_store=false and bind a private fixture /data; this
-restores the original private-store mode. Do not use that opt-out
-on production DawnHA. A host-managed mount is not a standard
-Supervisor feature; if recursive bind visibility or lifecycle
-ordering cannot be reliably validated, leave the app stopped and
-choose a supported alternate storage isolation method instead.
+require_external_store=false in the fixture options JSON and bind a
+private fixture /data. This option is absent from the Supervisor schema;
+the fallback is refused if the media mapping exists. The production
+AppArmor policy also denies legacy /data/cache access.
+
+2026-12-06 regression evidence: 15 host unit tests and shell syntax
+passed. The final profile compiled on jLap with apparmor_parser
+-Q -T -K (without loading it). Rebuilt app image f6b46f9895429aa3dd3596f46e3f7650b2fc0dbe3106c6bf0c74e2a5b456c7bf
+passed private-store signed publication and fresh SSH substitution
+(op-3195-8pgsrt, exit 0, log SHA256
+0b8251c7e4814f6dbfe0f0444361402dcca9d46197db23e1824905b26b7dc1d9).
+The disposable network and container were confirmed absent after teardown.
+A separate native --check-store probe refused the noncustom profile.
+This is not evidence that the custom enforcing profile permits the
+real external store or denies sibling access; the enforced fixture
+tests remain mandatory before deployment.
