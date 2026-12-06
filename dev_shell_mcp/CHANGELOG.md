@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.11 - 2026-12-06
+
+- Update pinned uv/uvx to 0.13.13 for both supported architectures (official SHA-256 checksums verified).
+- Refresh baked CPython 3.14.10 build containing OpenSSL 3.5.10; assert OpenSSL 3.5.10 at build time and in smoke test.
+- Fix smoke-test quoting regression so bash -n passes inside the docker smoke script.
+
 ## 0.1.10 - 2026-12-01
 
 - Move the HAOS dev shell image to `debian:trixie-slim` with no system Python or pip.
