@@ -245,6 +245,75 @@ retries or reconciliation that touch Orch identity (quota refresh, git
 autosync) must go through the Orch CLI identity policy, not around it; cron
 provides scheduling only.
 
+## Relay-shell supervision and outage diagnostics (0.1.15)
+
+relay-shell (the MCP shell server on loopback `127.0.0.1:8098`) runs as an
+independently supervised child of the launcher, like T3, Orch Web, cron and
+the tunnel. A relay-shell runtime exit — crash or external signal — is
+recorded and retried with bounded exponential backoff (15 s doubling to a
+300 s cap; reset after 600 s of sustained uptime or once the MCP endpoint
+listens again). The outbound tunnel, T3, cron and Orch Web keep running; the
+app no longer exits 0 when relay-shell stops, so the HA watchdog is no longer
+triggered by a relay-shell-only failure. The tunnel client keeps its own
+reconnection logic and is never restarted by a relay-shell failure.
+
+Three exit kinds are distinguished in the audit log:
+
+- **relay-shell crash** (`crash`): the process exited on its own with an
+  exit code.
+- **external signal** (`external-signal`): the process was killed by a
+  signal (SIGTERM, SIGINT, SIGHUP, SIGQUIT, ...), with the sender PID/UID
+  when the kernel provides them.
+- **supervisor stop** (`supervisor-stop`): the launcher itself stopped the
+  shell (for example during a normal app stop). A process-wide shutdown is
+  visible as a supervisor stop plus the launcher receiving SIGTERM/SIGINT,
+  whose signal number is reported by the diagnostics command.
+
+### Signal provenance capture
+
+relay-shell runs behind a minimal wrapper (`python start.py --relay-wrapper`)
+that uses Linux `signalfd` to observe which signal hit the shell and, when
+kernel siginfo carries them (`si_code <= 0`, i.e. kill/tkill-style sends),
+the sender PID and UID. It forwards the signal to relay-shell, waits up to
+10 s for graceful shutdown, then re-raises the same signal so the launcher's
+wait status still distinguishes signal deaths from ordinary exits. The
+mechanism uses no ptrace, no tracing, no extra privileges and no kernel
+modules; on non-Linux platforms it degrades to recording only the signal
+number. If a signal is sent directly to the relay-shell PID (bypassing the
+wrapper), the sender is reported as unknown.
+
+### Diagnostics without a restart
+
+All events are appended to a root-owned audit area under `/data/diag`
+(directory 0700):
+
+- `relay-shell-events.jsonl` — bounded event log (spawn, ready, crash,
+  external-signal, supervisor-stop, launch-failed; rotated at 64 KiB).
+- `relay-shell-outage.json` — the last crash or external-signal record.
+- `relay-shell-signal.json` — the last captured signal with sender PID/UID.
+
+To explain a relay-shell outage (including the 2026-12-06 DawnHA exits),
+run inside the app container:
+
+```sh
+/opt/devshell/venv/bin/python /usr/local/bin/dev-shell-start.py --relay-diagnostics
+```
+
+or, in the source tree, `python3 dev_shell_mcp/start.py --relay-diagnostics`.
+It prints the captured signal provenance, the formatted last outage (cause,
+sender, named child PID, readiness before exit, scheduled retry) and the
+last 20 supervisor events. Every record contains only structural fields —
+signal numbers, PIDs, UIDs, timestamps and exit codes. Credentials, tokens,
+environment values and command lines are never written to the audit area,
+and provenance files are read back through a strict field whitelist. Tracing
+was investigated read-only and deliberately not used: the implementation
+depends only on `signalfd` and normal wait/kill APIs, so it does not require
+ptrace, CAP_SYS_PTRACE, `strace`, or a kernel tracing facility. On the
+dev-shell host observed read-only (2026-12-06, HAOS 6.18 kernel context),
+`strace`/`gdb`/`perf`/`bpftrace` were not present and yama ptrace_scope was
+absent; `signalfd` was available. `pidfd_open`/`PR_SET_CHILD_SUBREAPER`/
+`waitid(WNOWAIT)` were not required or exercised.
+
 ## Native backup inclusion list
 
 `backup_include.txt` is the only source of truth for selected private data.

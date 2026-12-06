@@ -1,0 +1,672 @@
+"""Isolated regression tests for supervised relay-shell and its diagnostics.
+
+Covers: external SIGTERM, external SIGINT, failed start, crash loop with
+bounded backoff, supervisor-initiated stop, relay-shell death not taking
+down other children, the signal provenance formatter (simulated data), the
+signalfd parser and the provenance whitelist.
+"""
+
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import MagicMock, patch
+
+spec = importlib.util.spec_from_file_location(
+    "dev_shell_start", Path(__file__).with_name("start.py")
+)
+app = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+
+
+def read_events(path) -> list[dict]:
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+class RelaySupervisorCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.events = base / "relay-shell-events.jsonl"
+        self.outage = base / "relay-shell-outage.json"
+        self.provenance = base / "relay-shell-signal.json"
+        for target, value in (
+            ("RELAY_EVENTS_LOG", self.events),
+            ("RELAY_OUTAGE_FILE", self.outage),
+            ("RELAY_SIGNAL_PROVENANCE_FILE", self.provenance),
+            ("DIAG_DIR", base),
+        ):
+            patcher = patch.object(app, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        listening = patch.object(app, "is_listening", return_value=False)
+        listening.start()
+        self.addCleanup(listening.stop)
+        log = patch.object(app, "log")
+        log.start()
+        self.addCleanup(log.stop)
+
+    def write_provenance(self, **overrides):
+        record = {
+            "schema": 1,
+            "component": "relay-shell-wrapper",
+            "event": "signal-received",
+            "signal": "SIGTERM",
+            "signal_number": signal.SIGTERM,
+            "sender_pid": 999,
+            "sender_uid": 0,
+            "si_code": 0,
+            "siginfo_available": True,
+            "received_at_unix": 1700000000.0,
+            "received_at_utc": "2026-12-06T16:57:36Z",
+            "wrapper_pid": 4242,
+            "child_pid": 4243,
+            "note": "forwarded to relay-shell and re-raised",
+        }
+        record.update(overrides)
+        self.provenance.write_text(json.dumps(record), encoding="utf-8")
+        return record
+
+
+class ExternalSignalTests(RelaySupervisorCase):
+    def external_signal(self, signo, label):
+        sup = app.RelayShellSupervisor({})
+        running = MagicMock(pid=4242)
+        running.poll.return_value = None
+        with patch.object(app.subprocess, "Popen", return_value=running):
+            sup.tick(0)
+        self.write_provenance(signal=label, signal_number=signo)
+        dead = MagicMock(pid=4242)
+        dead.poll.return_value = -signo
+        sup.process = dead
+        sup.started_at = 0
+        sup.ready = True
+        sup.tick(2)
+        self.assertIsNone(sup.process)
+        self.assertFalse(sup.ready)
+        self.assertGreater(sup.retry_at, 2)
+        events = read_events(self.events)
+        event = events[-1]
+        self.assertEqual(event["event"], "external-signal")
+        self.assertEqual(event["signal_number"], signo)
+        self.assertEqual(event["signal"], label)
+        self.assertEqual(event["sender_pid"], 999)
+        self.assertEqual(event["sender_uid"], 0)
+        self.assertTrue(event["siginfo_available"])
+        outage = json.loads(self.outage.read_text(encoding="utf-8"))
+        self.assertEqual(outage["signal_number"], signo)
+        self.assertFalse(outage["supervisor_request"])
+        self.assertTrue(outage["ready_before_exit"])
+        self.assertEqual(outage["sender_pid"], 999)
+        self.assertEqual(outage["pid"], 4242)
+
+    def test_external_sigterm_recorded_and_retried(self):
+        self.external_signal(signal.SIGTERM, "SIGTERM")
+
+    def test_external_sigint_recorded_and_retried(self):
+        self.external_signal(signal.SIGINT, "SIGINT")
+
+    def test_external_signal_without_provenance_reports_unknown_sender(self):
+        sup = app.RelayShellSupervisor({})
+        dead = MagicMock(pid=77)
+        dead.poll.return_value = -signal.SIGTERM
+        sup.process = dead
+        sup.started_at = 0
+        sup.tick(1)
+        outage = json.loads(self.outage.read_text(encoding="utf-8"))
+        self.assertIsNone(outage["sender_pid"])
+        self.assertIsNone(outage["sender_uid"])
+        self.assertFalse(outage["siginfo_available"])
+        self.assertEqual(outage["signal_number"], signal.SIGTERM)
+
+    def test_stale_provenance_from_other_process_is_ignored(self):
+        # A previous wrapper left a provenance file behind; a later SIGKILL
+        # (uncatchable, no new provenance written) must not inherit the old
+        # sender identity.
+        self.write_provenance(wrapper_pid=9999, child_pid=10000,
+                              signal="SIGTERM", signal_number=signal.SIGTERM,
+                              sender_pid=1, sender_uid=0)
+        sup = app.RelayShellSupervisor({})
+        dead = MagicMock(pid=4242)
+        dead.poll.return_value = -signal.SIGTERM
+        sup.process = dead
+        sup.started_at = 0
+        sup.tick(1)
+        outage = json.loads(self.outage.read_text(encoding="utf-8"))
+        self.assertIsNone(outage["sender_pid"])
+        self.assertIsNone(outage["sender_uid"])
+        self.assertFalse(outage["siginfo_available"])
+        self.assertEqual(outage["signal_number"], signal.SIGTERM)
+
+
+class FailedStartTests(RelaySupervisorCase):
+    def test_failed_start_records_and_retries_without_raising(self):
+        sup = app.RelayShellSupervisor({})
+        with patch.object(app.subprocess, "Popen",
+                          side_effect=[FileNotFoundError, MagicMock(pid=9)]):
+            sup.tick(0)
+        self.assertIsNone(sup.process)
+        events = read_events(self.events)
+        self.assertEqual(events[-1]["event"], "launch-failed")
+        self.assertEqual(events[-1]["error_type"], "FileNotFoundError")
+        with patch.object(app.subprocess, "Popen",
+                          return_value=MagicMock(pid=9)) as popen:
+            sup.tick(1)
+            popen.assert_not_called()
+            sup.tick(100)
+            popen.assert_called_once()
+
+    def test_launch_failure_backoff_escalates(self):
+        sup = app.RelayShellSupervisor({})
+        with patch.object(app.subprocess, "Popen", side_effect=FileNotFoundError):
+            sup.tick(0)
+            self.assertEqual(sup.backoff, 15)
+            sup.tick(15)
+            self.assertEqual(sup.backoff, 30)
+            sup.tick(45)
+            self.assertEqual(sup.backoff, 60)
+
+    def test_spawn_command_uses_wrapper_and_no_credentials(self):
+        sup = app.RelayShellSupervisor({"PATH": "/bin", "CONTROL_PLANE_API_KEY": "secret"})
+        command = sup.spawn_command()
+        self.assertIn("--relay-wrapper", command)
+        self.assertIn("--", command)
+        self.assertEqual(command[-3:], ["gosu", "devshell", "relay-shell"])
+        env = sup.spawn_env()
+        self.assertNotIn("CONTROL_PLANE_API_KEY", env)
+        self.assertEqual(env["RELAY_SIGNAL_PROVENANCE"], str(self.provenance))
+
+
+class CrashLoopBackoffTests(RelaySupervisorCase):
+    def test_crash_loop_backoff_bounded(self):
+        sup = app.RelayShellSupervisor({})
+        procs = [MagicMock(pid=i) for i in range(8)]
+        with patch.object(app.subprocess, "Popen", side_effect=procs):
+            now = 0.0
+            delays = []
+            for _ in range(7):
+                sup.tick(now)
+                self.assertIsNotNone(sup.process)
+                sup.process.poll.return_value = 1
+                sup.tick(now + 0.1)
+                delays.append(sup.backoff)
+                now = sup.retry_at
+        self.assertEqual(delays, [15, 30, 60, 120, 240, 300, 300])
+        events = read_events(self.events)
+        self.assertEqual([e["event"] for e in events if e["event"] == "crash"],
+                         ["crash"] * 7)
+        outage = json.loads(self.outage.read_text(encoding="utf-8"))
+        self.assertEqual(outage["exit_code"], 1)
+        self.assertIsNone(outage["signal_number"])
+
+    def test_sustained_uptime_resets_backoff(self):
+        sup = app.RelayShellSupervisor({})
+        running = MagicMock(pid=1)
+        running.poll.return_value = None
+        with patch.object(app.subprocess, "Popen", side_effect=[running, running]):
+            sup.tick(0)
+            sup.process.poll.return_value = 1
+            sup.tick(1000.5)
+            self.assertEqual(sup.backoff, 15)
+
+    def test_readiness_resets_failures(self):
+        sup = app.RelayShellSupervisor({})
+        sup.failures = 4
+        running = MagicMock(pid=1)
+        running.poll.return_value = None
+        sup.process = running
+        with patch.object(app, "is_listening", return_value=True):
+            sup.tick(0)
+        self.assertTrue(sup.ready)
+        self.assertEqual(sup.failures, 0)
+
+
+class SupervisorStopTests(RelaySupervisorCase):
+    def test_supervisor_stop_terminates_group_and_records_event(self):
+        sup = app.RelayShellSupervisor({})
+        running = MagicMock(pid=777)
+        running.poll.return_value = None
+        running.returncode = -signal.SIGTERM
+        sup.process = running
+        with patch.object(app.os, "killpg") as killpg:
+            sup.stop()
+        killpg.assert_called_once_with(777, signal.SIGTERM)
+        self.assertTrue(sup.stop_requested)
+        self.assertIsNone(sup.process)
+        events = read_events(self.events)
+        self.assertEqual(events[-1]["event"], "supervisor-stop")
+        self.assertEqual(events[-1]["pid"], 777)
+        self.assertEqual(events[-1]["exit_code"], -signal.SIGTERM)
+
+    def test_no_respawn_after_supervisor_stop(self):
+        sup = app.RelayShellSupervisor({})
+        sup.stop_requested = True
+        with patch.object(app.subprocess, "Popen") as popen:
+            sup.tick(0)
+            popen.assert_not_called()
+
+    def test_stop_when_never_started_is_safe(self):
+        sup = app.RelayShellSupervisor({})
+        sup.stop()
+        self.assertTrue(sup.stop_requested)
+
+
+class MainLoopIsolationTests(RelaySupervisorCase):
+    def _run_main_with_relay_death(self):
+        options = {
+            "CONTROL_PLANE_TUNNEL_ID": "id",
+            "CONTROL_PLANE_API_KEY": "key",
+            "LOG_LEVEL": "info",
+            "LOG_FORMAT": "struct-text",
+            "T3_AUTOSTART": "false",
+            "T3_NETWORK": "false",
+            "ORCH_WEB_AUTOSTART": "false",
+            "ORCH_WEB_TAILSCALE_PEER": "",
+            "ORCH_WEB_TAILSCALE_LOGINS": "",
+            "CRON_AUTOSTART": "false",
+        }
+        ticks = {"tunnel": 0, "web": 0, "t3": 0, "cron": 0}
+        stops = []
+
+        class FakeWorker:
+            def __init__(self, name):
+                self.name = name
+
+            def tick(self, now):
+                ticks[self.name] += 1
+                if self.name == "tunnel" and ticks["tunnel"] >= 4:
+                    app.STOP = True
+
+            def stop(self):
+                stops.append(self.name)
+
+        first = MagicMock(pid=100)
+        first.poll.return_value = None
+        # Startup readiness consumes one poll; the wrapper then dies by an
+        # external SIGTERM on the third supervisor poll of the main loop.
+        first.poll.side_effect = [None, None, -signal.SIGTERM]
+        later = MagicMock(pid=101)
+        later.poll.return_value = None
+        with patch.object(app, "read_options", return_value=options), \
+                patch.object(app, "setup_folders"), \
+                patch.object(app, "environments", return_value=({}, {})), \
+                patch.object(app.subprocess, "run"), \
+                patch.object(app, "TunnelSupervisor", lambda env: FakeWorker("tunnel")), \
+                patch.object(app, "OrchWebSupervisor", lambda *a, **k: FakeWorker("web")), \
+                patch.object(app, "T3Supervisor", lambda *a, **k: FakeWorker("t3")), \
+                patch.object(app, "CronSupervisor", lambda *a, **k: FakeWorker("cron")), \
+                patch.object(app, "is_listening", return_value=True), \
+                patch.object(app.subprocess, "Popen", side_effect=[first, later, later]), \
+                patch.object(app, "time") as fake_time:
+            values = iter(float(i) / 2 for i in range(400))
+            fake_time.monotonic.side_effect = lambda: next(values)
+            fake_time.time.return_value = 0.0
+            fake_time.sleep.return_value = None
+            app.main()
+        return ticks, stops
+
+    def test_relay_death_does_not_take_down_other_children(self):
+        self.addCleanup(setattr, app, "STOP", False)
+        app.STOP = False
+        ticks, stops = self._run_main_with_relay_death()
+        # The relay wrapper was killed by SIGTERM during the loop; the other
+        # children kept being ticked afterwards instead of the launcher dying.
+        self.assertGreaterEqual(ticks["tunnel"], 4)
+        self.assertGreaterEqual(ticks["web"], 4)
+        self.assertEqual(stops, ["tunnel", "web", "t3", "cron"])
+        events = read_events(self.events)
+        self.assertIn("external-signal", [e["event"] for e in events])
+
+    def test_main_relay_death_event_is_sigterm(self):
+        self.addCleanup(setattr, app, "STOP", False)
+        app.STOP = False
+        first = MagicMock(pid=100)
+        first.poll.return_value = None
+        later = MagicMock(pid=101)
+        later.poll.return_value = None
+        options = {
+            "CONTROL_PLANE_TUNNEL_ID": "id", "CONTROL_PLANE_API_KEY": "key",
+            "LOG_LEVEL": "info", "LOG_FORMAT": "struct-text",
+            "T3_AUTOSTART": "false", "T3_NETWORK": "false",
+            "ORCH_WEB_AUTOSTART": "false", "ORCH_WEB_TAILSCALE_PEER": "",
+            "ORCH_WEB_TAILSCALE_LOGINS": "", "CRON_AUTOSTART": "false",
+        }
+
+        class FakeWorker:
+            def __init__(self, *a, **k):
+                pass
+
+            def tick(self, now):
+                app.STOP = True
+
+            def stop(self):
+                pass
+
+        with patch.object(app, "read_options", return_value=options), \
+                patch.object(app, "setup_folders"), \
+                patch.object(app, "environments", return_value=({}, {})), \
+                patch.object(app.subprocess, "run"), \
+                patch.object(app, "TunnelSupervisor", FakeWorker), \
+                patch.object(app, "OrchWebSupervisor", FakeWorker), \
+                patch.object(app, "T3Supervisor", FakeWorker), \
+                patch.object(app, "CronSupervisor", FakeWorker), \
+                patch.object(app, "is_listening", return_value=True), \
+                patch.object(app.subprocess, "Popen", side_effect=[first, later]), \
+                patch.object(app, "time") as fake_time:
+            values = iter(float(i) / 2 for i in range(400))
+            fake_time.monotonic.side_effect = lambda: next(values)
+            fake_time.time.return_value = 0.0
+            fake_time.sleep.return_value = None
+            # The wrapper dies by an external SIGTERM on the second loop tick.
+            first.poll.side_effect = [None, -signal.SIGTERM]
+            app.main()
+        events = read_events(self.events)
+        event = next(e for e in events if e["event"] == "external-signal")
+        self.assertEqual(event["signal_number"], signal.SIGTERM)
+
+
+class ProvenanceFormatterTests(RelaySupervisorCase):
+    def test_outage_record_from_simulated_signal(self):
+        provenance = {
+            "schema": 1, "signal": "SIGTERM", "signal_number": 15,
+            "sender_pid": 1234, "sender_uid": 0, "si_code": 0,
+            "siginfo_available": True,
+        }
+        record = app.build_relay_outage_record(
+            pid=4242, signal_number=15, provenance=provenance,
+            started_at_unix=1700000000.0, ended_at_unix=1700000024.0,
+            supervisor_request=False, ready=True, retry_in_seconds=15)
+        self.assertEqual(record["event"], "relay-shell-outage")
+        self.assertEqual(record["signal"], "SIGTERM")
+        self.assertEqual(record["sender_pid"], 1234)
+        self.assertEqual(record["sender_uid"], 0)
+        self.assertFalse(record["supervisor_request"])
+        self.assertTrue(record["ready_before_exit"])
+        self.assertEqual(record["retry_in_seconds"], 15)
+        self.assertIsNone(record["exit_code"])
+
+    def test_outage_record_without_siginfo(self):
+        record = app.build_relay_outage_record(
+            pid=10, signal_number=2, provenance={"siginfo_available": False},
+            ended_at_unix=100.0, retry_in_seconds=30)
+        self.assertIsNone(record["sender_pid"])
+        self.assertIsNone(record["sender_uid"])
+        self.assertFalse(record["siginfo_available"])
+        self.assertEqual(record["signal"], "SIGINT")
+
+    def test_outage_record_supervisor_stop(self):
+        record = app.build_relay_outage_record(
+            pid=10, exit_code=-15, supervisor_request=True, ended_at_unix=100.0)
+        self.assertTrue(record["supervisor_request"])
+        self.assertIsNone(record["signal_number"])
+        self.assertIsNone(record["sender_pid"])
+
+    def test_outage_record_rejects_non_integer_sender(self):
+        record = app.build_relay_outage_record(
+            pid=10, signal_number=15,
+            provenance={"sender_pid": "not-a-pid", "sender_uid": None,
+                        "siginfo_available": True},
+            ended_at_unix=100.0)
+        self.assertIsNone(record["sender_pid"])
+        self.assertIsNone(record["sender_uid"])
+
+    def test_format_external_signal_text(self):
+        record = app.build_relay_outage_record(
+            pid=4242, signal_number=15,
+            provenance={"sender_pid": 1234, "sender_uid": 0,
+                        "siginfo_available": True},
+            ended_at_unix=1700000024.0, ready=True, retry_in_seconds=15)
+        text = app.format_relay_outage_text(record)
+        self.assertIn("external signal SIGTERM (15)", text)
+        self.assertIn("sender: pid 1234 uid 0 (kernel siginfo)", text)
+        self.assertIn("child pid: 4242", text)
+        self.assertIn("ready before exit: yes", text)
+        self.assertIn("restart scheduled in 15s", text)
+        self.assertIn("redacted record", text)
+
+    def test_format_supervisor_stop_text(self):
+        record = app.build_relay_outage_record(
+            pid=10, exit_code=-15, supervisor_request=True, ended_at_unix=1700000000.0)
+        text = app.format_relay_outage_text(record)
+        self.assertIn("supervisor-requested stop (not a crash)", text)
+        self.assertNotIn("external signal", text)
+
+    def test_format_unknown_sender_text(self):
+        record = app.build_relay_outage_record(
+            pid=10, signal_number=2, provenance={"siginfo_available": False},
+            ended_at_unix=1700000000.0)
+        text = app.format_relay_outage_text(record)
+        self.assertIn("sender: unknown (siginfo unavailable)", text)
+
+    def test_text_contains_no_secret_material(self):
+        record = app.build_relay_outage_record(
+            pid=1, signal_number=15,
+            provenance={"sender_pid": 2, "sender_uid": 0, "siginfo_available": True},
+            ended_at_unix=1.0)
+        text = app.format_relay_outage_text(record)
+        for marker in ("PASSWORD", "TOKEN", "SECRET", "API_KEY"):
+            self.assertNotIn(marker, text)
+
+
+class ProvenanceFileTests(RelaySupervisorCase):
+    def test_reader_whitelists_fields_and_drops_secrets(self):
+        self.write_provenance()
+        raw = json.loads(self.provenance.read_text(encoding="utf-8"))
+        raw["CONTROL_PLANE_API_KEY"] = "secret"
+        raw["argv"] = ["relay-shell", "--token", "xyz"]
+        raw["env"] = {"CONTROL_PLANE_API_KEY": "secret"}
+        self.provenance.write_text(json.dumps(raw), encoding="utf-8")
+        provenance = app.read_signal_provenance(self.provenance)
+        self.assertIsNotNone(provenance)
+        self.assertEqual(provenance["sender_pid"], 999)
+        self.assertNotIn("CONTROL_PLANE_API_KEY", provenance)
+        self.assertNotIn("argv", provenance)
+        self.assertNotIn("env", provenance)
+
+    def test_reader_tolerates_missing_or_invalid_file(self):
+        self.assertIsNone(app.read_signal_provenance(self.provenance))
+        self.provenance.write_text("not json", encoding="utf-8")
+        self.assertIsNone(app.read_signal_provenance(self.provenance))
+        self.provenance.write_text("[1, 2]", encoding="utf-8")
+        self.assertIsNone(app.read_signal_provenance(self.provenance))
+
+
+class SignalfdParserTests(unittest.TestCase):
+    def build_siginfo(self, signo, si_code, pid, uid):
+        buf = bytearray(128)
+        struct.pack_into("=Iii", buf, 0, signo, 0, si_code)
+        struct.pack_into("=II", buf, 12, pid, uid)
+        return bytes(buf)
+
+    def test_kill_sender_identity_parsed(self):
+        info = app.parse_signalfd_siginfo(self.build_siginfo(15, 0, 4321, 0))
+        self.assertEqual(info["signal_number"], 15)
+        self.assertEqual(info["si_code"], 0)
+        self.assertEqual(info["sender_pid"], 4321)
+        self.assertEqual(info["sender_uid"], 0)
+
+    def test_tkill_sender_identity_parsed(self):
+        info = app.parse_signalfd_siginfo(self.build_siginfo(2, -6, 5000, 10001))
+        self.assertEqual(info["sender_pid"], 5000)
+        self.assertEqual(info["sender_uid"], 10001)
+
+    def test_kernel_generated_signal_has_no_sender(self):
+        info = app.parse_signalfd_siginfo(self.build_siginfo(11, 1, 0, 0))
+        self.assertEqual(info["signal_number"], 11)
+        self.assertIsNone(info["sender_pid"])
+        self.assertIsNone(info["sender_uid"])
+
+    def test_short_buffer_rejected(self):
+        self.assertIsNone(app.parse_signalfd_siginfo(b"\x00" * 8))
+
+
+class DiagnosticsTests(RelaySupervisorCase):
+    def test_events_log_is_bounded(self):
+        filler = "x" * 512
+        for index in range(200):
+            app.append_relay_event({"event": "spawn", "filler": filler, "index": index})
+        size = self.events.stat().st_size
+        self.assertLess(size, app.RELAY_DIAG_MAX_BYTES + 4096)
+        events = read_events(self.events)
+        self.assertEqual(events[-1]["index"], 199)
+
+    def test_events_append_survives_missing_directory(self):
+        with patch.object(app, "RELAY_EVENTS_LOG", Path(self.tmp.name) / "absent" / "events.jsonl"):
+            self.assertFalse(app.append_relay_event({"event": "spawn"}))
+
+    def test_diagnostics_output_includes_outage_and_events(self):
+        self.write_provenance()
+        app.append_relay_event({"event": "spawn", "pid": 5})
+        record = app.build_relay_outage_record(
+            pid=4242, signal_number=15,
+            provenance={"sender_pid": 999, "sender_uid": 0, "siginfo_available": True},
+            ended_at_unix=1700000024.0, retry_in_seconds=15)
+        app.write_relay_outage_record(record)
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = app.print_relay_diagnostics()
+        output = buffer.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("last captured relay-shell signal", output)
+        self.assertIn('"sender_pid": 999', output)
+        self.assertIn("external signal SIGTERM (15)", output)
+        self.assertIn('"event": "spawn"', output)
+        self.assertIn("no credentials", output)
+
+    def test_diagnostics_output_without_any_data(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = app.print_relay_diagnostics()
+        self.assertEqual(code, 0)
+        self.assertIn("no signal provenance captured", buffer.getvalue())
+        self.assertIn("no outage record on disk", buffer.getvalue())
+        self.assertIn("launcher signal this run: none", buffer.getvalue())
+
+    def test_ensure_relay_diag_dir_creates_directory(self):
+        target = Path(self.tmp.name) / "diag"
+        with patch.object(app, "DIAG_DIR", target):
+            self.assertTrue(app.ensure_relay_diag_dir())
+            self.assertTrue(target.is_dir())
+
+    def test_launcher_signal_recorded_by_on_signal(self):
+        app.on_signal(signal.SIGTERM, None)
+        self.addCleanup(setattr, app, "STOP", False)
+        self.addCleanup(setattr, app, "LAST_SIGNAL_NUMBER", None)
+        self.assertTrue(app.STOP)
+        self.assertEqual(app.LAST_SIGNAL_NUMBER, signal.SIGTERM)
+
+
+@unittest.skipUnless(sys.platform == "linux" and hasattr(os, "fork"),
+                     "signalfd provenance requires Linux")
+class RelayWrapperIntegrationTests(unittest.TestCase):
+    """End-to-end proof of the minimal capture mechanism (no tracing)."""
+
+    def _start_wrapper(self, provenance, ready_file):
+        start_py = Path(__file__).with_name("start.py")
+        # The wrapper child announces its existence via a ready file; the
+        # recorder is fully set up before the child is spawned, so once the
+        # file exists it is safe to signal the wrapper.
+        return subprocess.Popen(
+            [sys.executable, str(start_py), "--relay-wrapper", "--",
+             sys.executable, "-c",
+             "import os, pathlib, time; "
+             "pathlib.Path(os.environ['RELAY_WRAPPER_READY']).write_text('ready'); "
+             "time.sleep(60)"],
+            env={**os.environ,
+                 "RELAY_SIGNAL_PROVENANCE": str(provenance),
+                 "RELAY_WRAPPER_READY": str(ready_file)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    def _signal_wrapper(self, wrapper, ready_file, signo):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if wrapper.poll() is not None:
+                return False
+            if ready_file.exists():
+                time.sleep(0.2)
+                os.kill(wrapper.pid, signo)
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_wrapper_captures_sender_and_reraises_sigterm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provenance = Path(tmp) / "signal.json"
+            ready_file = Path(tmp) / "wrapper-child-ready"
+            wrapper = self._start_wrapper(provenance, ready_file)
+            try:
+                self.assertTrue(self._signal_wrapper(wrapper, ready_file, signal.SIGTERM))
+                returncode = wrapper.wait(timeout=20)
+                self.assertEqual(returncode, -signal.SIGTERM)
+                record = json.loads(provenance.read_text(encoding="utf-8"))
+                self.assertEqual(record["signal_number"], signal.SIGTERM)
+                self.assertTrue(record["siginfo_available"])
+                self.assertEqual(record["sender_pid"], os.getpid())
+                self.assertEqual(record["sender_uid"], os.getuid())
+                self.assertEqual(record["si_code"], 0)
+                child_pid = record["child_pid"]
+                self.assertIsInstance(child_pid, int)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child_pid, 0)
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait()
+
+    def test_wrapper_child_crash_propagates_exit_code(self):
+        start_py = Path(__file__).with_name("start.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            provenance = Path(tmp) / "signal.json"
+            wrapper = subprocess.Popen(
+                [sys.executable, str(start_py), "--relay-wrapper", "--",
+                 sys.executable, "-c", "raise SystemExit(7)"],
+                env={**os.environ, "RELAY_SIGNAL_PROVENANCE": str(provenance)},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                returncode = wrapper.wait(timeout=20)
+                self.assertEqual(returncode, 7)
+                self.assertFalse(provenance.exists())
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait()
+
+    def test_wrapper_missing_command_reports_error(self):
+        start_py = Path(__file__).with_name("start.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            provenance = Path(tmp) / "signal.json"
+            wrapper = subprocess.Popen(
+                [sys.executable, str(start_py), "--relay-wrapper"],
+                env={**os.environ, "RELAY_SIGNAL_PROVENANCE": str(provenance)},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            returncode = wrapper.wait(timeout=20)
+            self.assertEqual(returncode, 2)
+            self.assertFalse(provenance.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

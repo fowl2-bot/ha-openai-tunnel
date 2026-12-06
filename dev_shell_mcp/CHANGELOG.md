@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.15 - 2026-12-06
+
+- Relay-shell is now an independently supervised child: a relay-shell crash or external signal no longer exits the whole process tree. The launcher records the event and keeps the outbound tunnel, T3, cron and Orch Web running, so the HA watchdog is no longer triggered by a relay-shell-only failure.
+- Relay-shell restarts use bounded exponential backoff (15 s doubling to a 300 s cap, reset after 600 s of sustained uptime or once the MCP endpoint is ready). Startup readiness is reported in launcher logs and the audit log; a shell that is not (yet) ready no longer aborts the launcher.
+- Redacted signal provenance: relay-shell runs behind a minimal wrapper using Linux `signalfd` (no ptrace, no tracing, no privileges). It captures signal number, sender PID/UID (where the kernel siginfo carries them) and timestamps, forwards the signal to relay-shell, and re-raises it so wait status still distinguishes signal deaths from ordinary exits. On non-Linux platforms it degrades to signal-number-only capture.
+- New root-owned `/data/diag` audit area: `relay-shell-events.jsonl` (bounded event log: spawn, ready, crash, external-signal, supervisor-stop, launch-failed), `relay-shell-outage.json` (last outage) and `relay-shell-signal.json` (last captured signal). Records contain only structural fields (signals, PIDs, UIDs, timestamps, exit codes); credentials, environment values and command lines are never written. Provenance files are read back through a strict field whitelist.
+- New `python start.py --relay-diagnostics` command explains the last relay-shell outage (cause, sender where known, named child PID, readiness, scheduled retry) without a restart, and distinguishes (a) relay-shell crash, (b) supervisor-requested stop, and (c) process-wide shutdown (the launcher itself received SIGTERM/SIGINT, whose number is also reported).
+- 38 isolated regression tests (external SIGTERM/SIGINT, failed start, crash loop with backoff bounds and reset, supervisor stop, relay death not affecting other children, provenance formatter with simulated data, signalfd parser, whitelist redaction, wrapper integration on Linux).
+
 ## 0.1.14 - 2026-12-06
 
 - Add supervised native Debian cron to the Dev Shell app: foreground `cron` runs under the existing launcher supervisor, starts after app restart, shuts down cleanly on stop, and an isolated cron failure is retried every 15 seconds without taking down relay-shell or the tunnel.
