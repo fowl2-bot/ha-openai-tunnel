@@ -30,11 +30,31 @@ T3_SHUTDOWN_SECONDS = 60
 # RelayShellSupervisor.stop(). A process that is still alive after this wait is
 # abandoned (logged) so launcher shutdown cannot block forever.
 # Worst-case launcher stop budget, in finally order (tunnel, web, T3, cron,
-# relay, children), is 2*(5+2+5) + (60+5) + (5+5) + (15+5) = 119s, plus up to a
-# 0.5s main-loop tick. The HA add-on stop timeout in config.yaml is 120s.
-# The tunnel and web figures count the leader wait, the descendant TERM grace
-# and the post-SIGKILL reap as sequential phases. The real per-group maximum is
-# lower because the grace only runs when the leader has already exited.
+# relay, children), is 2*(5+2+5) + (60+5) + (5+5) + (15+5) = 119s of waits.
+# The HA add-on stop timeout in config.yaml is 120s. The tunnel and web
+# figures count the leader wait, the descendant TERM grace and the post-SIGKILL
+# reap as sequential phases. The real per-group maximum is lower because the
+# grace only runs when the leader has already exited.
+#
+# That sum is not the whole story. A signal can arrive in the middle of a main
+# loop iteration, and Python resumes an interrupted sleep or wait after the
+# handler returns (PEP 475), so tick work already in flight keeps running
+# before the finally chain starts: a T3 maintenance sweep (2+5 = 7s), a web
+# release-change stop (12s) or crash sweep (7s), a tunnel crash sweep (7s), a
+# cron crontab install (15s) plus the cron restart stop (5+5 = 10s), and the
+# 0.5s loop sleep. Worst case 7 + 12 + 7 + 25 + 0.5 = 51.5s, so
+# 119 + 51.5 = 170.5s > 120s. The fix is one global deadline: the
+# first signal stamps SHUTDOWN_STARTED_AT and every bounded wait or sleep on a
+# stop or sweep path is clamped to what is left of SHUTDOWN_BUDGET_SECONDS
+# (_shutdown_clamp). Stages late in the chain then get TERM followed by an
+# immediate KILL instead of overrunning HA's SIGKILL. Normal shutdowns never
+# approach the deadline and keep the full per-stage waits.
+SHUTDOWN_BUDGET_SECONDS = 117.0
+# Post-SIGKILL reaps keep a small floor so a process that dies to SIGKILL is
+# still reaped (not logged as abandoned) when the deadline is already spent.
+# At most six such waits run, so the floors add under 1.5s; the 3s between
+# SHUTDOWN_BUDGET_SECONDS and the 120s HA timeout absorbs them.
+SHUTDOWN_REAP_FLOOR_SECONDS = 0.2
 TERM_LEADER_WAIT_SECONDS = 5
 # Grace for descendants of a tunnel/web group after the leader exits on SIGTERM.
 # They were already sent the group SIGTERM; this lets a clean flush finish
@@ -87,6 +107,7 @@ CRON_NAME_SAFE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 CRON_ENV_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*[ \t]*=")
 STOP = False
 LAST_SIGNAL_NUMBER = None
+SHUTDOWN_STARTED_AT: float | None = None
 
 
 def log(message: str) -> None:
@@ -260,8 +281,12 @@ def install_cron_jobs(jobs_file: Path, environ: dict[str, str]) -> bool:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+        install_timeout = _shutdown_clamp(15)
+        if install_timeout <= 0:
+            log("cron jobs install skipped: shutdown deadline reached; previous schedule kept")
+            return False
         subprocess.run(["/usr/bin/crontab", "-u", "devshell", tmp],
-                       check=True, timeout=15,
+                       check=True, timeout=install_timeout,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
         log(f"crontab install failed ({type(exc).__name__}); previous schedule kept")
@@ -971,6 +996,27 @@ def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
     return 0
 
 
+def begin_shutdown() -> None:
+    """Stamp the start of the global shutdown deadline (first call wins)."""
+    global SHUTDOWN_STARTED_AT
+    if SHUTDOWN_STARTED_AT is None:
+        SHUTDOWN_STARTED_AT = time.monotonic()
+
+
+def _shutdown_clamp(seconds: float, floor: float = 0.0) -> float:
+    """Bound a stop-path wait or sleep by the time left in the shutdown budget.
+
+    Outside a shutdown (STOP unset or no stamp) the requested value is returned
+    unchanged. During one, the result is min(seconds, remaining) but never
+    below `floor`, so a spent budget turns graceful waits into immediate
+    escalation instead of extra delay.
+    """
+    if not STOP or SHUTDOWN_STARTED_AT is None:
+        return seconds
+    remaining = SHUTDOWN_BUDGET_SECONDS - (time.monotonic() - SHUTDOWN_STARTED_AT)
+    return max(floor, min(seconds, remaining))
+
+
 def _signal_group(process: subprocess.Popen[bytes], sig: int) -> bool:
     """Signal a child's process group; never raise out of terminate().
 
@@ -997,6 +1043,24 @@ def _signal_group(process: subprocess.Popen[bytes], sig: int) -> bool:
         return False
     except OSError as exc:
         log(f"process group signal {signal_name(sig)} failed ({type(exc).__name__})")
+        return False
+
+
+def _killpg_logged(pid: int, sig: int, label: str) -> bool:
+    """os.killpg that never raises: the cron and relay stop paths use it.
+
+    Same handling as T3Supervisor._killpg. ProcessLookupError means the group
+    is already gone. Any other OSError (for example PermissionError) is logged
+    and reported as not delivered, so the stop continues to its bounded wait
+    and SIGKILL escalation instead of aborting the launcher's finally chain.
+    """
+    try:
+        os.killpg(pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError as exc:
+        log(f"{label} {signal_name(sig)} failed ({type(exc).__name__}); continuing stop")
         return False
 
 
@@ -1065,10 +1129,10 @@ def _sweep_crashed_group(process: subprocess.Popen[bytes], label: str) -> bool:
     if delivered:
         # Only an actually delivered TERM needs the descendant grace. A
         # vanished/refused group has nothing to wait for.
-        time.sleep(DESCENDANT_TERM_GRACE_SECONDS)
+        time.sleep(_shutdown_clamp(DESCENDANT_TERM_GRACE_SECONDS))
     _signal_group(process, signal.SIGKILL)
     try:
-        process.wait(timeout=POST_KILL_WAIT_SECONDS)
+        process.wait(timeout=_shutdown_clamp(POST_KILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
         return True
     except subprocess.TimeoutExpired:
         log(f"{label}: process group not reaped after SIGKILL; abandoning it")
@@ -1095,11 +1159,11 @@ def terminate(children: list[subprocess.Popen[bytes]]) -> None:
     for process in tracked:
         _signal_group(process, signal.SIGTERM)
     for process in tracked:
-        if _wait_leader_exit(process, TERM_LEADER_WAIT_SECONDS):
-            time.sleep(DESCENDANT_TERM_GRACE_SECONDS)
+        if _wait_leader_exit(process, _shutdown_clamp(TERM_LEADER_WAIT_SECONDS)):
+            time.sleep(_shutdown_clamp(DESCENDANT_TERM_GRACE_SECONDS))
         _signal_group(process, signal.SIGKILL)
         try:
-            process.wait(timeout=POST_KILL_WAIT_SECONDS)
+            process.wait(timeout=_shutdown_clamp(POST_KILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
         except subprocess.TimeoutExpired:
             log("process did not exit after SIGKILL; abandoning it")
 
@@ -1180,11 +1244,10 @@ class T3Supervisor:
             self.stop_requested_at = None
             self.kill_sent = False
             return False
-        code = p.poll()
-        if code is not None:
-            self.process = None
-            self.stop_requested_at = None
-            self.kill_sent = False
+        # _leader_exited observes the exit without reaping, so the zombie
+        # leader keeps the pgid reserved until _finish_stop has swept it.
+        if _leader_exited(p):
+            self._finish_stop(p)
             return False
         if self.stop_requested_at is None:
             return False
@@ -1193,14 +1256,34 @@ class T3Supervisor:
             self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
             self.kill_sent = True
         if self.kill_sent:
-            # Non-blocking reap: SIGKILL'd processes exit promptly; poll next tick.
-            code = p.poll()
-            if code is not None:
-                self.process = None
-                self.stop_requested_at = None
-                self.kill_sent = False
+            # Non-blocking check: SIGKILL'd processes exit promptly; look again next tick.
+            if _leader_exited(p):
+                self._finish_stop(p)
                 return False
         return True
+
+    def _finish_stop(self, p: subprocess.Popen[bytes]) -> None:
+        """Sweep the group of an exited, still unreaped leader, then reap it.
+
+        A leader that exits on SIGTERM must not let TERM-ignoring same-group
+        descendants outlive the stop. While the zombie leader is unreaped
+        (returncode None) its pgid cannot be recycled, so the group SIGKILL is
+        safe. A leader whose status was already collected (returncode set)
+        no longer pins the pgid and is not signalled.
+        """
+        if p.returncode is None:
+            if not self.kill_sent:
+                # Descendants already got the group SIGTERM at request time;
+                # give a clean flush the same short grace as terminate().
+                time.sleep(_shutdown_clamp(DESCENDANT_TERM_GRACE_SECONDS))
+            self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
+            try:
+                p.wait(timeout=_shutdown_clamp(T3_SIGKILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
+            except subprocess.TimeoutExpired:
+                log("T3 leader not reaped after group sweep; abandoning it")
+        self.process = None
+        self.stop_requested_at = None
+        self.kill_sent = False
 
     def tick(self, now: float) -> None:
         if not self.enabled:
@@ -1217,8 +1300,9 @@ class T3Supervisor:
         if self.maintenance_stopped:
             log("T3 maintenance hold cleared; resuming supervision")
             self.maintenance_stopped = False
-            self.stop_requested_at = None
-            self.kill_sent = False
+            # Keep stop_requested_at/kill_sent: a stop that is still draining
+            # must keep escalating to SIGKILL, and no replacement starts until
+            # _drain_stop has completed it.
             self.retry_at = 0.0
         if self.process is not None:
             if self.stop_requested_at is not None:
@@ -1261,8 +1345,13 @@ class T3Supervisor:
             timeout = T3_SHUTDOWN_SECONDS
         else:
             timeout = max(0.1, T3_SHUTDOWN_SECONDS - (now - self.stop_requested_at))
+        sweep = False
         try:
-            p.wait(timeout=timeout)
+            p.wait(timeout=_shutdown_clamp(timeout))
+            # The leader exited on SIGTERM (a real observed status, not a
+            # mock or a vanished child). Same-group descendants may still be
+            # running, and only a SIGKILL sweep reliably ends TERM-ignorers.
+            sweep = not self.kill_sent and isinstance(p.returncode, int)
         except subprocess.TimeoutExpired:
             if not self.kill_sent:
                 log("T3 shutdown grace expired; killing process group")
@@ -1273,9 +1362,16 @@ class T3Supervisor:
                 # reaped even after SIGKILL. Abandon tracking rather than hang
                 # launcher shutdown forever; the process remains unreapable
                 # until the kernel releases it.
-                p.wait(timeout=T3_SIGKILL_WAIT_SECONDS)
+                p.wait(timeout=_shutdown_clamp(T3_SIGKILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
             except subprocess.TimeoutExpired:
                 log("T3 did not exit after SIGKILL; abandoning unkillable process")
+        if sweep:
+            # The leader is already reaped here, so this relies on the kernel
+            # keeping a pgid in use while any member lives: it reaches the
+            # survivors, and when none remain it is a no-op (ESRCH). The only
+            # gap is a pid recycled in the instants between reap and signal.
+            time.sleep(_shutdown_clamp(DESCENDANT_TERM_GRACE_SECONDS))
+            self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
         self.process = None
         self.stop_requested_at = None
         self.kill_sent = False
@@ -1340,19 +1436,13 @@ class CronSupervisor:
         if self.process is None:
             return
         p = self.process
+        _killpg_logged(p.pid, signal.SIGTERM, "cron")
         try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            p.wait(timeout=TERM_LEADER_WAIT_SECONDS)
+            p.wait(timeout=_shutdown_clamp(TERM_LEADER_WAIT_SECONDS))
         except subprocess.TimeoutExpired:
+            _killpg_logged(p.pid, signal.SIGKILL, "cron")
             try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            try:
-                p.wait(timeout=POST_KILL_WAIT_SECONDS)
+                p.wait(timeout=_shutdown_clamp(POST_KILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
             except subprocess.TimeoutExpired:
                 log("cron did not exit after SIGKILL; abandoning it")
         self.process = None
@@ -1528,10 +1618,7 @@ class RelayShellSupervisor:
                     # Do not block the shared supervisor waiting for termination.
                     # The wrapper gets its normal child-shutdown grace first.
                     if self.startup_stop_deadline is not None and now >= self.startup_stop_deadline:
-                        try:
-                            os.killpg(self.process.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                        _killpg_logged(self.process.pid, signal.SIGKILL, "relay-shell")
                         self.startup_stop_deadline = None
                         append_relay_event({"event": "startup-stop-escalated", "pid": self.process.pid})
                     return
@@ -1551,6 +1638,8 @@ class RelayShellSupervisor:
                             self.process.send_signal(signal.SIGTERM)
                         except ProcessLookupError:
                             pass
+                        except OSError as exc:
+                            log(f"relay-shell SIGTERM failed ({type(exc).__name__}); KILL deadline stays armed")
                 return
             self._on_exit(now, code)
         if now < self.retry_at:
@@ -1657,19 +1746,13 @@ class RelayShellSupervisor:
         if self.process is None:
             return
         p = self.process
+        _killpg_logged(p.pid, signal.SIGTERM, "relay-shell")
         try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            p.wait(timeout=RELAY_STOP_GRACE_SECONDS + 5)
+            p.wait(timeout=_shutdown_clamp(RELAY_STOP_GRACE_SECONDS + 5))
         except subprocess.TimeoutExpired:
+            _killpg_logged(p.pid, signal.SIGKILL, "relay-shell")
             try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            try:
-                p.wait(timeout=POST_KILL_WAIT_SECONDS)
+                p.wait(timeout=_shutdown_clamp(POST_KILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
             except subprocess.TimeoutExpired:
                 log("relay-shell did not exit after SIGKILL; abandoning it")
         code = p.returncode if isinstance(p.returncode, int) else None
@@ -1681,12 +1764,18 @@ class RelayShellSupervisor:
 
 
 def on_signal(signum: int, _frame: object) -> None:
-    global STOP, LAST_SIGNAL_NUMBER
+    global STOP, LAST_SIGNAL_NUMBER, SHUTDOWN_STARTED_AT
+    if not STOP:
+        # First signal of this run: the global shutdown deadline starts at
+        # arrival, not when the main loop notices it.
+        SHUTDOWN_STARTED_AT = time.monotonic()
     STOP = True
     LAST_SIGNAL_NUMBER = signum
 
 
 def main() -> int:
+    global SHUTDOWN_STARTED_AT
+    SHUTDOWN_STARTED_AT = None
     options = read_options()
     os.umask(0o077)
     setup_folders()
@@ -1734,6 +1823,9 @@ def main() -> int:
             log(f"launcher received {signal_name(LAST_SIGNAL_NUMBER)}; shutting down")
         return 0
     finally:
+        if STOP:
+            # Covers STOP set without on_signal; keeps an earlier stamp.
+            begin_shutdown()
         try:
             tunnel.stop()
         finally:

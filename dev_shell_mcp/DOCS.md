@@ -86,6 +86,30 @@ have been reused. A reap that exceeds the bound is logged as
 an abandoned group, without claiming it exited. Descendants that detach into a
 new session/process group are out of scope and are neither signalled nor reaped.
 
+### Shutdown budget
+
+The add-on stop timeout is 120s (`config.yaml`). Stopping in order (tunnel, Orch
+Web, T3, cron, relay-shell) can take 119s if every child ignores TERM and KILL:
+12 + 12 + (60 + 5) + (5 + 5) + (15 + 5). That sum starts only after the main
+loop iteration that was running when the signal arrived has finished, because
+Python resumes an interrupted sleep or wait after the signal handler returns.
+The in-flight tail is up to 7 (T3 sweep) + 12 (web release-change stop) + 7
+(tunnel crash sweep) + 15 + 10 (crontab install plus cron restart) + 0.5 (loop
+sleep) = 51.5s, so the plain sum can reach 170.5s.
+
+The first SIGTERM/SIGINT therefore starts one global deadline of 117s
+(`SHUTDOWN_BUDGET_SECONDS`). Every bounded wait and sleep on a stop or sweep
+path is limited to the time left, and post-SIGKILL reaps keep a 0.2s floor so
+a process that dies to SIGKILL is still reaped. Later stages in a compound
+worst case get SIGTERM followed by an immediate SIGKILL instead of their full
+grace; each process is still signalled. The 117s budget plus at most six 0.2s
+floors stays under 120s. Normal shutdowns finish far inside the deadline and
+keep the full per-stage waits (T3 still gets its 60s grace). The 60s T3 grace,
+the 15s T3/cron/relay retry delays and the maintenance-hold behaviour are
+unchanged. The cron and relay-shell stop paths log and continue past a
+process-group signal error other than "no such process" (for example
+`PermissionError`) instead of aborting the stop chain, as the T3 path already did.
+
 ### Persistent Rust toolchain
 
 Install official Rustup as the unprivileged devshell user with the minimal
@@ -534,7 +558,12 @@ are idle. The supervisor stops T3 using SIGTERM with up to 60 seconds of
 grace, then escalates if required. The stop is non-blocking: the supervisor
 loop keeps serving other services while waiting for T3 to exit. The hold
 persists across container restarts; an ordinary unexpected T3 exit still
-triggers automatic restart. Remove the marker as root when ready to resume
+triggers automatic restart. When the T3 leader exits on SIGTERM, the supervisor
+keeps it unreaped, gives same-group descendants a 2s grace, then group-SIGKILLs
+and reaps it, so a descendant that ignores SIGTERM does not outlive the stop.
+Removing the marker while a stop is still draining does not cancel it: the
+SIGKILL escalation timer keeps running and T3 is not restarted until the old
+process has been reaped. Remove the marker as root when ready to resume
 supervision. The agent user does not have write access to the root-owned
 /data directory. This is an explicit stop request, not a T3 drain API or
 proof that external provider processes are idle. It does not disable the

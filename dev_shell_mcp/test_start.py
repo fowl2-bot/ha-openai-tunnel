@@ -4,6 +4,9 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -370,17 +373,305 @@ class ShutdownBudgetTests(unittest.TestCase):
         self.assertEqual(START.T3_SIGKILL_WAIT_SECONDS, START.POST_KILL_WAIT_SECONDS,
                          "T3_SIGKILL_WAIT_SECONDS must equal POST_KILL_WAIT_SECONDS")
 
-    def test_sequential_worst_case_fits_ha_stop_timeout(self):
+    def test_plain_stage_sum_is_119s_and_leaves_no_room_for_in_flight_tick_work(self):
+        stages = self.stop_waits_in_finally_order()
+        total = sum(sum(waits) for waits in stages.values())
+        # tunnel and web each include DESCENDANT_TERM_GRACE_SECONDS (2s): 115 + 2 + 2.
+        self.assertEqual(total, 119)
         import yaml
         config = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text())
-        ha_timeout = config["timeout"]
-        self.assertEqual(ha_timeout, 120)
-        stages = self.stop_waits_in_finally_order()
-        # 0.5s is the main-loop sleep before the stop path starts.
-        worst = sum(sum(waits) for waits in stages.values()) + 0.5
-        # tunnel and web each include DESCENDANT_TERM_GRACE_SECONDS (2s): 115 + 2 + 2.
-        self.assertEqual(sum(sum(waits) for waits in stages.values()), 119)
-        self.assertLess(worst, ha_timeout, "shutdown budget no longer fits the HA stop timeout")
+        self.assertEqual(config["timeout"], 120)
+        # The 119s chain starts only after the tick that was running when the
+        # signal arrived has finished (PEP 475 resumes interrupted waits). The
+        # in-flight tail alone is larger than the 1s of headroom, so the
+        # per-stage waits alone cannot prove the 120s budget; the global
+        # deadline (ShutdownDeadlineTests) does.
+        in_flight_tail = (START.DESCENDANT_TERM_GRACE_SECONDS + START.POST_KILL_WAIT_SECONDS  # T3 sweep
+                          + (START.TERM_LEADER_WAIT_SECONDS + START.DESCENDANT_TERM_GRACE_SECONDS
+                             + START.POST_KILL_WAIT_SECONDS)  # web release-change stop
+                          + (START.DESCENDANT_TERM_GRACE_SECONDS + START.POST_KILL_WAIT_SECONDS)  # tunnel sweep
+                          + 15 + (START.TERM_LEADER_WAIT_SECONDS + START.POST_KILL_WAIT_SECONDS)  # cron install + stop
+                          + 0.5)  # loop sleep
+        self.assertGreater(total + in_flight_tail, config["timeout"])
+        self.assertLess(START.SHUTDOWN_BUDGET_SECONDS + 6 * START.SHUTDOWN_REAP_FLOOR_SECONDS,
+                        config["timeout"])
+        self.assertLess(START.SHUTDOWN_BUDGET_SECONDS, total)
+
+
+class _VirtualClock:
+    """Fake time module: sleeps and bounded waits advance a virtual clock."""
+
+    def __init__(self, start=1000.0):
+        self.now = start
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class ShutdownDeadlineTests(unittest.TestCase):
+    """The 120s HA stop timeout holds even when a tick is in flight at SIGTERM."""
+
+    class Hung:
+        """Ignores TERM and KILL: every wait() burns its full timeout."""
+
+        def __init__(self, clock, pid, exited=False):
+            self.clock, self.pid, self.exited = clock, pid, exited
+            self.returncode = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            if timeout is None:
+                raise AssertionError("unbounded wait on the shutdown path")
+            self.clock.now += timeout
+            raise subprocess.TimeoutExpired("hung", timeout)
+
+    def _scenario(self, deadline_enabled):
+        """SIGTERM arrives at the start of a worst-case loop iteration.
+
+        The in-flight iteration (t3, web, tunnel, cron, relay ticks and the
+        0.5s sleep) runs to completion, then main()'s finally chain runs on
+        replacement processes that also ignore TERM and KILL. Returns
+        (elapsed virtual seconds, {pid: set(signals)}, final processes).
+        """
+        clock = _VirtualClock()
+        signals = {}
+        next_pid = iter(range(5000, 6000))
+        opts = {"T3_AUTOSTART": "true", "ORCH_WEB_AUTOSTART": "true", "CRON_AUTOSTART": "true"}
+        fake_web_runtime = types.SimpleNamespace(
+            parse_tailnet=lambda peer, logins: (None, frozenset()),
+            active_release_id=lambda: "release-b",
+            release_interpreter=lambda release: "/bin/python",
+        )
+
+        def hung(exited=False):
+            return self.Hung(clock, next(next_pid), exited)
+
+        def killpg(pid, sig):
+            signals.setdefault(pid, set()).add(sig)
+
+        def leader_exits_late(process, timeout):
+            # Worst case for a group: the leader exits only at the end of its
+            # wait, so the descendant grace and the reap still follow.
+            clock.now += timeout
+            return True
+
+        def install(*args, **kwargs):
+            clock.now += 15  # crontab install runs to its 15s timeout
+            return True
+
+        with mock.patch.object(START, "time", clock), \
+             mock.patch.object(START, "STOP", False), \
+             mock.patch.object(START, "SHUTDOWN_STARTED_AT", None), \
+             mock.patch.dict(sys.modules, {"orch_web_runtime": fake_web_runtime}), \
+             mock.patch.object(START.os, "killpg", side_effect=killpg), \
+             mock.patch.object(START, "_wait_leader_exit", side_effect=leader_exits_late), \
+             mock.patch.object(START, "_leader_exited",
+                               side_effect=lambda process: getattr(process, "exited", False)), \
+             mock.patch.object(START, "install_cron_jobs", side_effect=install), \
+             mock.patch.object(START.subprocess, "Popen", side_effect=lambda *a, **k: hung()), \
+             mock.patch.object(START.T3Supervisor, "_maintenance_held", return_value=True), \
+             mock.patch.object(START.CronSupervisor, "_jobs_mtime", return_value=42), \
+             mock.patch.object(START, "append_relay_event"), \
+             mock.patch.object(START, "log"):
+            if not deadline_enabled:
+                clamp_patch = mock.patch.object(
+                    START, "_shutdown_clamp", side_effect=lambda seconds, floor=0.0: seconds)
+                clamp_patch.start()
+                self.addCleanup(clamp_patch.stop)
+            t3 = START.T3Supervisor(opts, {})
+            web = START.OrchWebSupervisor(opts, {})
+            tunnel = START.TunnelSupervisor({})
+            cron = START.CronSupervisor(opts, {})
+            relay = START.RelayShellSupervisor({})
+            # State in flight when SIGTERM lands:
+            t3.process = hung(exited=True)      # maintenance stop: leader exited, sweep
+            t3.stop_requested_at = clock.now
+            web.process = hung()                # activated release changed: stop+restart
+            web.release_id = "release-a"
+            tunnel.process = hung(exited=True)  # crash sweep
+            cron.process = hung()               # jobs changed: install + restart
+            cron.installed_mtime = None
+            relay.process = hung()
+            relay.ready = True
+
+            started = clock.now
+            START.on_signal(15, None)
+            self.assertTrue(START.STOP)
+            now = clock.now
+            t3.tick(now)
+            web.tick(now)
+            tunnel.tick(now)
+            cron.tick(now)
+            relay.tick(now)
+            clock.sleep(0.5)
+
+            # main()'s finally chain, on processes that ignore TERM and KILL.
+            final = {"tunnel": hung(), "web": hung(), "t3": hung(), "cron": hung(),
+                     "relay": hung()}
+            tunnel.process, web.process, t3.process = final["tunnel"], final["web"], final["t3"]
+            cron.process, relay.process = final["cron"], final["relay"]
+            t3.stop_requested_at = None
+            t3.kill_sent = False
+            for sup in (tunnel, web, t3, cron, relay):
+                sup.stop()
+            START.terminate([])
+            elapsed = clock.now - started
+        return elapsed, signals, final
+
+    def test_in_flight_tick_plus_stop_chain_fits_ha_timeout(self):
+        elapsed, signals, final = self._scenario(deadline_enabled=True)
+        self.assertLess(elapsed, 120, f"stop took {elapsed}s of virtual time")
+        self.assertLessEqual(
+            elapsed, START.SHUTDOWN_BUDGET_SECONDS + 6 * START.SHUTDOWN_REAP_FLOOR_SECONDS)
+        # Nothing is skipped: every process still got TERM and then KILL.
+        for name, process in final.items():
+            self.assertEqual(signals.get(process.pid), {START.signal.SIGTERM, START.signal.SIGKILL},
+                             f"{name} was not TERMed and KILLed")
+
+    def test_same_scenario_without_the_deadline_overruns_ha_timeout(self):
+        elapsed, _, _ = self._scenario(deadline_enabled=False)
+        self.assertGreater(elapsed, 120)
+
+    def test_clamp_is_inert_outside_a_shutdown(self):
+        clock = _VirtualClock()
+        with mock.patch.object(START, "time", clock), \
+             mock.patch.object(START, "STOP", False), \
+             mock.patch.object(START, "SHUTDOWN_STARTED_AT", None):
+            self.assertEqual(START._shutdown_clamp(60), 60)
+            # A stale stamp from an earlier run must not clamp when STOP is unset.
+            with mock.patch.object(START, "SHUTDOWN_STARTED_AT", clock.now - 1000):
+                self.assertEqual(START._shutdown_clamp(60), 60)
+
+    def test_clamp_limits_to_remaining_budget_with_floor(self):
+        clock = _VirtualClock()
+        with mock.patch.object(START, "time", clock), \
+             mock.patch.object(START, "STOP", True), \
+             mock.patch.object(START, "SHUTDOWN_STARTED_AT", clock.now):
+            self.assertEqual(START._shutdown_clamp(5), 5)
+            clock.now += START.SHUTDOWN_BUDGET_SECONDS - 3
+            self.assertAlmostEqual(START._shutdown_clamp(60), 3)
+            clock.now += 10
+            self.assertEqual(START._shutdown_clamp(5), 0.0)
+            self.assertEqual(START._shutdown_clamp(5, floor=0.2), 0.2)
+
+    def test_on_signal_stamps_only_the_first_signal(self):
+        clock = _VirtualClock()
+        with mock.patch.object(START, "time", clock), \
+             mock.patch.object(START, "STOP", False), \
+             mock.patch.object(START, "LAST_SIGNAL_NUMBER", None), \
+             mock.patch.object(START, "SHUTDOWN_STARTED_AT", None):
+            START.on_signal(15, None)
+            first = START.SHUTDOWN_STARTED_AT
+            clock.now += 30
+            START.on_signal(2, None)
+            self.assertEqual(START.SHUTDOWN_STARTED_AT, first)
+
+
+class T3MaintenanceEscalationTests(unittest.TestCase):
+    """Hold clear must not forget a stop that is still draining (finding 1)."""
+
+    def test_hold_clear_keeps_sigkill_escalation_and_defers_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "stop"
+            t3 = START.T3Supervisor({"T3_AUTOSTART": "true"}, {})
+            proc = mock.MagicMock(pid=12345)
+            proc.poll.return_value = None
+            with mock.patch.object(START, "T3_STOP_FILE", marker), \
+                 mock.patch.object(START, "T3_STOP_MARKER_OWNER_UID", os.geteuid()), \
+                 mock.patch.object(START.subprocess, "Popen", return_value=proc) as launch, \
+                 mock.patch.object(START.os, "killpg") as kill, \
+                 mock.patch.object(START, "log"):
+                t3.tick(0)
+                self.assertEqual(launch.call_count, 1)
+                marker.touch()
+                t3.tick(1)  # hold: SIGTERM requested, T3 ignores it
+                self.assertEqual(t3.stop_requested_at, 1)
+                marker.unlink()
+                t3.tick(2)  # hold cleared while the stop is still draining
+                self.assertFalse(t3.maintenance_stopped)
+                self.assertEqual(t3.stop_requested_at, 1, "stop clock was reset by hold clear")
+                self.assertIs(t3.process, proc)
+                self.assertEqual(launch.call_count, 1, "restarted before the stop completed")
+                t3.tick(1 + START.T3_SHUTDOWN_SECONDS)  # grace expires: escalate
+                self.assertEqual(kill.call_args_list, [
+                    mock.call(12345, START.signal.SIGTERM),
+                    mock.call(12345, START.signal.SIGKILL),
+                ])
+                self.assertEqual(launch.call_count, 1)
+                proc.poll.return_value = -9  # SIGKILL reaped
+                t3.tick(2 + START.T3_SHUTDOWN_SECONDS)
+                self.assertEqual(launch.call_count, 2, "no restart after the stop completed")
+                self.assertIsNone(t3.stop_requested_at)
+                self.assertFalse(t3.kill_sent)
+
+
+class CronRelayKillpgErrorTests(unittest.TestCase):
+    """cron and relay stop paths survive non-ProcessLookup OSError (finding 4)."""
+
+    def _proc(self, wait_timeouts):
+        proc = mock.MagicMock(pid=12345)
+        proc.returncode = None
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired("p", 1)] * wait_timeouts + [0] * 2
+        return proc
+
+    def test_cron_stop_survives_permission_error_and_still_escalates(self):
+        cron = START.CronSupervisor({"CRON_AUTOSTART": "true"}, {})
+        cron.process = self._proc(wait_timeouts=2)
+        with mock.patch.object(START.os, "killpg", side_effect=PermissionError("denied")) as kill, \
+             mock.patch.object(START, "log") as log:
+            cron.stop()
+        self.assertEqual([c.args[1] for c in kill.call_args_list],
+                         [START.signal.SIGTERM, START.signal.SIGKILL])
+        self.assertIsNone(cron.process)
+        self.assertTrue(any("PermissionError" in str(c) for c in log.call_args_list))
+
+    def test_relay_stop_survives_permission_error_and_still_escalates(self):
+        relay = START.RelayShellSupervisor({})
+        relay.process = self._proc(wait_timeouts=2)
+        with mock.patch.object(START.os, "killpg", side_effect=PermissionError("denied")) as kill, \
+             mock.patch.object(START, "append_relay_event"), \
+             mock.patch.object(START, "log") as log:
+            relay.stop()
+        self.assertEqual([c.args[1] for c in kill.call_args_list],
+                         [START.signal.SIGTERM, START.signal.SIGKILL])
+        self.assertIsNone(relay.process)
+        self.assertTrue(relay.stop_requested)
+        self.assertTrue(any("PermissionError" in str(c) for c in log.call_args_list))
+
+    def test_relay_tick_startup_kill_deadline_survives_permission_error(self):
+        relay = START.RelayShellSupervisor({})
+        relay.process = self._proc(wait_timeouts=0)
+        relay.startup_timed_out = True
+        relay.startup_stop_deadline = 5.0
+        with mock.patch.object(START.os, "killpg", side_effect=PermissionError("denied")) as kill, \
+             mock.patch.object(START, "append_relay_event") as event, \
+             mock.patch.object(START, "log"):
+            relay.tick(10.0)
+        kill.assert_called_once_with(12345, START.signal.SIGKILL)
+        self.assertIsNone(relay.startup_stop_deadline)
+        event.assert_called_once()
+
+    def test_relay_tick_startup_timeout_survives_send_signal_permission_error(self):
+        relay = START.RelayShellSupervisor({})
+        relay.process = self._proc(wait_timeouts=0)
+        relay.process.send_signal.side_effect = PermissionError("denied")
+        relay.started_at = 0.0
+        with mock.patch.object(START, "is_listening", return_value=False), \
+             mock.patch.object(START, "append_relay_event"), \
+             mock.patch.object(START, "log") as log:
+            relay.tick(float(START.RELAY_START_TIMEOUT_SECONDS))
+        self.assertTrue(relay.startup_timed_out)
+        self.assertIsNotNone(relay.startup_stop_deadline)
+        self.assertTrue(any("PermissionError" in str(c) for c in log.call_args_list))
 
 
 def _pid_gone(pid, timeout=5.0):
@@ -732,6 +1023,63 @@ class GroupStopTests(unittest.TestCase):
     def test_web_stop_sweeps_group_of_leader_that_exited_before_stop(self):
         self._assert_stop_sweeps_leader_exited_before_tick(
             lambda: START.OrchWebSupervisor({"ORCH_WEB_AUTOSTART": "true"}, {}))
+
+    # T3 maintenance/stop paths: the leader exits on SIGTERM but a same-group
+    # grandchild ignores it (finding 3). Real processes, real killpg.
+    SLEEPER_TREE = "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait"
+
+    def _t3_with_ignoring_grandchild(self):
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
+
+        def reap_grandchild():
+            try:
+                os.kill(grandchild, 9)
+            except OSError:
+                pass
+        self.addCleanup(reap_grandchild)
+        t3 = START.T3Supervisor({"T3_AUTOSTART": "true"}, {})
+        t3.process = leader
+        return t3, leader, grandchild
+
+    def test_t3_maintenance_stop_sweeps_term_ignoring_grandchild_after_leader_exit(self):
+        import signal as _signal
+        t3, leader, grandchild = self._t3_with_ignoring_grandchild()
+        marker = Path(self._tmp.name) / "t3-maintenance.stop"
+        marker.touch()
+        sent = []
+        real_killpg = os.killpg
+
+        def recording(pgid, sig):
+            sent.append(sig)
+            return real_killpg(pgid, sig)
+
+        with mock.patch.object(START, "T3_STOP_FILE", marker), \
+             mock.patch.object(START, "T3_STOP_MARKER_OWNER_UID", os.geteuid()), \
+             mock.patch.object(START, "DESCENDANT_TERM_GRACE_SECONDS", 0.2), \
+             mock.patch.object(START.subprocess, "Popen") as launch, \
+             mock.patch.object(START.os, "killpg", side_effect=recording), \
+             mock.patch.object(START, "log"):
+            t3.tick(1.0)  # hold: group SIGTERM; the leader exits, the grandchild ignores it
+            self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit on TERM")
+            self.assertTrue(_pid_alive(grandchild), "grandchild should survive SIGTERM")
+            t3.tick(2.0)
+            launch.assert_not_called()  # still held
+        self.assertTrue(_pid_gone(grandchild), "T3 stop left the TERM-ignoring grandchild running")
+        self.assertIsNone(t3.process)
+        self.assertIsNone(t3.stop_requested_at)
+        self.assertFalse(t3.kill_sent)
+        self.assertEqual(sent, [_signal.SIGTERM, _signal.SIGKILL])
+        self.assertEqual(leader.returncode, -_signal.SIGTERM)  # real status, reaped by the sweep
+
+    def test_t3_final_stop_sweeps_term_ignoring_grandchild_after_leader_exit(self):
+        import signal as _signal
+        t3, leader, grandchild = self._t3_with_ignoring_grandchild()
+        with mock.patch.object(START, "DESCENDANT_TERM_GRACE_SECONDS", 0.2), \
+             mock.patch.object(START, "log"):
+            t3.stop()
+        self.assertTrue(_pid_gone(grandchild), "T3 stop left the TERM-ignoring grandchild running")
+        self.assertIsNone(t3.process)
+        self.assertEqual(leader.returncode, -_signal.SIGTERM)
 
     def test_terminate_tracks_exited_unreaped_leader_directly(self):
         # terminate() itself, not only the supervisors, must keep the leader.
