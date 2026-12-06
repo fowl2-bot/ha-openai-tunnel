@@ -34,7 +34,7 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
 
   /opt/devshell/venv/bin/python --version
   /opt/devshell/venv/bin/python --version | grep -F "Python 3.14.10"
-  /opt/devshell/venv/bin/python -c 'import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 ")'
+  /opt/devshell/venv/bin/python -c "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION.startswith(\"OpenSSL 3.5.10 \")"
   uv --version | grep -F "uv 0.13.13"
   uvx --version | grep -F "uvx 0.13.13"
   gh --version | grep -F "gh version 2.106.0"
