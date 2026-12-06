@@ -58,8 +58,24 @@ class T3Tests(unittest.TestCase):
         t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
         t3.process = MagicMock(pid=12345)
         with patch.object(app.os, "killpg") as kill:
+            proc = t3.process
             t3.stop()
             kill.assert_called_once_with(12345, app.signal.SIGTERM)
+            proc.wait.assert_called_once_with(timeout=60)
+            self.assertIsNone(t3.process)
+
+    def test_shutdown_escalates_only_after_grace(self):
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        proc = MagicMock(pid=12345)
+        proc.wait.side_effect = [subprocess.TimeoutExpired("t3", 60), 0]
+        t3.process = proc
+        with patch.object(app.os, "killpg") as kill:
+            t3.stop()
+            self.assertEqual(kill.call_args_list, [
+                unittest.mock.call(12345, app.signal.SIGTERM),
+                unittest.mock.call(12345, app.signal.SIGKILL),
+            ])
+            self.assertEqual(proc.wait.call_args_list, [unittest.mock.call(timeout=60), unittest.mock.call()])
             self.assertIsNone(t3.process)
 
     def test_no_tunnel_credentials_in_t3_env(self):

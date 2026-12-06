@@ -22,6 +22,7 @@ PORT = 8098
 T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
+T3_SHUTDOWN_SECONDS = 60
 ORCH_WEB_RETRY_SECONDS = 15
 CRON_JOBS_FILE = Path("/data/cron/jobs.crontab")
 CRON_LOCKS_DIR = Path("/data/cron/locks")
@@ -508,8 +509,9 @@ class T3Supervisor:
         except ProcessLookupError:
             pass
         try:
-            p.wait(timeout=10)
+            p.wait(timeout=T3_SHUTDOWN_SECONDS)
         except subprocess.TimeoutExpired:
+            log("T3 shutdown grace expired; killing process group")
             try:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
