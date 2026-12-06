@@ -90,7 +90,10 @@ class T3Tests(unittest.TestCase):
                 unittest.mock.call(12345, app.signal.SIGTERM),
                 unittest.mock.call(12345, app.signal.SIGKILL),
             ])
-            self.assertEqual(proc.wait.call_args_list, [unittest.mock.call(timeout=60), unittest.mock.call()])
+            self.assertEqual(proc.wait.call_args_list, [
+                unittest.mock.call(timeout=60),
+                unittest.mock.call(timeout=app.T3_SIGKILL_WAIT_SECONDS),
+            ])
             self.assertIsNone(t3.process)
 
     def test_maintenance_hold_persists_and_resume_restarts(self):
@@ -100,7 +103,7 @@ class T3Tests(unittest.TestCase):
             t3 = app.T3Supervisor(opts, {})
             proc = MagicMock(pid=12345)
             proc.poll.return_value = None
-            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app.subprocess, "Popen", return_value=proc) as launch, patch.object(app.os, "killpg") as kill:
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app, "T3_STOP_MARKER_OWNER_UID", os.geteuid()), patch.object(app.subprocess, "Popen", return_value=proc) as launch, patch.object(app.os, "killpg") as kill:
                 t3.tick(0)
                 self.assertEqual(launch.call_count, 1)
                 marker.touch()
@@ -128,7 +131,7 @@ class T3Tests(unittest.TestCase):
             t3 = app.T3Supervisor(opts, {})
             proc = MagicMock(pid=12345)
             proc.poll.return_value = None
-            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app.subprocess, "Popen", return_value=proc), patch.object(app.os, "killpg") as kill:
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app, "T3_STOP_MARKER_OWNER_UID", os.geteuid()), patch.object(app.subprocess, "Popen", return_value=proc), patch.object(app.os, "killpg") as kill:
                 t3.tick(0)  # start normally
                 self.assertEqual(proc.pid, 12345)
                 marker.touch()
@@ -169,7 +172,7 @@ class T3Tests(unittest.TestCase):
             marker = Path(d) / "t3-maintenance.stop"
             opts = self.options(T3_AUTOSTART="true")
             t3 = app.T3Supervisor(opts, {})
-            with patch.object(app, "T3_STOP_FILE", marker):
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app, "T3_STOP_MARKER_OWNER_UID", os.geteuid()):
                 t3.tick(0.0)
                 self.assertIsNotNone(t3.process)  # real subprocess spawned
                 pid = t3.process.pid
@@ -201,6 +204,168 @@ class T3Tests(unittest.TestCase):
         self.assertEqual(app.T3Supervisor(self.options(), shell).env["PATH"], shell["PATH"])
         self.assertEqual(app.T3Supervisor(self.options(), shell).env["PATH"].split(":").count("/data/home/.local/bin"), 1)
         self.assertNotIn("CONTROL_PLANE_API_KEY", app.T3Supervisor(self.options(), shell).env)
+
+    def test_marker_not_root_owned_is_ignored(self):
+        # Gap #700: only root-owned markers are honoured; a user-writable/non-root
+        # marker is ignored (logged) so it cannot force a maintenance hold.
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "stop"
+            marker.touch()
+            opts = self.options(T3_AUTOSTART="true")
+            proc = MagicMock()
+            proc.poll.return_value = None
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app, "T3_STOP_MARKER_OWNER_UID", 0), patch.object(app.subprocess, "Popen", return_value=proc) as launch:
+                t3 = app.T3Supervisor(opts, {})
+                t3.tick(0)
+                launch.assert_called_once()
+                self.assertFalse(t3.maintenance_stopped)
+
+    def test_killpg_permission_error_is_logged_and_tracked(self):
+        # Gap #700: PermissionError/other OSError from killpg must not escape the
+        # tick/stop path; supervisor logs and keeps tracking.
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        proc = MagicMock(pid=12345)
+        proc.poll.return_value = None
+        t3.process = proc
+        with patch.object(app.os, "killpg", side_effect=PermissionError("denied")) as kill:
+            t3.request_stop(10.0)  # must not raise
+            kill.assert_called_once_with(12345, app.signal.SIGTERM)
+        self.assertIs(t3.process, proc)
+        self.assertEqual(t3.stop_requested_at, 10.0)
+        # Escalation also handles OSError without propagating.
+        with patch.object(app.os, "killpg", side_effect=OSError("boom")) as kill:
+            still = t3._drain_stop(10.0 + app.T3_SHUTDOWN_SECONDS)
+            kill.assert_called_once_with(12345, app.signal.SIGKILL)
+        self.assertTrue(still)
+        self.assertTrue(t3.kill_sent)
+        self.assertIs(t3.process, proc)
+
+    def test_stop_bounds_post_sigkill_wait(self):
+        # Gap #700: final stop() must not wait() unbounded after SIGKILL (D-state).
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        proc = MagicMock(pid=12345)
+        proc.wait.side_effect = [subprocess.TimeoutExpired("t3", 60), subprocess.TimeoutExpired("t3", 5)]
+        t3.process = proc
+        with patch.object(app.os, "killpg"):
+            t3.stop()  # must not hang
+        self.assertEqual(proc.wait.call_args_list, [
+            unittest.mock.call(timeout=60),
+            unittest.mock.call(timeout=app.T3_SIGKILL_WAIT_SECONDS),
+        ])
+        self.assertIsNone(t3.process)
+
+    def test_stop_uses_monotonic_clock_for_grace(self):
+        # Gap #700: stop() uses a single monotonic clock source for grace accounting.
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        proc = MagicMock(pid=12345)
+        t3.process = proc
+        t3.stop_requested_at = 100.0
+        t3.kill_sent = False
+        with patch.object(app.time, "monotonic", return_value=130.0), patch.object(app.os, "killpg") as kill:
+            t3.stop()
+        kill.assert_not_called()  # 30s elapsed < 60s grace
+        proc.wait.assert_called_once_with(timeout=30.0)
+
+    def test_real_subprocess_sigkill_escalation_zombie_reap_and_permissionerror(self):
+        # Gap #700 real subprocess (no mocked Popen): TERM-ignoring process
+        # requires SIGKILL escalation; supervisor reaps it (no zombie).
+        # PermissionError from killpg is handled and does not escape.
+        import time as _time
+        opts = self.options(T3_AUTOSTART="true")
+        t3 = app.T3Supervisor(opts, {})
+        proc = subprocess.Popen(
+            ["sh", "-c", "trap '' TERM; while :; do sleep 0.1; done"],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        t3.process = proc
+        t3.stop_requested_at = 0.0
+        t3.kill_sent = False
+        try:
+            with patch.object(app.os, "killpg", side_effect=PermissionError("denied")) as kill:
+                t3._drain_stop(app.T3_SHUTDOWN_SECONDS + 1.0)
+                kill.assert_called_once_with(proc.pid, app.signal.SIGKILL)
+            self.assertIsNotNone(t3.process)
+            self.assertTrue(t3.kill_sent)
+            # Real escalation/reap.
+            t3.kill_sent = False
+            t3.stop_requested_at = _time.monotonic() - app.T3_SHUTDOWN_SECONDS - 1
+            deadline = _time.monotonic() + 5
+            while t3.process is not None and _time.monotonic() < deadline:
+                t3._drain_stop(_time.monotonic())
+                _time.sleep(0.05)
+            self.assertIsNone(t3.process)
+            proc.wait(timeout=5)  # already reaped; confirms no hang
+            # waitpid proves no zombie remains (raises ChildProcessError if reaped).
+            try:
+                pid, _ = os.waitpid(proc.pid, os.WNOHANG)
+                reaped = pid == proc.pid
+            except ChildProcessError:
+                reaped = True
+            self.assertTrue(reaped)
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, app.signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait(timeout=5)
+
+    def test_real_subprocess_detached_grandchild_out_of_scope(self):
+        # Gap #700 contract (real subprocess): only the direct child's process
+        # group is signalled/reaped. A setsid() grandchild is out of scope.
+        import sys, time as _time
+        opts = self.options(T3_AUTOSTART="true")
+        t3 = app.T3Supervisor(opts, {})
+        with tempfile.TemporaryDirectory() as d:
+            pidfile = Path(d) / "grandchild.pid"
+            py = sys.executable
+            script = (
+                "import os,time; os.setsid(); "
+                f"open({str(pidfile)!r},'w').write(str(os.getpid())); time.sleep(60)"
+            )
+            q = "'" + script.replace("'", "'\"'\"'") + "'"
+            proc = subprocess.Popen(
+                ["sh", "-c", f"{py} -c {q} & trap '' TERM; while :; do sleep 0.1; done"],
+                start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            t3.process = proc
+            gpid = None
+            try:
+                deadline = _time.monotonic() + 5
+                while not pidfile.exists() and _time.monotonic() < deadline:
+                    _time.sleep(0.05)
+                self.assertTrue(pidfile.exists(), "detached grandchild did not start")
+                gpid = int(pidfile.read_text().strip())
+                # grandchild must be in a different session/process group.
+                self.assertNotEqual(os.getpgid(gpid), proc.pid)
+                t3.stop_requested_at = _time.monotonic() - app.T3_SHUTDOWN_SECONDS - 1
+                t3.kill_sent = False
+                deadline = _time.monotonic() + 5
+                while t3.process is not None and _time.monotonic() < deadline:
+                    t3._drain_stop(_time.monotonic())
+                    _time.sleep(0.05)
+                self.assertIsNone(t3.process)
+                proc.wait(timeout=5)
+                # Detached grandchild survives (out of scope) — contract documented.
+                os.kill(gpid, 0)
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, app.signal.SIGKILL)
+                    except OSError:
+                        pass
+                    proc.wait(timeout=5)
+                if gpid is not None:
+                    try:
+                        os.kill(gpid, app.signal.SIGKILL)
+                    except OSError:
+                        pass
+                    try:
+                        os.waitpid(gpid, 0)
+                    except (ChildProcessError, OSError):
+                        pass
 
 if __name__ == "__main__":
     unittest.main()

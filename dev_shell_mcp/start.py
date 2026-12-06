@@ -26,7 +26,11 @@ T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
 T3_SHUTDOWN_SECONDS = 60
+T3_SIGKILL_WAIT_SECONDS = 5
 T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
+# Only a root-owned maintenance marker is honoured. A non-root marker is
+# ignored (logged) so an unprivileged writer cannot force a maintenance hold.
+T3_STOP_MARKER_OWNER_UID = 0
 ORCH_WEB_RETRY_SECONDS = 15
 CRON_JOBS_FILE = Path("/data/cron/jobs.crontab")
 CRON_LOCKS_DIR = Path("/data/cron/locks")
@@ -948,7 +952,14 @@ def terminate(children: list[subprocess.Popen[bytes]]) -> None:
 
 
 class T3Supervisor:
-    """An optional T3 failure must not take down the recovery shell or tunnel."""
+    """An optional T3 failure must not take down the recovery shell or tunnel.
+
+    Process-group contract: T3 is started with start_new_session=True so the
+    direct child is the process-group leader. Signals and waits apply to that
+    direct child and its same-process-group descendants. Descendants that
+    detach via setsid()/setpgrp() (new session/process group) are out of scope:
+    they are not signalled and not reaped by this supervisor.
+    """
 
     def __init__(self, options: dict[str, str], env: dict[str, str]):
         self.enabled = options.get("T3_AUTOSTART") == "true"
@@ -963,27 +974,51 @@ class T3Supervisor:
         self.kill_sent = False
 
     def _maintenance_held(self) -> bool:
-        # Root-owned /data is not writable by the agent user. Treat any
-        # marker (including a malformed one) or inspection error as a hold.
+        """Return True when a trusted root-owned maintenance marker is present.
+
+        Root-owned /data is not writable by the agent user. A missing marker
+        means no hold. A root-owned marker (including a malformed one) means
+        hold. A marker owned by any other uid is ignored (logged) because it
+        does not satisfy the root-ownership contract. Any inspection error is
+        treated as a hold (fail-safe).
+        """
         try:
-            T3_STOP_FILE.lstat()
+            st = T3_STOP_FILE.lstat()
         except FileNotFoundError:
             return False
         except OSError:
             return True
-        else:
+        if st.st_uid != T3_STOP_MARKER_OWNER_UID:
+            log(f"T3 maintenance marker ignored: not root-owned (uid {st.st_uid})")
+            return False
+        return True
+
+    def _killpg(self, pid: int, sig: int, label: str) -> bool:
+        """Signal a supervised process group; never raise out of tick/stop.
+
+        ProcessLookupError means the group is already gone. Other OSError
+        subclasses (for example PermissionError) are logged and reported as
+        not delivered so callers keep tracking the process.
+        """
+        try:
+            os.killpg(pid, sig)
             return True
+        except ProcessLookupError:
+            return False
+        except OSError as exc:
+            log(f"T3 {label} failed ({type(exc).__name__}); process still tracked")
+            return False
 
     def request_stop(self, now: float) -> None:
-        """Send SIGTERM to the T3 process group once; do not block."""
+        """Send SIGTERM to the T3 process group once; do not block.
+
+        `now` is the monotonic tick timestamp used as the grace-period clock.
+        """
         if self.process is None or self.stop_requested_at is not None:
             return
         p = self.process
         self.stop_requested_at = now
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        self._killpg(p.pid, signal.SIGTERM, "SIGTERM")
 
     def _drain_stop(self, now: float) -> bool:
         """Reap or escalate a requested stop. Returns True while still stopping."""
@@ -1002,10 +1037,7 @@ class T3Supervisor:
             return False
         if not self.kill_sent and now - self.stop_requested_at >= T3_SHUTDOWN_SECONDS:
             log("T3 shutdown grace expired; killing process group")
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
             self.kill_sent = True
         if self.kill_sent:
             # Non-blocking reap: SIGKILL'd processes exit promptly; poll next tick.
@@ -1067,26 +1099,30 @@ class T3Supervisor:
         if self.process is None:
             return
         p = self.process
+        # Monotonic clock is the single grace-period source for both tick and
+        # final-stop paths so deadline accounting is consistent.
+        now = time.monotonic()
         if self.stop_requested_at is None:
-            self.stop_requested_at = time.monotonic()
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            self.stop_requested_at = now
+            self._killpg(p.pid, signal.SIGTERM, "SIGTERM")
             timeout = T3_SHUTDOWN_SECONDS
         else:
-            timeout = max(0.1, T3_SHUTDOWN_SECONDS - (time.monotonic() - self.stop_requested_at))
+            timeout = max(0.1, T3_SHUTDOWN_SECONDS - (now - self.stop_requested_at))
         try:
             p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             if not self.kill_sent:
                 log("T3 shutdown grace expired; killing process group")
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
                 self.kill_sent = True
-            p.wait()
+            try:
+                # Bound the post-SIGKILL reap: a D-state process cannot be
+                # reaped even after SIGKILL. Abandon tracking rather than hang
+                # launcher shutdown forever; the process remains unreapable
+                # until the kernel releases it.
+                p.wait(timeout=T3_SIGKILL_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                log("T3 did not exit after SIGKILL; abandoning unkillable process")
         self.process = None
         self.stop_requested_at = None
         self.kill_sent = False
