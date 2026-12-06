@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.14 - 2026-12-06
+
+- Add supervised native Debian cron to the Dev Shell app: foreground `cron` runs under the existing launcher supervisor, starts after app restart, shuts down cleanly on stop, and an isolated cron failure is retried every 15 seconds without taking down relay-shell or the tunnel.
+- Support persistent, explicitly configured devshell jobs in `/data/cron/jobs.crontab` (crontab(5) format, reinstalled on file change). Jobs are installed into the devshell spool with a sanitized environment: only `SHELL`, `PATH`, `HOME`, `LOGNAME`, `LANG` and `TZ` (when set) reach jobs; no Supervisor token, tunnel or control-plane credentials are inherited.
+- Bake `cron`, and a `cron-job-run` wrapper that gives every job bounded per-job logging (256 KiB rotation, one retained generation) in `/data/cron/log/`; non-overlap via `flock` is the default for every job, opt-out per job with `# cron-overlap: allow`.
+- Managed runtime paths: root-owned `/data/cron` with devshell-owned `jobs.crontab` (0644), `locks/` and `log/`. `cron/jobs.crontab` is added to the backup inclusion list; logs and locks stay excluded.
+- Document job format, name/overlap directives, and how to add a job in `dev_shell_mcp/DOCS.md`; extend the amd64 smoke test with a live cron integration check (execution, sanitization, permissions, failure isolation, restart survival, clean shutdown).
+
 ## 0.1.13 - 2026-12-06
 
 - Bake Debian trixie `libssl-dev` in the Dev Shell image so native OpenSSL builds (for example Rust `openssl-sys` crates) resolve headers and link libraries via pkg-config without host provisioning.

@@ -10,6 +10,10 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   command -v ha-lock
   command -v tmux
   command -v tunnel-client
+  command -v cron
+  command -v flock
+  test -x /usr/sbin/cron
+  test -x /usr/local/bin/cron-job-run
   command -v uv
   command -v uvx
   command -v cc
@@ -118,3 +122,99 @@ assert local_bin not in tunnel["PATH"].split(":")
 print("Portable configuration, shell PATH, and secret isolation OK")
 PY
 '
+
+# Scheduled jobs (native cron, 0.1.14): scheduled execution, sanitized job
+# environment, permissions, failure isolation, restart survival, and clean
+# shutdown — all against the real launcher inside the built image.
+cron_data=$(mktemp -d)
+cron_cid=$(docker run -d --entrypoint /opt/devshell/venv/bin/python \
+    -e CONTROL_PLANE_TUNNEL_ID=test-id \
+    -e CONTROL_PLANE_API_KEY=SECRET-API-MARKER-649 \
+    -e SUPERVISOR_TOKEN=SECRET-SUPERVISOR-MARKER-649 \
+    -e GH_TOKEN=SECRET-GH-MARKER-649 \
+    -e CRON_AUTOSTART=true \
+    -v "$cron_data":/data \
+    "$IMAGE_TAG" /usr/local/bin/dev-shell-start.py)
+cron_cleanup() {
+  docker rm -f "$cron_cid" >/dev/null 2>&1 || true
+  # Rootless podman maps container-root files to subuids; best effort only.
+  rm -rf "$cron_data" 2>/dev/null || true
+}
+trap cron_cleanup EXIT
+
+for _ in $(seq 1 60); do
+  if docker exec "$cron_cid" pgrep -x cron >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$cron_cid" pgrep -x cron
+
+# An explicitly configured persistent job executes as devshell with a
+# sanitized environment: no Supervisor token, no tunnel or gh credentials.
+# A minute-granularity job proves real scheduling (Debian cron runs @reboot
+# only on the first cron start after a system boot, so it is not used here).
+docker exec "$cron_cid" /usr/sbin/gosu devshell sh -c \
+  'printf "%s\n" "# cron-name: env-probe" "* * * * * env" >> /data/cron/jobs.crontab'
+for _ in $(seq 1 75); do
+  if docker exec "$cron_cid" grep -q "exit 0" /data/cron/log/env-probe.log 2>/dev/null; then break; fi
+  sleep 1
+done
+docker exec "$cron_cid" cat /data/cron/log/env-probe.log
+docker exec "$cron_cid" grep -q "exit 0" /data/cron/log/env-probe.log
+for marker in SECRET-API-MARKER-649 SECRET-SUPERVISOR-MARKER-649 SECRET-GH-MARKER-649; do
+  if docker exec "$cron_cid" grep -q "$marker" /data/cron/log/env-probe.log; then
+    echo "secret marker leaked into cron job environment: $marker" >&2
+    exit 1
+  fi
+done
+docker exec "$cron_cid" grep -q "LOGNAME=devshell" /data/cron/log/env-probe.log
+docker exec "$cron_cid" grep -q "PATH=/opt/devshell/bin:" /data/cron/log/env-probe.log
+
+# Permissions: root-owned managed tree, devshell-writable jobs file, and a
+# mode 600 crontab group crontab in the spool.
+docker exec "$cron_cid" stat -c "%a %U %G" /data/cron | grep -q "^755 root root"
+docker exec "$cron_cid" stat -c "%a %U %G" /data/cron/jobs.crontab | grep -q "^644 devshell devshell"
+docker exec "$cron_cid" stat -c "%a %U %G" /data/cron/locks | grep -q "^755 devshell devshell"
+docker exec "$cron_cid" stat -c "%a %U %G" /var/spool/cron/crontabs/devshell | grep -qE "^600 devshell crontab"
+docker exec "$cron_cid" crontab -u devshell -l | grep -q "cron-job-run 'env-probe'"
+if docker exec "$cron_cid" crontab -u devshell -l | grep -q "SECRET"; then
+  echo "secret marker leaked into installed crontab" >&2
+  exit 1
+fi
+
+# Isolated cron failure must not take down the relay; supervisor restarts cron.
+docker exec "$cron_cid" pkill -x cron
+docker exec "$cron_cid" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8098'
+for _ in $(seq 1 30); do
+  if docker exec "$cron_cid" pgrep -x cron >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$cron_cid" pgrep -x cron
+
+# Clean shutdown on app stop, and jobs survive an app restart: the minute
+# job must run again (count grows past the pre-stop baseline).
+runs_before=$(docker exec "$cron_cid" grep -c "start" /data/cron/log/env-probe.log || true)
+docker stop -t 20 "$cron_cid" >/dev/null
+if [ "$(docker inspect -f '{{.State.ExitCode}}' "$cron_cid")" != "0" ]; then
+  echo "launcher did not exit cleanly on SIGTERM" >&2
+  exit 1
+fi
+docker start "$cron_cid" >/dev/null
+for _ in $(seq 1 60); do
+  if docker exec "$cron_cid" pgrep -x cron >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$cron_cid" pgrep -x cron
+for _ in $(seq 1 75); do
+  count=$(docker exec "$cron_cid" grep -c "start" /data/cron/log/env-probe.log || true)
+  if [ "${count:-0}" -gt "${runs_before:-0}" ]; then break; fi
+  sleep 1
+done
+count=$(docker exec "$cron_cid" grep -c "start" /data/cron/log/env-probe.log || true)
+if [ "${count:-0}" -le "${runs_before:-0}" ]; then
+  echo "cron job did not re-run after app restart" >&2
+  exit 1
+fi
+
+trap - EXIT
+cron_cleanup
+echo "cron smoke OK"

@@ -226,8 +226,20 @@ class SetupFoldersTests(unittest.TestCase):
             fake_os.fchmod = mock.Mock()
             fake_os.close = mock.Mock()
             fake_os.chmod = mock.Mock()
+            fake_os.chown = mock.Mock()
+
+            def fake_lstat(path):
+                st = mock.Mock()
+                # home is a pre-existing directory; the cron jobs file is
+                # created by setup_folders as a regular file.
+                st.st_mode = 0o040700 if str(path).endswith("home") else 0o100644
+                return st
+
+            fake_os.lstat.side_effect = fake_lstat
             # make home exist as dir not symlink
             (fake_data / "home").mkdir(exist_ok=True)
+            (fake_data / "cron" / "locks").mkdir(parents=True, exist_ok=True)
+            (fake_data / "cron" / "log").mkdir(parents=True, exist_ok=True)
             start.setup_folders()
         self.assertTrue(calls)
         cmd, kwargs = calls[0]

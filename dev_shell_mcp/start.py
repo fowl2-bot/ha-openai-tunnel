@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 OPTIONS_FILE = Path("/data/options.json")
@@ -20,6 +23,18 @@ T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
 ORCH_WEB_RETRY_SECONDS = 15
+CRON_JOBS_FILE = Path("/data/cron/jobs.crontab")
+CRON_LOCKS_DIR = Path("/data/cron/locks")
+CRON_RETRY_SECONDS = 15
+CRON_WRAPPER = "/usr/local/bin/cron-job-run"
+CRON_BIN = "/usr/sbin/cron"
+# Cron jobs never inherit the daemon environment; only these variables are
+# forwarded into the installed crontab header.
+CRON_ENV_ALLOW = frozenset({"PATH", "LANG", "LC_ALL", "TZ"})
+CRON_NAME_DIRECTIVE = "# cron-name:"
+CRON_OVERLAP_DIRECTIVE = "# cron-overlap:"
+CRON_NAME_SAFE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+CRON_ENV_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*[ \t]*=")
 STOP = False
 
 
@@ -50,7 +65,7 @@ def read_options() -> dict[str, str]:
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
-    for key in ("T3_AUTOSTART", "T3_NETWORK"):
+    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART"):
         value = content.get(key, False)
         if isinstance(value, bool):
             options[key] = str(value).lower()
@@ -94,6 +109,110 @@ def stat_isdir(mode: int) -> bool:
     return stat_mod.S_ISDIR(mode)
 
 
+def stat_isreg(mode: int) -> bool:
+    import stat as stat_mod
+    return stat_mod.S_ISREG(mode)
+
+
+def sh_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def build_crontab(raw: str, environ: dict[str, str]) -> tuple[str | None, str | None]:
+    """Render the sanitized devshell crontab from the operator's jobs file.
+
+    Returns (text, None) on success or (None, reason) when the file is
+    invalid. Every schedule line is wrapped with the bounded-logging wrapper
+    and a nonoverlap flock. Jobs never inherit the daemon environment: the
+    header carries an explicit, minimal whitelist.
+    """
+    header = [
+        'MAILTO=""',
+        "SHELL=/bin/sh",
+        "PATH=/opt/devshell/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME=/data/home",
+        "LOGNAME=devshell",
+        "LANG=C.UTF-8",
+    ]
+    tz = environ.get("TZ", "")
+    if tz and re.fullmatch(r"[A-Za-z0-9_+\-/]+", tz):
+        header.append(f"TZ={tz}")
+    body: list[str] = []
+    used_names: dict[str, int] = {}
+    job_name: str | None = None
+    allow_overlap = False
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = line.strip()
+        if stripped.startswith(CRON_NAME_DIRECTIVE):
+            candidate = stripped[len(CRON_NAME_DIRECTIVE):].strip()
+            job_name = candidate if CRON_NAME_SAFE.fullmatch(candidate) else None
+            body.append(line)
+            continue
+        if stripped.startswith(CRON_OVERLAP_DIRECTIVE):
+            allow_overlap = stripped[len(CRON_OVERLAP_DIRECTIVE):].strip().lower() == "allow"
+            body.append(line)
+            continue
+        if (not stripped or stripped.startswith("#")
+                or CRON_ENV_LINE.match(stripped)):
+            body.append(line)
+            continue
+        fields = stripped.split()
+        if stripped.startswith("@"):
+            schedule, command_tokens, expected = fields[0], fields[1:], 2
+        else:
+            schedule, command_tokens, expected = " ".join(fields[:5]), fields[5:], 6
+        if len(fields) < expected or not command_tokens:
+            return None, f"invalid cron line: {stripped!r}"
+        command = " ".join(command_tokens)
+        base = job_name or "job-" + hashlib.sha256(command.encode("utf-8")).hexdigest()[:10]
+        seen = used_names.get(base, 0)
+        name = base if seen == 0 else f"{base}-{seen + 1}"
+        used_names[base] = seen + 1
+        lock = ""
+        if not allow_overlap:
+            lock = f"/usr/bin/flock -n {sh_single_quote(str(CRON_LOCKS_DIR / f'{name}.lock'))} "
+        body.append(
+            f"{schedule} {lock}{CRON_WRAPPER} {sh_single_quote(name)}"
+            f" /bin/sh -c {sh_single_quote(command)}"
+        )
+        job_name = None
+        allow_overlap = False
+    return "\n".join(header) + "\n\n" + "\n".join(body).rstrip() + "\n", None
+
+
+def install_cron_jobs(jobs_file: Path, environ: dict[str, str]) -> bool:
+    """Install the sanitized crontab for the devshell user.
+
+    Invalid or unreadable job files keep the previously installed schedule;
+    a launcher crash is never triggered by operator job edits.
+    """
+    try:
+        raw = jobs_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        log(f"cron jobs unreadable ({type(exc).__name__}); previous schedule kept")
+        return False
+    text, error = build_crontab(raw, environ)
+    if text is None:
+        log(f"cron jobs rejected: {error}")
+        return False
+    fd, tmp = tempfile.mkstemp(prefix="devshell-crontab-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        subprocess.run(["/usr/bin/crontab", "-u", "devshell", tmp],
+                       check=True, timeout=15,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"crontab install failed ({type(exc).__name__}); previous schedule kept")
+        return False
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return True
+
+
 def _sanitized_helper_env() -> dict[str, str]:
     # Helper runs as devshell; never inherit Supervisor/tunnel/control-plane secrets.
     allow = {"PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "HOME", "USER", "LOGNAME"}
@@ -132,6 +251,31 @@ def setup_folders() -> None:
             os.fchmod(fd, 0o700)
         finally:
             os.close(fd)
+    # Managed cron runtime paths. The tree is root-owned; only the jobs file,
+    # locks and per-job logs are devshell-writable.
+    cron_dir = DATA_DIR / "cron"
+    cron_locks = cron_dir / "locks"
+    cron_log = cron_dir / "log"
+    jobs = cron_dir / "jobs.crontab"
+    if os.geteuid() == 0:
+        _trusted_dir(cron_dir, 0, 0, 0o755)
+        _trusted_dir(cron_locks, 10001, 10001, 0o755)
+        _trusted_dir(cron_log, 10001, 10001, 0o755)
+    else:
+        uid, gid = os.geteuid(), os.getgid()
+        _trusted_dir(cron_dir, uid, gid, 0o755)
+        _trusted_dir(cron_locks, uid, gid, 0o755)
+        _trusted_dir(cron_log, uid, gid, 0o755)
+    if jobs.is_symlink():
+        raise RuntimeError(f"refusing symlinked cron jobs path: {jobs}")
+    if not jobs.exists():
+        jobs.touch(mode=0o644)
+    st = os.lstat(jobs)
+    if not stat_isreg(st.st_mode):
+        raise RuntimeError(f"cron jobs path is not a regular file: {jobs}")
+    os.chmod(jobs, 0o644)
+    if os.geteuid() == 0:
+        os.chown(jobs, 10001, 10001)
     image_python_dir = Path("/opt/devshell/python")
     user_python_dir = DATA_DIR / "home/.local/share/uv/python"
     if os.geteuid() == 0:
@@ -364,6 +508,80 @@ class T3Supervisor:
         self.process = None
 
 
+class CronSupervisor:
+    """An optional cron failure must not take down the shell or tunnel.
+
+    Runs the standard Debian cron in the foreground as root so jobs execute
+    as the devshell user from its spool entry. The sanitized crontab is
+    (re)installed whenever /data/cron/jobs.crontab changes; an install that
+    changes the schedule restarts cron so new jobs apply immediately.
+    """
+
+    def __init__(self, options: dict[str, str], env: dict[str, str]):
+        self.enabled = options.get("CRON_AUTOSTART") == "true"
+        self.env = {k: v for k, v in env.items() if k in CRON_ENV_ALLOW}
+        self.process = None
+        self.retry_at = 0.0
+        self.installed_mtime = None
+
+    def _jobs_mtime(self) -> float | None:
+        try:
+            return CRON_JOBS_FILE.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def tick(self, now: float) -> None:
+        if not self.enabled:
+            return
+        mtime = self._jobs_mtime()
+        if mtime != self.installed_mtime:
+            if install_cron_jobs(CRON_JOBS_FILE, os.environ):
+                log("cron jobs installed")
+                self.installed_mtime = mtime
+                if self.process is not None:
+                    # Apply the new schedule immediately; ordinary schedules
+                    # fire at their next matching minute after this restart.
+                    self.stop()
+                    self.retry_at = now
+        if self.process is not None:
+            code = self.process.poll()
+            if code is None:
+                return
+            log(f"cron exited ({code}); retry in {CRON_RETRY_SECONDS}s")
+            self.process = None
+            self.retry_at = now + CRON_RETRY_SECONDS
+        if now < self.retry_at:
+            return
+        self.retry_at = now + CRON_RETRY_SECONDS
+        try:
+            self.process = subprocess.Popen(
+                [CRON_BIN, "-f"], env=self.env, cwd="/",
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            log("cron started (devshell jobs from /data/cron/jobs.crontab)")
+        except OSError as exc:
+            log(f"cron launch failed ({type(exc).__name__}); retry scheduled")
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        p = self.process
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        self.process = None
+
+
 class OrchWebSupervisor:
     """Independent optional web worker; failure never terminates T3 or MCP."""
 
@@ -489,6 +707,7 @@ def main() -> int:
     t3 = T3Supervisor(options, shell_env)
     web = OrchWebSupervisor(options, shell_env)
     tunnel = TunnelSupervisor(tunnel_env)
+    cron = CronSupervisor(options, shell_env)
     try:
         log("checking MCP server configuration")
         subprocess.run(["gosu", "devshell", "relay-shell", "--check-config"],
@@ -514,6 +733,7 @@ def main() -> int:
             t3.tick(now)
             web.tick(now)
             tunnel.tick(now)
+            cron.tick(now)
             for process in children:
                 if process.poll() is not None:
                     raise RuntimeError(f"child process exited: {process.returncode}")
@@ -529,7 +749,10 @@ def main() -> int:
                 try:
                     t3.stop()
                 finally:
-                    terminate(children)
+                    try:
+                        cron.stop()
+                    finally:
+                        terminate(children)
 
 
 if __name__ == "__main__":

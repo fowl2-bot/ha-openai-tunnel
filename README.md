@@ -16,6 +16,8 @@ This repository also hosts **Media Stack**, a six-service Jellyfin/Seerr/*arr/qB
 
 This repository also hosts a disposable systemd/cgroup feasibility probe. Candidate upstream issues and design questions are tracked separately in the [upstream discussion backlog](docs/upstream-backlog.md); speculative ideas are not automatically feature requests. For Codex continuation, start with the [media-stack design handoff](docs/media-stack/README.md), including [open questions](docs/media-stack/open-questions.md). A broader repository name (e.g. `haos-apps`) has been proposed; no rename is assumed by these docs.
 
+The repository also ships **Dev Shell MCP**, a persistent isolated shell app reached through the outbound OpenAI MCP tunnel. From 0.1.14 it runs standard Debian cron under the same launcher supervisor for explicitly configured scheduled jobs (sanitized environment, bounded logs, non-overlap by default); job configuration is documented in [dev_shell_mcp/DOCS.md](dev_shell_mcp/DOCS.md).
+
 ## Is this the right option?
 
 This is deliberately simple: **one tunnel, one MCP endpoint, one separate HAOS app**. It packages OpenAI's unmodified Go tunnel-client binary and an Nginx proxy; it installs nothing into Home Assistant Core.

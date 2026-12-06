@@ -1,0 +1,46 @@
+#!/bin/sh
+# Bounded per-job logging wrapper for Dev Shell cron jobs.
+#
+# Usage: cron-job-run <job-name> <command> [args...]
+# Appends a start line, the command's output and an exit line to
+# /data/cron/log/<job-name>.log. When the log reaches
+# DEV_SHELL_CRON_LOG_MAX_BYTES (default 262144), it is rotated to
+# <job-name>.log.1 (one retained generation), keeping total use bounded.
+set -u
+
+name=${1:-}
+if [ -z "$name" ]; then
+    echo "cron-job-run: missing job name" >&2
+    exit 64
+fi
+[ "$name" = "$(printf '%s' "$name" | tr -cd 'A-Za-z0-9._-')" ] || {
+    echo "cron-job-run: invalid job name" >&2
+    exit 64
+}
+shift
+
+log_dir=/data/cron/log
+log="$log_dir/$name.log"
+max_bytes=${DEV_SHELL_CRON_LOG_MAX_BYTES:-262144}
+case "$max_bytes" in
+    ''|*[!0-9]*) max_bytes=262144 ;;
+esac
+
+mkdir -p "$log_dir" 2>/dev/null || true
+if [ -f "$log" ]; then
+    size=$(wc -c <"$log" 2>/dev/null || printf '0')
+    case "$size" in
+        ''|*[!0-9]*) size=0 ;;
+    esac
+    if [ "$size" -ge "$max_bytes" ]; then
+        mv -f "$log" "$log.1" 2>/dev/null || rm -f "$log"
+    fi
+fi
+
+{
+    printf '[%s] start\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    "$@"
+    rc=$?
+    printf '[%s] exit %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
+    exit "$rc"
+} >>"$log" 2>&1

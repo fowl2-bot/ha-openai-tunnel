@@ -61,3 +61,5 @@ home/.t3/usage-host-id
 options.json
 tunnel-home
 audit
+# Scheduled jobs; locks and per-job logs are runtime state, not configuration.
+cron/jobs.crontab

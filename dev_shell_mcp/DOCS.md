@@ -162,12 +162,76 @@ refresh base layers and package indexes at build time. No unverified major
 dependency or tunnel update is included. The image runtime has no system
 Python/pip; use uv-managed interpreters for user workflows.
 
+## Scheduled jobs (native cron, 0.1.14)
+
+Dev Shell runs the standard Debian `cron` in the foreground under the same
+launcher supervisor as T3, Orch Web and the tunnel. It is enabled by default
+(`CRON_AUTOSTART`, `options` in `config.yaml`); disabling it leaves the rest
+of the app unchanged. There is no additional app, custom scheduler or LLM
+dependency. A cron crash is retried every 15 seconds and never takes down
+relay-shell or the tunnel; the launcher also stops cron cleanly on app stop.
+
+### Job format and location
+
+- Jobs live in `/data/cron/jobs.crontab`, in standard `crontab(5)` format,
+  owned by the `devshell` user (0644). Edit it as devshell, for example via
+  the relay shell: `nano /data/cron/jobs.crontab`.
+- The launcher installs the sanitized crontab into the devshell spool
+  whenever the file changes (within one supervisor tick) and restarts cron so
+  the schedule applies immediately. A syntactically invalid file keeps the
+  previously installed schedule and is reported in launcher logs; it never
+  crashes the app.
+- `@reboot` jobs run only on the first cron start after a container start
+  (Debian cron tracks this with `/run/crond.reboot`), not on every job-file
+  edit or app restart. Prefer ordinary schedules for anything that must run
+  reliably.
+
+### Environment
+
+Jobs never inherit the daemon environment. The installed crontab header sets
+an explicit whitelist: `SHELL=/bin/sh`, a fixed `PATH` (including
+`/opt/devshell/bin`), `HOME=/data/home`, `LOGNAME=devshell`, `LANG=C.UTF-8`,
+`MAILTO=""`, plus `TZ` from the app environment when set. No Supervisor
+token, tunnel or control-plane credentials reach jobs. Operator variables can
+be defined directly in the jobs file as ordinary `crontab` `VAR=value` lines.
+
+### Logging and non-overlap
+
+Every schedule line is wrapped automatically:
+
+- `flock -n /data/cron/locks/<job>.lock` prevents overlapping runs by
+  default; a skipped run exits without logging. Opt out per job by placing
+  `# cron-overlap: allow` on the line directly above it.
+- Output and the exit status go to `/data/cron/log/<job>.log` (rotated at
+  256 KiB, one retained generation as `<job>.log.1`). Override the rotation
+  threshold with `DEV_SHELL_CRON_LOG_MAX_BYTES` as a job-file variable.
+
+Job names default to `job-<sha256 prefix>` of the command; set a readable
+name with `# cron-name: <name>` on the line directly above a job (allowed
+characters: `A-Z a-z 0-9 . _ -`).
+
+### Adding a job
+
+```sh
+# as devshell, in the relay shell
+printf '%s\n' '# cron-name: autosync' '*/10 * * * * /data/home/.local/bin/autosync >> /dev/null' \
+  >> /data/cron/jobs.crontab
+# the launcher installs and applies it automatically; check with:
+tail -f /data/cron/log/autosync.log
+```
+
+Keep commands short and put logic in scripts under `/data/home`. Scheduled
+retries or reconciliation that touch Orch identity (quota refresh, git
+autosync) must go through the Orch CLI identity policy, not around it; cron
+provides scheduling only.
+
 ## Native backup inclusion list
 
 `backup_include.txt` is the only source of truth for selected private data.
 Each entry includes that exact file or entire subtree. Unlisted paths are
 not backed up. Keep the local bare Git hubs, current Orch databases and
-journals, current T3 state/history, provider configuration and selected
+journals, current T3 state/history, provider configuration, the cron jobs
+file (`cron/jobs.crontab`) and selected
 unique device evidence. Git checkout files, old backup generations,
 toolchains, installed runtimes and unlisted workspace data are omitted.
 

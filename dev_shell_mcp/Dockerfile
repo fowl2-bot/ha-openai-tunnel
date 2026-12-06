@@ -18,6 +18,7 @@ RUN apt-get update \
        bash \
        build-essential \
        ca-certificates \
+       cron \
        curl \
        dnsutils \
        fd-find \
@@ -120,9 +121,11 @@ RUN groupadd --gid 10001 devshell \
     && chmod 0755 /usr/local/bin/tunnel-client
 
 COPY ha-lock /usr/local/bin/ha-lock
+COPY cron-job-run /usr/local/bin/cron-job-run
 COPY orch_web_runtime.py /usr/local/bin/orch_web_runtime.py
 COPY start.py /usr/local/bin/dev-shell-start.py
 RUN chmod 0755 /usr/local/bin/ha-lock \
+    && chmod 0755 /usr/local/bin/cron-job-run \
     && chmod 0644 /usr/local/bin/orch_web_runtime.py /usr/local/bin/dev-shell-start.py
 
 # Leave working directory independent of the initially empty /data volume.
