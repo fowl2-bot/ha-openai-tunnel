@@ -718,10 +718,23 @@ def _wait_exited_unreaped(pid, timeout=5.0):
 class GroupStopTests(unittest.TestCase):
     """Real-subprocess checks that tunnel/web stop signals the whole process group."""
 
+    # Leader waits (or exits 0) while a same-group grandchild ignores SIGTERM.
+    # The subshell signals READYFILE strictly after `trap '' TERM` is installed
+    # so callers cannot race SIGTERM against trap setup.
+    SLEEPER_TREE = (
+        "(trap '' TERM; : > READYFILE; exec sleep 60) & "
+        "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; wait"
+    )
+    EXITED_LEADER_SLEEPER_TREE = (
+        "(trap '' TERM; : > READYFILE; exec sleep 60) & "
+        "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; exit 0"
+    )
+
     def setUp(self):
         import tempfile
         self._tmp = tempfile.TemporaryDirectory()
         self.pidfile = Path(self._tmp.name) / "grandchild.pid"
+        self.readyfile = Path(self._tmp.name) / "grandchild.ready"
         self.spawned = []
 
     def tearDown(self):
@@ -735,19 +748,35 @@ class GroupStopTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def spawn_tree(self, script):
-        """Start a session-leading sh tree; return (leader, grandchild_pid)."""
+        """Start a session-leading sh tree; return (leader, grandchild_pid).
+
+        Fixture scripts must write the grandchild PID to PIDFILE and create
+        READYFILE strictly after all signal traps/setup are installed.
+        """
         import time
-        script = script.replace("PIDFILE", str(self.pidfile))
+        self.assertIn("READYFILE", script, "fixture must signal READYFILE after setup")
+        self.pidfile.unlink(missing_ok=True)
+        self.readyfile.unlink(missing_ok=True)
+        script = (script
+                  .replace("PIDFILE", str(self.pidfile))
+                  .replace("READYFILE", str(self.readyfile)))
         leader = subprocess.Popen(
             ["sh", "-c", script], start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self.spawned.append(leader)
         deadline = time.monotonic() + 5
-        while not self.pidfile.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        pid_text = ""
+        while time.monotonic() < deadline:
+            if self.readyfile.exists() and self.pidfile.exists():
+                pid_text = self.pidfile.read_text().strip()
+                if pid_text:
+                    break
+            time.sleep(0.01)
+        self.assertTrue(self.readyfile.exists(), "fixture did not signal readiness")
         self.assertTrue(self.pidfile.exists(), "grandchild did not start")
-        grandchild = int(self.pidfile.read_text().strip())
+        self.assertTrue(pid_text, "grandchild pidfile was empty")
+        grandchild = int(pid_text)
         self.assertEqual(os.getpgid(grandchild), leader.pid)
         return leader, grandchild
 
@@ -760,7 +789,9 @@ class GroupStopTests(unittest.TestCase):
 
     def test_tunnel_stop_leaves_no_grandchild_when_descendant_exits_on_term(self):
         # The grandchild dies from the group SIGTERM; no escalation is needed.
-        leader, grandchild = self.spawn_tree("sleep 60 & echo $! > PIDFILE; wait")
+        leader, grandchild = self.spawn_tree(
+            "(: > READYFILE; exec sleep 60) & "
+            "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; wait")
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         with mock.patch.object(START, "log"):
@@ -771,8 +802,7 @@ class GroupStopTests(unittest.TestCase):
     def test_tunnel_stop_sweeps_grandchild_that_ignores_term(self):
         # The leader exits on SIGTERM, but the grandchild ignores it. Only the
         # post-exit group sweep can reap it.
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         with mock.patch.object(START, "log"):
@@ -782,7 +812,9 @@ class GroupStopTests(unittest.TestCase):
     def test_tunnel_leader_ignoring_sigterm_is_group_killed_within_bound(self):
         import time
         leader, grandchild = self.spawn_tree(
-            "trap '' TERM; sleep 60 & echo $! > PIDFILE; while :; do sleep 0.1; done")
+            "trap '' TERM; sleep 60 & "
+            "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; : > READYFILE; "
+            "while :; do sleep 0.1; done")
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         started = time.monotonic()
@@ -798,7 +830,9 @@ class GroupStopTests(unittest.TestCase):
     def test_web_leader_ignoring_sigterm_is_group_killed_within_bound(self):
         import time
         leader, grandchild = self.spawn_tree(
-            "trap '' TERM; sleep 60 & echo $! > PIDFILE; while :; do sleep 0.1; done")
+            "trap '' TERM; sleep 60 & "
+            "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; : > READYFILE; "
+            "while :; do sleep 0.1; done")
         web = START.OrchWebSupervisor({"ORCH_WEB_AUTOSTART": "true"}, {})
         web.process = leader
         started = time.monotonic()
@@ -810,24 +844,16 @@ class GroupStopTests(unittest.TestCase):
         self.assertIsNone(web.process)
         self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
 
-    def _wait_ready(self, path):
-        import time
-        deadline = time.monotonic() + 5
-        while not path.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(path.exists(), f"{path.name} was not created")
-
     def test_descendant_that_handles_term_finishes_cleanup_within_grace(self):
         # (a) The grandchild needs 0.5s to finish its TERM cleanup after the
         # leader has already exited. A SIGKILL sent right after the leader exit
         # would cut that cleanup short, so the marker would be missing.
         marker = Path(self._tmp.name) / "clean.marker"
-        ready = Path(self._tmp.name) / "ready"
-        script = ("(trap 'sleep 0.5; echo clean > MARK; exit 0' TERM; touch READY; "
-                  "while :; do sleep 0.1; done) & echo $! > PIDFILE; wait")
-        script = script.replace("MARK", str(marker)).replace("READY", str(ready))
+        script = ("(trap 'sleep 0.5; echo clean > MARK; exit 0' TERM; : > READYFILE; "
+                  "while :; do sleep 0.1; done) & "
+                  "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; wait")
+        script = script.replace("MARK", str(marker))
         leader, grandchild = self.spawn_tree(script)
-        self._wait_ready(ready)
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         with mock.patch.object(START, "log"):
@@ -840,8 +866,7 @@ class GroupStopTests(unittest.TestCase):
         # (b) The grandchild ignores TERM. It must survive the grace window
         # (the sweep waits for it) and then be gone after the SIGKILL sweep.
         import time
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         started = time.monotonic()
@@ -858,7 +883,8 @@ class GroupStopTests(unittest.TestCase):
         # post-grace sweep. Its exit status stays 0 and nothing is logged as failed.
         import signal as _signal
         leader, grandchild = self.spawn_tree(
-            "trap 'exit 0' TERM; sleep 60 & echo $! > PIDFILE; wait")
+            "trap 'exit 0' TERM; sleep 60 & "
+            "echo $! > PIDFILE.tmp && mv PIDFILE.tmp PIDFILE; : > READYFILE; wait")
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         real_killpg = os.killpg
@@ -881,8 +907,7 @@ class GroupStopTests(unittest.TestCase):
         # (d) At the SIGKILL sweep the exited leader must still be an unreaped
         # zombie, so its pid and pgid cannot be reused by another process.
         import signal as _signal
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
         tunnel = START.TunnelSupervisor({})
         tunnel.process = leader
         real_killpg = os.killpg
@@ -905,8 +930,7 @@ class GroupStopTests(unittest.TestCase):
         # must group-sweep the surviving grandchild before the retry restarts.
         import signal as _signal
         import time
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
         os.kill(leader.pid, _signal.SIGKILL)
         self.assertTrue(_wait_exited_unreaped(leader.pid), "leader was already reaped")
         tunnel = START.TunnelSupervisor({})
@@ -945,8 +969,7 @@ class GroupStopTests(unittest.TestCase):
         import orch_web_runtime
         import signal as _signal
         import time
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
         os.kill(leader.pid, _signal.SIGKILL)
         self.assertTrue(_wait_exited_unreaped(leader.pid), "leader was already reaped")
         web = START.OrchWebSupervisor({"ORCH_WEB_AUTOSTART": "true"}, {})
@@ -977,8 +1000,7 @@ class GroupStopTests(unittest.TestCase):
         # must still treat it as tracked and sweep the TERM-ignoring grandchild.
         import signal as _signal
         import time
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; exit 0")
+        leader, grandchild = self.spawn_tree(self.EXITED_LEADER_SLEEPER_TREE)
         self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit")
         self.assertIsNone(leader.returncode, "leader was reaped before stop()")
         self.assertTrue(_pid_alive(grandchild), "grandchild exited early")
@@ -1026,8 +1048,6 @@ class GroupStopTests(unittest.TestCase):
 
     # T3 maintenance/stop paths: the leader exits on SIGTERM but a same-group
     # grandchild ignores it (finding 3). Real processes, real killpg.
-    SLEEPER_TREE = "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait"
-
     def _t3_with_ignoring_grandchild(self):
         leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
 
@@ -1047,9 +1067,15 @@ class GroupStopTests(unittest.TestCase):
         marker = Path(self._tmp.name) / "t3-maintenance.stop"
         marker.touch()
         sent = []
+        grandchild_alive_before_sigkill = []
         real_killpg = os.killpg
 
         def recording(pgid, sig):
+            if sig == _signal.SIGKILL:
+                # Observe right before SIGKILL (after SIGTERM and descendant
+                # grace): works deterministically whether tick(1.0) or tick(2.0)
+                # observes the leader's exit and runs _finish_stop().
+                grandchild_alive_before_sigkill.append(_pid_alive(grandchild))
             sent.append(sig)
             return real_killpg(pgid, sig)
 
@@ -1060,11 +1086,14 @@ class GroupStopTests(unittest.TestCase):
              mock.patch.object(START.os, "killpg", side_effect=recording), \
              mock.patch.object(START, "log"):
             t3.tick(1.0)  # hold: group SIGTERM; the leader exits, the grandchild ignores it
-            self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit on TERM")
-            self.assertTrue(_pid_alive(grandchild), "grandchild should survive SIGTERM")
+            if t3.process is not None:
+                self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit on TERM")
+                self.assertTrue(_pid_alive(grandchild), "grandchild should survive SIGTERM")
             t3.tick(2.0)
             launch.assert_not_called()  # still held
         self.assertTrue(_pid_gone(grandchild), "T3 stop left the TERM-ignoring grandchild running")
+        self.assertEqual(grandchild_alive_before_sigkill, [True],
+                         "grandchild should survive SIGTERM until SIGKILL sweep")
         self.assertIsNone(t3.process)
         self.assertIsNone(t3.stop_requested_at)
         self.assertFalse(t3.kill_sent)
@@ -1084,8 +1113,7 @@ class GroupStopTests(unittest.TestCase):
     def test_terminate_tracks_exited_unreaped_leader_directly(self):
         # terminate() itself, not only the supervisors, must keep the leader.
         import signal as _signal
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; exit 0")
+        leader, grandchild = self.spawn_tree(self.EXITED_LEADER_SLEEPER_TREE)
         self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit")
         with mock.patch.object(START, "log"):
             START.terminate([leader])
@@ -1096,8 +1124,7 @@ class GroupStopTests(unittest.TestCase):
         # Unchanged behaviour: once the leader is reaped its pgid may be reused,
         # so terminate() must not signal it (and must not wait).
         import time
-        leader, grandchild = self.spawn_tree(
-            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; exit 0")
+        leader, grandchild = self.spawn_tree(self.EXITED_LEADER_SLEEPER_TREE)
         leader.wait(timeout=5)
         self.assertEqual(leader.returncode, 0)
         started = time.monotonic()
