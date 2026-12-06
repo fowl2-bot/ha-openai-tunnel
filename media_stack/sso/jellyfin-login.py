@@ -1381,6 +1381,9 @@ class Handler(BaseHTTPRequestHandler):
                            else {'csrf', 'action'} if purpose == 'web-unlink'
                            else {'csrf', 'action', 'name', 'operation'})
                 if set(params) != allowed or any(len(values) != 1 for values in params.values()):
+                    if purpose == 'create':
+                        return self.html_response(
+                            pair_page('', message='Malformed profile creation request'), 400)
                     return self.respond(400)
                 token = params['csrf'][0]
                 if not consume_pair_token(token, user, purpose):

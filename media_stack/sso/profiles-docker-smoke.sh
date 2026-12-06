@@ -24,14 +24,42 @@ alice_auth='MediaBrowser Client="Jellyfin TV", Device="Alice TV", DeviceId="ci-t
 bob_auth='MediaBrowser Client="Jellyfin iOS", Device="Bob phone", DeviceId="ci-phone-bob-12345", Version="1.0"'
 
 create_household() {
-  local label="$1" owner="$2" form csrf content row
-  form="$(HA_TEST_USER="$owner" client "http://$name:8099/jellyfin/pair")"
-  csrf="$(printf '%s' "$form" | python3 -c 'import re,sys; xs=re.findall(r"name=\"csrf\" value=\"([a-zA-Z0-9_-]+)\"",sys.stdin.read()); assert len(xs)==2; print(xs[1])')"
-  content="$(HA_TEST_USER="$owner" client -X POST -H 'Origin: https://dawnha.local:8123' \
-    -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data-urlencode "csrf=$csrf" --data-urlencode "action=create" \
-    --data-urlencode "name=$label" "http://$name:8099/jellyfin/pair")"
-  [[ "$content" == *'Profile created'* ]] || { echo "Failed to create household profile $label"; exit 1; }
+  local label="$1" owner="$2" form csrf operation content status attempt row
+  # One durable operation ID per profile attempt, exactly like the browser
+  # form's hidden field: creation is idempotent and recoverable by operation
+  # ID, so every retry of this attempt MUST reuse the same token.
+  operation="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  for attempt in 1 2 3; do
+    form="$(HA_TEST_USER="$owner" client "http://$name:8099/jellyfin/pair")"
+    csrf="$(printf '%s' "$form" | python3 -c 'import re,sys; xs=re.findall(r"name=\"csrf\" value=\"([a-zA-Z0-9_-]+)\"",sys.stdin.read()); assert len(xs)==2; print(xs[1])')"
+    content="$(HA_TEST_USER="$owner" client -X POST -H 'Origin: https://dawnha.local:8123' \
+      -H 'Content-Type: application/x-www-form-urlencoded' \
+      --data-urlencode "csrf=$csrf" --data-urlencode "action=create" \
+      --data-urlencode "name=$label" --data-urlencode "operation=$operation" \
+      -w '\n%{http_code}' "http://$name:8099/jellyfin/pair")"
+    status="${content##*$'\n'}"
+    content="${content%$'\n'*}"
+    if [[ "$status" == 200 ]]; then
+      break
+    fi
+    if [[ "$status" != 503 || "$attempt" == 3 ]]; then
+      {
+        echo "Failed to create household profile $label (HTTP $status, attempt $attempt)"
+        printf '%s' "$content" | head -c 400
+        echo
+      } >&2
+      exit 1
+    fi
+    sleep 2
+  done
+  [[ "$content" == *'Profile created'* ]] || {
+    {
+      echo "Household profile $label creation not confirmed (HTTP $status)"
+      printf '%s' "$content" | head -c 400
+      echo
+    } >&2
+    exit 1
+  }
   row="$(docker exec "$name" cat /data/internal/jellyfin.profiles.json)"
   printf '%s' "$row" | python3 -c 'import json,sys; j=json.load(sys.stdin); p=next(x for x in j["profiles"] if x["name"]==sys.argv[1]); print(p["key"]+" "+p["id"])' "$label"
 }
@@ -48,8 +76,11 @@ cross_user="$(HA_TEST_USER=another-ha-admin client -o /dev/null -w '%{http_code}
   "http://$name:8099/jellyfin/pair")"
 [[ "$cross_user" == 403 ]] || { echo 'Cross-HA-admin CSRF pairing was accepted'; exit 1; }
 
-read -r alice_key alice_id <<< "$(create_household 'Alice' 'ha-web-alice')"
-read -r bob_key bob_id <<< "$(create_household 'Bob' 'ha-web-bob')"
+household_out="$(create_household 'Alice' 'ha-web-alice')" || exit $?
+read -r alice_key alice_id <<< "$household_out"
+household_out="$(create_household 'Bob' 'ha-web-bob')" || exit $?
+read -r bob_key bob_id <<< "$household_out"
+unset household_out
 [[ "$alice_id" != "$bob_id" && "$alice_id" != "$viewer" && "$bob_id" != "$viewer" ]] || {
   echo 'Provisioned profiles must be three different Jellyfin accounts'; exit 1;
 }

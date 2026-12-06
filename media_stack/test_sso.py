@@ -280,5 +280,28 @@ class SeerrBrokerPathTests(unittest.TestCase):
             self.assertIsNone(module.INGRESS.fullmatch(bad), bad)
 
 
+class ProfilesSmokeHarnessFieldsTests(unittest.TestCase):
+    """The profile smoke harness must POST the exact create field set the
+    /pair handler guards on: {csrf, action, name, operation}. A missing
+    operation field fails that guard with a 400 and silently aborts the run."""
+
+    def test_create_household_sends_durable_operation_field(self):
+        script = (HERE / "sso/profiles-docker-smoke.sh").read_text()
+        create = script.split("create_household() {", 1)[1].split("\n}", 1)[0]
+        for field in ("csrf", "action", "name", "operation"):
+            self.assertIn(f'--data-urlencode "{field}=', create)
+        # The operation token is generated once per profile attempt with the
+        # same shape the browser form uses (url-safe, 32 bytes of entropy) and
+        # is reused verbatim by every retry of that attempt.
+        self.assertEqual(create.count("secrets.token_urlsafe(32)"), 1)
+        self.assertIn('import secrets; print(secrets.token_urlsafe(32))', create)
+        self.assertIn('--data-urlencode "operation=$operation"', create)
+
+    def test_pair_handler_create_field_set_includes_operation(self):
+        handler = (HERE / "sso/jellyfin-login.py").read_text()
+        self.assertIn("{'csrf', 'action', 'name', 'operation'}", handler)
+        self.assertIn("Malformed profile creation request", handler)
+
+
 if __name__ == "__main__":
     unittest.main()
