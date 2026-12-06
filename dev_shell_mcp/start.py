@@ -81,6 +81,9 @@ RELAY_MAX_BACKOFF_SECONDS = 300
 RELAY_BACKOFF_RESET_SECONDS = 600
 RELAY_STOP_GRACE_SECONDS = 10
 RELAY_START_TIMEOUT_SECONDS = 30
+# Upper bound for one listener-ownership scan of /proc. A scan that cannot
+# finish inside it reports "not owned" (fail closed); the next tick retries.
+RELAY_OWNERSHIP_SCAN_SECONDS = 1.0
 DIAG_DIR = DATA_DIR / "diag"
 RELAY_EVENTS_LOG = DIAG_DIR / "relay-shell-events.jsonl"
 RELAY_OUTAGE_FILE = DIAG_DIR / "relay-shell-outage.json"
@@ -522,6 +525,166 @@ def is_listening() -> bool:
             return True
     except OSError:
         return False
+
+
+_SOCKET_LINK = re.compile(r"socket:\[(\d+)\]")
+_PIDFD_FALLBACK_LOGGED = False
+
+
+def _addr_reachable_from_loopback(hex_addr: str) -> bool:
+    """True if a LISTEN socket bound to this /proc/net/tcp{,6} address accepts
+    a connect to 127.0.0.1: IPv4 127/8 or 0.0.0.0, IPv6 :: or v4-mapped of those.
+    The kernel prints each 32-bit word of the address in host byte order."""
+    raw = b"".join(int(hex_addr[i:i + 8], 16).to_bytes(4, sys.byteorder)
+                   for i in range(0, len(hex_addr), 8))
+    if len(raw) == 16:
+        if raw == bytes(16):
+            return True
+        if raw[:12] != bytes(10) + b"\xff\xff":
+            return False
+        raw = raw[12:]
+    return raw == bytes(4) or raw[0] == 127
+
+
+def _listening_inodes(port: int) -> set[int]:
+    """Inodes of LISTEN sockets on `port` that a 127.0.0.1 connect can reach.
+
+    Reads /proc/net/tcp and /proc/net/tcp6 of this network namespace. Raises
+    OSError if neither can be read; a missing tcp6 alone is not an error.
+    """
+    inodes: set[int] = set()
+    failure: OSError | None = None
+    readable = False
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = Path(f"/proc/net/{name}").read_text(encoding="ascii").splitlines()[1:]
+        except OSError as exc:
+            failure = exc
+            continue
+        readable = True
+        for line in lines:
+            f = line.split()
+            if len(f) < 10 or f[3] != "0A":
+                continue
+            addr, _, hex_port = f[1].rpartition(":")
+            if int(hex_port, 16) == port and _addr_reachable_from_loopback(addr):
+                inodes.add(int(f[9]))
+    if not readable:
+        raise failure if failure is not None else OSError("no /proc/net/tcp")
+    return inodes
+
+
+def _proc_stat_fields(pid: int) -> tuple[int, int, str] | None:
+    """(pgrp, session, starttime) from /proc/<pid>/stat, or None if unreadable."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+        # comm (field 2) may contain spaces and parentheses; split after the last ')'.
+        rest = raw.rpartition(")")[2].split()
+        return int(rest[2]), int(rest[3]), rest[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _open_pidfd(pid: int) -> int | None:
+    """pidfd for `pid`, or None where pidfd_open is unavailable (logged once).
+
+    Raises ProcessLookupError if the process is already gone.
+    """
+    global _PIDFD_FALLBACK_LOGGED
+    try:
+        return os.pidfd_open(pid)
+    except ProcessLookupError:
+        raise
+    except (AttributeError, OSError) as exc:
+        if not _PIDFD_FALLBACK_LOGGED:
+            _PIDFD_FALLBACK_LOGGED = True
+            log(f"pidfd_open unavailable ({type(exc).__name__}); listener ownership uses a start-time recheck")
+        return None
+
+
+def _pidfd_exited(pidfd: int) -> bool:
+    """A pidfd becomes readable when its process has terminated."""
+    poller = select.poll()
+    poller.register(pidfd, select.POLLIN)
+    return bool(poller.poll(0))
+
+
+def _inspect_pid(pid: int, inodes: set[int], only_session: int | None):
+    """Return (session, held_inodes) for `pid`, or None if it is gone, unreadable
+    or (with only_session) outside that session.
+
+    A pidfd is opened first and checked again after the reads, so the stat and
+    fd table both describe one process even if the pid number is recycled
+    during the scan. Without pidfd_open the start time is compared before and
+    after instead.
+    """
+    try:
+        pidfd = _open_pidfd(pid)
+    except ProcessLookupError:
+        return None
+    try:
+        before = _proc_stat_fields(pid)
+        if before is None or (only_session is not None and before[1] != only_session):
+            return None
+        held: set[int] = set()
+        try:
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                m = _SOCKET_LINK.fullmatch(os.readlink(f"/proc/{pid}/fd/{fd}"))
+                if m and int(m.group(1)) in inodes:
+                    held.add(int(m.group(1)))
+        except OSError:
+            return None
+        if pidfd is not None:
+            if _pidfd_exited(pidfd):
+                return None
+        else:
+            after = _proc_stat_fields(pid)
+            if after is None or after[2] != before[2]:
+                return None
+        return before[1], held
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
+def listener_ownership(port: int, session_id: int,
+                       budget: float = RELAY_OWNERSHIP_SCAN_SECONDS) -> tuple[bool, str]:
+    """Prove that every loopback-reachable listener on `port` is held by a
+    process in session `session_id` (the supervised child's own session).
+
+    Returns (True, "") or (False, reason). Fails closed: a listener that is
+    not provably owned, an unreadable /proc, or a scan over `budget` seconds
+    yields False. Nothing is signalled; a foreign listener is only reported.
+    """
+    deadline = time.monotonic() + budget
+    try:
+        inodes = _listening_inodes(port)
+    except OSError as exc:
+        return False, f"cannot read /proc/net/tcp ({type(exc).__name__}); ownership unverifiable"
+    if not inodes:
+        return False, f"no LISTEN socket for port {port} in this network namespace"
+    try:
+        pids = [int(n) for n in os.listdir("/proc") if n.isdigit()]
+    except OSError as exc:
+        return False, f"cannot list /proc ({type(exc).__name__}); ownership unverifiable"
+    owned: set[int] = set()
+    for pid in pids:
+        if time.monotonic() > deadline:
+            return False, f"ownership scan exceeded {budget:g}s"
+        found = _inspect_pid(pid, inodes - owned, session_id)
+        if found is not None:
+            owned |= found[1]
+        if owned >= inodes:
+            return True, ""
+    foreign = []
+    for pid in pids:
+        if time.monotonic() > deadline:
+            break
+        found = _inspect_pid(pid, inodes - owned, None)
+        if found is not None and found[1]:
+            foreign.append(f"pid {pid} (session {found[0]})")
+    holders = ", ".join(foreign[:3]) if foreign else "no readable holder"
+    return False, f"port {port} listener is not in supervised session {session_id}: {holders}"
 
 
 def signal_name(signo: int) -> str:
@@ -1590,6 +1753,23 @@ class RelayShellSupervisor:
         self.retry_at = 0.0
         self.backoff = RELAY_RETRY_SECONDS
         self.failures = 0
+        self.listener_note = None
+
+    def _listener_verified(self) -> bool:
+        """Port open AND held by the child's own session. Only a verified
+        listener may mark the relay ready; an unverified one is logged (once
+        per distinct reason) and leaves the startup timeout running."""
+        if not is_listening():
+            self.listener_note = None
+            return False
+        owned, why = listener_ownership(PORT, self.process.pid)
+        if owned:
+            self.listener_note = None
+            return True
+        if why != self.listener_note:
+            self.listener_note = why
+            log(f"relay-shell not ready: {why}")
+        return False
 
     def spawn_command(self) -> list[str]:
         return [*relay_wrapper_command(), "--", "gosu", "devshell", "relay-shell"]
@@ -1623,7 +1803,7 @@ class RelayShellSupervisor:
                         append_relay_event({"event": "startup-stop-escalated", "pid": self.process.pid})
                     return
                 if not self.ready:
-                    if is_listening():
+                    if self._listener_verified():
                         self.ready = True
                         self.ready_at = now
                         append_relay_event({"event": "ready", "pid": self.process.pid})
@@ -1651,6 +1831,7 @@ class RelayShellSupervisor:
             )
             self.started_at = now
             self.ready_at = None
+            self.listener_note = None
             self.startup_timed_out = False
             self.startup_stop_deadline = None
             self.retry_at = now + self.backoff

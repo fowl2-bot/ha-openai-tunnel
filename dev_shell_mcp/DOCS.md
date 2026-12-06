@@ -312,6 +312,42 @@ Exit kinds are distinguished in the audit log:
   visible as a supervisor stop plus the launcher receiving SIGTERM/SIGINT,
   whose signal number is reported by the diagnostics command.
 
+### Readiness proves listener ownership (issue #714)
+
+A TCP connect to `127.0.0.1:8098` alone does not mean the supervised child is
+serving: an orphan listener left by a previous run would let a replacement
+that failed to bind look ready. Readiness now requires both the connect and
+proof that every loopback-reachable `LISTEN` socket on the port belongs to the
+child's own session (the child is started with `start_new_session=True`, so
+its session ID is its PID, and the wrapper and relay-shell share it):
+
+1. Socket inodes for the port come from `/proc/net/tcp` and `/proc/net/tcp6`
+   (state `0A`; `127.0.0.0/8`, `0.0.0.0`, `::` and their v4-mapped forms).
+2. Each `/proc/<pid>` is attributed to the session by `/proc/<pid>/stat`, and
+   its `/proc/<pid>/fd` links are matched against `socket:[<inode>]`. A pidfd
+   is opened first and polled again after the reads, so the stat and fd table
+   cannot come from a recycled pid. Where `pidfd_open` is unavailable
+   (kernel older than 5.3, seccomp, or `EPERM`) the scan logs it once and
+   compares the process start time before and after instead.
+3. The scan is bounded to 1 s per tick (`RELAY_OWNERSHIP_SCAN_SECONDS`) and
+   runs only while the child is not yet ready, at the existing tick cadence.
+
+Fail closed: if any listener on the port is not held by the child's session,
+if `/proc` cannot be read, or if the scan runs out of time, the relay stays
+not ready. The supervisor logs the reason once per distinct reason
+(`relay-shell not ready: ...`, with the foreign PID and session) and the
+existing 30 s startup timeout recycles the child with the usual backoff. There
+is no opt-out. Nothing is ever signalled on the basis of a listener: a foreign
+orphan is reported, never killed. Supervisor stop signals only the child's own
+process group, as before.
+
+Limits: a listener that moved itself into a new session with `setsid()` is
+treated as foreign, like the T3 process-group contract. A socket inherited by
+a process outside the session is not detected as long as one holder is inside
+it. The port must be visible in the launcher's network namespace, which holds
+for the add-on's loopback relay. If an orphan holds the port, the relay
+reports unready and retries until the orphan is removed by the operator.
+
 ### Signal provenance capture
 
 relay-shell runs behind a minimal wrapper (`python start.py --relay-wrapper`)

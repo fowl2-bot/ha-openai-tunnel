@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -236,7 +237,8 @@ class CrashLoopBackoffTests(RelaySupervisorCase):
         running.poll.return_value = None
         with patch.object(app.subprocess, "Popen", return_value=running):
             sup.tick(0)
-        with patch.object(app, "is_listening", return_value=True):
+        with patch.object(app, "is_listening", return_value=True), \
+                patch.object(app, "listener_ownership", return_value=(True, "")):
             sup.tick(1)
         running.poll.return_value = 1
         sup.tick(601)
@@ -251,7 +253,8 @@ class CrashLoopBackoffTests(RelaySupervisorCase):
             running.poll.return_value = None
             with patch.object(app.subprocess, "Popen", return_value=running):
                 sup.tick(now)
-            with patch.object(app, "is_listening", return_value=True):
+            with patch.object(app, "is_listening", return_value=True), \
+                    patch.object(app, "listener_ownership", return_value=(True, "")):
                 sup.tick(now + 1)
             self.assertTrue(sup.ready)
             running.poll.return_value = 0
@@ -385,6 +388,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
                 patch.object(app, "T3Supervisor", lambda *a, **k: FakeWorker("t3")), \
                 patch.object(app, "CronSupervisor", lambda *a, **k: FakeWorker("cron")), \
                 patch.object(app, "is_listening", return_value=True), \
+                patch.object(app, "listener_ownership", return_value=(True, "")), \
                 patch.object(app.subprocess, "Popen", side_effect=[first, later, later]), \
                 patch.object(app, "time") as fake_time:
             values = iter(float(i) / 2 for i in range(400))
@@ -442,6 +446,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
                 patch.object(app, "T3Supervisor", FakeWorker), \
                 patch.object(app, "CronSupervisor", FakeWorker), \
                 patch.object(app, "is_listening", return_value=True), \
+                patch.object(app, "listener_ownership", return_value=(True, "")), \
                 patch.object(app.subprocess, "Popen", side_effect=[first, later]), \
                 patch.object(app, "time") as fake_time:
             values = iter(float(i) / 2 for i in range(400))
@@ -489,6 +494,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
                 patch.object(app, "T3Supervisor", FakeWorker), \
                 patch.object(app, "CronSupervisor", FakeWorker), \
                 patch.object(app, "is_listening", return_value=True), \
+                patch.object(app, "listener_ownership", return_value=(True, "")), \
                 patch.object(app.subprocess, "Popen", return_value=running), \
                 patch.object(app, "time") as fake_time:
             values = iter(float(i) / 2 for i in range(400))
@@ -1201,6 +1207,281 @@ class DirectChildSignalAttributionTests(unittest.TestCase):
         self.assertEqual(int(lines[0]), pid1)
         self.assertEqual(int(lines[1]), pid2)
         self.assertGreater(sup.backoff, app.RELAY_RETRY_SECONDS)  # backoff grows
+
+
+LISTENER_SCRIPT = (
+    "import socket, sys, time\n"
+    "s = socket.socket()\n"
+    "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+    "if len(sys.argv) > 2 and sys.argv[2] == 'reuseport':\n"
+    "    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)\n"
+    "s.bind(('127.0.0.1', int(sys.argv[1])))\n"
+    "s.listen()\n"
+    "print('bound', flush=True)\n"
+    "time.sleep(120)\n"
+)
+IDLE_SCRIPT = "import time; time.sleep(120)"
+SPAWN_LISTENER_SCRIPT = (
+    "import subprocess, sys, time\n"
+    "p = subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]],\n"
+    "                     stdout=subprocess.PIPE, text=True)\n"
+    "p.stdout.readline()\n"
+    "print('bound', flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+
+@unittest.skipUnless(os.path.isdir("/proc/net") and hasattr(os, "pidfd_open"),
+                     "needs Linux /proc and pidfd_open")
+class RealListenerOwnershipTests(unittest.TestCase):
+    """Readiness must prove the listener belongs to the supervised child.
+
+    These tests use real processes, real sockets and the real is_listening()
+    and listener_ownership(); only the diagnostics paths are redirected.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.events = base / "events.jsonl"
+        for target, value in (
+            ("RELAY_EVENTS_LOG", self.events),
+            ("RELAY_OUTAGE_FILE", base / "outage.json"),
+            ("RELAY_SIGNAL_PROVENANCE_FILE", base / "signal.json"),
+            ("DIAG_DIR", base),
+        ):
+            patcher = patch.object(app, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        log = patch.object(app, "log")
+        self.log = log.start()
+        self.addCleanup(log.stop)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        patcher = patch.object(app, "PORT", self.port)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.procs = []
+        self.addCleanup(self._reap)
+
+    def _reap(self):
+        for p in self.procs:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                p.kill()
+            except OSError:
+                pass
+            p.wait()
+            if p.stdout:
+                p.stdout.close()
+
+    def logged(self):
+        return [str(c.args[0]) for c in self.log.call_args_list]
+
+    def orphan(self, *extra, new_session=True):
+        """A real listener in its own session, as a leftover of a previous run."""
+        p = subprocess.Popen(
+            [sys.executable, "-c", LISTENER_SCRIPT, str(self.port), *extra],
+            stdout=subprocess.PIPE, text=True, start_new_session=new_session)
+        self.procs.append(p)
+        self.assertEqual(p.stdout.readline().strip(), "bound")
+        return p
+
+    def supervisor(self, *argv):
+        sup = app.RelayShellSupervisor({})
+        sup.spawn_command = lambda: [sys.executable, "-c", *argv]
+        self.addCleanup(self._stop_sup, sup)
+        return sup
+
+    def _stop_sup(self, sup):
+        if sup.process is not None:
+            self.procs.append(sup.process)
+        sup.stop()
+
+    def drive(self, sup, until, now=0.0, step=0.5, wall=15.0):
+        """Tick the real supervisor (default cadence, no busy loop) until `until`."""
+        end = time.monotonic() + wall
+        while time.monotonic() < end:
+            sup.tick(now)
+            if until():
+                return now
+            now += step
+            time.sleep(0.05)
+        self.fail("condition not reached within wall-clock bound")
+
+    # 1. A real child that binds the port becomes ready.
+    def test_real_child_binding_port_becomes_ready(self):
+        sup = self.supervisor(LISTENER_SCRIPT, str(self.port))
+        self.drive(sup, lambda: sup.ready)
+        self.assertTrue(app.is_listening())
+        self.assertEqual(
+            [e["pid"] for e in read_events(self.events) if e["event"] == "ready"],
+            [sup.process.pid])
+
+    def test_listener_in_child_descendant_is_owned(self):
+        # Real topology: supervised wrapper -> relay-shell (same session).
+        sup = self.supervisor(SPAWN_LISTENER_SCRIPT, str(self.port), LISTENER_SCRIPT)
+        self.drive(sup, lambda: sup.ready)
+
+    # 2. A foreign orphan must never make a replacement ready.
+    def test_orphan_listener_does_not_mark_idle_child_ready(self):
+        orphan = self.orphan()
+        sup = self.supervisor(IDLE_SCRIPT)
+        # Drive well past the 30s startup deadline (supervisor clock is virtual).
+        self.drive(sup, lambda: sup.startup_timed_out, wall=30)
+        self.assertTrue(app.is_listening(), "a bare connect would have said ready")
+        self.assertFalse(sup.ready)
+        self.assertEqual([e for e in read_events(self.events) if e["event"] == "ready"], [])
+        self.assertTrue(any(f"not in supervised session {sup.process.pid}" in m
+                            and f"pid {orphan.pid}" in m for m in self.logged()), self.logged())
+        # Existing startup-timeout recycle takes over; supervised child exits.
+        self.drive(sup, lambda: sup.process is None, now=31.0)
+        events = [e["event"] for e in read_events(self.events)]
+        self.assertIn("startup-timeout", events)
+        self.assertIn("startup-timeout-exit", events)
+        self.assertIsNone(orphan.poll(), "foreign-session orphan must not be killed")
+
+    def test_orphan_listener_with_child_that_fails_to_bind(self):
+        orphan = self.orphan()
+        fail_bind = (
+            "import socket, sys\n"
+            "s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1])))\n")
+        sup = self.supervisor(fail_bind, str(self.port))
+        self.drive(sup, lambda: sup.process is None and sup.retry_at > 0 and
+                   any(e["event"] == "crash" for e in read_events(self.events)))
+        self.assertFalse(sup.ready)
+        self.assertEqual([e for e in read_events(self.events) if e["event"] == "ready"], [])
+        self.assertIsNone(orphan.poll())
+
+    def test_shared_port_with_foreign_listener_is_not_ready(self):
+        # SO_REUSEPORT lets a child share the port with an orphan. Connections
+        # may reach either listener, so every listener must be owned.
+        orphan = self.orphan("reuseport")
+        sup = self.supervisor(LISTENER_SCRIPT, str(self.port), "reuseport")
+        deadline = time.monotonic() + 3
+        now = 0.0
+        while time.monotonic() < deadline:
+            sup.tick(now)
+            now += 0.5
+            time.sleep(0.05)
+        self.assertFalse(sup.ready)
+        self.assertTrue(any("not in supervised session" in m for m in self.logged()))
+        self.assertIsNone(orphan.poll())
+
+    def test_stop_kills_own_session_listener_but_not_foreign_process(self):
+        foreign = subprocess.Popen([sys.executable, "-c", IDLE_SCRIPT], start_new_session=True)
+        self.procs.append(foreign)
+        sup = self.supervisor(SPAWN_LISTENER_SCRIPT, str(self.port), LISTENER_SCRIPT)
+        self.drive(sup, lambda: sup.ready)
+        group = sup.process.pid
+        sup.stop()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("own-session listener survived supervisor stop")
+        self.assertIsNone(foreign.poll(), "a process outside the child's session was killed")
+
+    # Direct checks of the ownership primitive.
+    def test_ownership_attribution_by_session(self):
+        orphan = self.orphan()
+        ok, why = app.listener_ownership(self.port, orphan.pid)
+        self.assertEqual((ok, why), (True, ""))
+        ok, why = app.listener_ownership(self.port, os.getsid(0))
+        self.assertFalse(ok)
+        self.assertIn(f"pid {orphan.pid} (session {orphan.pid})", why)
+        self.assertIsNone(orphan.poll())
+
+    def test_ownership_fails_closed_when_proc_unreadable(self):
+        orphan = self.orphan()
+        with patch.object(app.Path, "read_text", side_effect=PermissionError):
+            ok, why = app.listener_ownership(self.port, orphan.pid)
+        self.assertFalse(ok)
+        self.assertIn("unverifiable", why)
+        with patch.object(app.os, "listdir", side_effect=PermissionError):
+            ok, why = app.listener_ownership(self.port, orphan.pid)
+        self.assertFalse(ok)
+
+    def test_ownership_scan_is_time_bounded(self):
+        orphan = self.orphan()
+        ok, why = app.listener_ownership(self.port, orphan.pid, budget=-1.0)
+        self.assertFalse(ok)
+        self.assertIn("exceeded", why)
+
+    def test_ownership_without_listener_is_false(self):
+        ok, why = app.listener_ownership(self.port, os.getsid(0))
+        self.assertFalse(ok)
+        self.assertIn("no LISTEN socket", why)
+
+    def test_ownership_resolves_ipv6_wildcard_listener(self):
+        if not os.path.exists("/proc/net/tcp6"):
+            self.skipTest("no tcp6")
+        script = (
+            "import socket, sys, time\n"
+            "s = socket.socket(socket.AF_INET6)\n"
+            "s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)\n"
+            "s.bind(('::', int(sys.argv[1]))); s.listen()\n"
+            "print('bound', flush=True); time.sleep(120)\n")
+        p = subprocess.Popen([sys.executable, "-c", script, str(self.port)],
+                             stdout=subprocess.PIPE, text=True, start_new_session=True)
+        self.procs.append(p)
+        if p.stdout.readline().strip() != "bound":
+            self.skipTest("IPv6 dual-stack bind unavailable")
+        self.assertTrue(app.is_listening())
+        self.assertEqual(app.listener_ownership(self.port, p.pid), (True, ""))
+        self.assertFalse(app.listener_ownership(self.port, os.getsid(0))[0])
+
+    # pidfd guard: the process must be the same one for the whole inspection.
+    def _kill_after_last_readlink(self, victim):
+        real_listdir, real_readlink = os.listdir, os.readlink
+        state = {"left": None}
+
+        def listdir(path):
+            out = real_listdir(path)
+            if str(path) == f"/proc/{victim.pid}/fd":
+                state["left"] = len(out)
+            return out
+
+        def readlink(path):
+            out = real_readlink(path)
+            if str(path).startswith(f"/proc/{victim.pid}/fd/"):
+                state["left"] -= 1
+                if state["left"] == 0:
+                    victim.kill()
+                    victim.wait()  # pid is now free for reuse
+            return out
+        return patch.object(app.os, "listdir", listdir), patch.object(app.os, "readlink", readlink)
+
+    def test_pidfd_detects_process_exit_during_inspection(self):
+        victim = self.orphan()
+        inodes = app._listening_inodes(self.port)
+        listdir, readlink = self._kill_after_last_readlink(victim)
+        with listdir, readlink:
+            self.assertIsNone(app._inspect_pid(victim.pid, inodes, victim.pid))
+
+    def test_start_time_recheck_fallback_without_pidfd(self):
+        victim = self.orphan()
+        inodes = app._listening_inodes(self.port)
+        listdir, readlink = self._kill_after_last_readlink(victim)
+        with listdir, readlink, patch.object(app, "_open_pidfd", return_value=None):
+            self.assertIsNone(app._inspect_pid(victim.pid, inodes, victim.pid))
+
+    def test_inspect_live_process_with_and_without_pidfd(self):
+        victim = self.orphan()
+        inodes = app._listening_inodes(self.port)
+        self.assertEqual(app._inspect_pid(victim.pid, inodes, victim.pid), (victim.pid, inodes))
+        with patch.object(app, "_open_pidfd", return_value=None):
+            self.assertEqual(app._inspect_pid(victim.pid, inodes, victim.pid), (victim.pid, inodes))
+        self.assertIsNone(app._inspect_pid(victim.pid, inodes, os.getsid(0)))
 
 
 if __name__ == "__main__":
