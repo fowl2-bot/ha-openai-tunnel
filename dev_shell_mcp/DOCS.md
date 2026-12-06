@@ -89,7 +89,7 @@ is not baked into the image, so Rust updates do not require an app rebuild.
 - Relay Shell v0.5.3, signed release commit `5657aeda770c87d9d77f7158658dbbd72bd768eb`.
 - OpenAI tunnel-client image `ghcr.io/openai/tunnel-client:v0.0.21`, matching the existing tunnel app.
 - GitHub CLI v2.106.0, pinned official linux amd64/arm64 release with verified SHA-256 checksums.
-- uv/uvx 0.13.10, pinned official linux amd64/arm64 release tarballs with verified SHA-256 checksums.
+- uv/uvx 0.13.13, pinned official linux amd64/arm64 release tarballs with verified SHA-256 checksums.
 - Managed CPython 3.14.10 installed into `/opt/devshell/python` via uv.
 - Python runtime dependencies locked in `dev_shell_mcp/requirements-runtime.txt` (includes waitress 3.0.2 and relay-shell 0.5.3 transitive dependencies).
 

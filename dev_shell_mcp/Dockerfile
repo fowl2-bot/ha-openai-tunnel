@@ -62,12 +62,12 @@ RUN set -eu; \
     gh --version
 
 # Pinned uv/uvx, checksum-verified. Keep them in the immutable image.
-ARG UV_VERSION=0.13.10
+ARG UV_VERSION=0.13.13
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) uv_target=x86_64-unknown-linux-gnu; checksum=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c ;; \
-        arm64) uv_target=aarch64-unknown-linux-gnu; checksum=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2 ;; \
+        amd64) uv_target=x86_64-unknown-linux-gnu; checksum=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9 ;; \
+        arm64) uv_target=aarch64-unknown-linux-gnu; checksum=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e ;; \
         *) echo "Unsupported uv architecture: $arch" >&2; exit 1 ;; \
     esac; \
     asset="uv-${uv_target}.tar.gz"; \
@@ -92,7 +92,7 @@ RUN set -eu; \
     uv python install --install-dir /opt/devshell/python "${DEVSHELL_PYTHON_VERSION}"; \
     uv venv --python "${DEVSHELL_PYTHON_VERSION}" --no-project /opt/devshell/venv; \
     uv pip install --python /opt/devshell/venv/bin/python --no-cache -r /tmp/requirements-runtime.txt; \
-    /opt/devshell/venv/bin/python -c 'import relay_shell, waitress, uvicorn; print("runtime deps ok")'; \
+    /opt/devshell/venv/bin/python -c 'import relay_shell, waitress, uvicorn, ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 "); print("runtime deps ok")'; \
     /opt/devshell/venv/bin/relay-shell --help >/dev/null; \
     ln -sf /opt/devshell/venv/bin/relay-shell /opt/devshell/bin/relay-shell; \
     if [ -x /opt/devshell/venv/bin/waitress-serve ]; then ln -sf /opt/devshell/venv/bin/waitress-serve /opt/devshell/bin/waitress-serve; fi; \
