@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12 - 2026-12-06
+
+- Support verified versioned Orch wheel environments in the CLI and web supervisor. Preserve legacy ZIP release selection and rollback.
+- Includes the previously staged 0.1.11 runtime and smoke-test updates.
+
 ## 0.1.11 - 2026-12-06
 
 - Remove the duplicate top-level `panel_icon` key so the local staging parser accepts the manifest unchanged.
