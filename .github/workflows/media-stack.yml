@@ -4,7 +4,10 @@ on:
   pull_request:
     paths:
       - "media_stack/**"
-      - "media_stack_sso/config.yaml"
+      # The build-baseline drift guard covers every tracked media_stack_sso
+      # input (config.yaml, release-image.Dockerfile, ...), so a change to any
+      # of them must run this workflow.
+      - "media_stack_sso/**"
       - ".github/workflows/media-stack.yml"
   workflow_dispatch:
 
