@@ -274,13 +274,17 @@ Three exit kinds are distinguished in the audit log:
 relay-shell runs behind a minimal wrapper (`python start.py --relay-wrapper`)
 that uses Linux `signalfd` to observe which signal hit the shell and, when
 kernel siginfo carries them (`si_code <= 0`, i.e. kill/tkill-style sends),
-the sender PID and UID. It forwards the signal to relay-shell, waits up to
-10 s for graceful shutdown, then re-raises the same signal so the launcher's
-wait status still distinguishes signal deaths from ordinary exits. The
-mechanism uses no ptrace, no tracing, no extra privileges and no kernel
-modules; on non-Linux platforms it degrades to recording only the signal
-number. If a signal is sent directly to the relay-shell PID (bypassing the
-wrapper), the sender is reported as unknown.
+the sender PID and UID. Before execing relay-shell the wrapper resets the
+child signal mask/handlers so relay-shell receives SIGTERM/SIGINT normally.
+It forwards a signal it catches to relay-shell, waits up to 10 s for graceful
+shutdown, then re-raises the same signal so the launcher's wait status still
+distinguishes signal deaths from ordinary exits. The mechanism uses no
+ptrace, no tracing, no extra privileges and no kernel modules; on non-Linux
+platforms (or if signalfd setup fails) it degrades to ordinary handlers that
+record only the signal number (sender PID/UID unknown). If a signal is sent
+directly to the relay-shell child PID (bypassing the wrapper), the wrapper
+cannot observe sender identity; it still preserves signal-death wait status
+when the child dies by signal, but reports sender as unknown.
 
 ### Diagnostics without a restart
 
@@ -292,8 +296,9 @@ All events are appended to a root-owned audit area under `/data/diag`
 - `relay-shell-outage.json` — the last crash or external-signal record.
 - `relay-shell-signal.json` — the last captured signal with sender PID/UID.
 
-To explain a relay-shell outage (including the 2026-12-06 DawnHA exits),
-run inside the app container:
+To explain a relay-shell outage after 0.1.15 is running (audit files are
+created only from 0.1.15 onward; earlier exits are not retroactively
+recoverable), run inside the app container:
 
 ```sh
 /opt/devshell/venv/bin/python /usr/local/bin/dev-shell-start.py --relay-diagnostics
@@ -305,14 +310,20 @@ sender, named child PID, readiness before exit, scheduled retry) and the
 last 20 supervisor events. Every record contains only structural fields —
 signal numbers, PIDs, UIDs, timestamps and exit codes. Credentials, tokens,
 environment values and command lines are never written to the audit area,
-and provenance files are read back through a strict field whitelist. Tracing
-was investigated read-only and deliberately not used: the implementation
-depends only on `signalfd` and normal wait/kill APIs, so it does not require
-ptrace, CAP_SYS_PTRACE, `strace`, or a kernel tracing facility. On the
-dev-shell host observed read-only (2026-12-06, HAOS 6.18 kernel context),
-`strace`/`gdb`/`perf`/`bpftrace` were not present and yama ptrace_scope was
-absent; `signalfd` was available. `pidfd_open`/`PR_SET_CHILD_SUBREAPER`/
-`waitid(WNOWAIT)` were not required or exercised.
+and provenance files are read back through a strict field whitelist. A
+`process-wide-shutdown` event is recorded when the launcher itself receives
+SIGTERM/SIGINT. Tracing was investigated read-only and deliberately not used:
+the implementation depends only on `signalfd` and normal wait/kill APIs, so
+it does not require ptrace, CAP_SYS_PTRACE, `strace`, or a kernel tracing
+facility. On the dev-shell host observed read-only (2026-12-06, HAOS 6.18
+kernel context), `strace`/`gdb`/`perf`/`bpftrace` were not present and yama
+ptrace_scope was absent; `signalfd` was available. `pidfd_open`/
+`PR_SET_CHILD_SUBREAPER`/`waitid(WNOWAIT)` were not required or exercised.
+
+Note: `--check-config` still runs before supervision starts and aborts the
+launcher on a relay-shell configuration error (it does not take the tunnel
+or other children down at runtime because they are not started yet). Runtime
+relay-shell exits after startup are supervised.
 
 ## Native backup inclusion list
 

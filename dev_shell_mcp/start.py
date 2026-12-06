@@ -690,6 +690,23 @@ def _unblock_signals(signums) -> None:
     signal.pthread_sigmask(signal.SIG_UNBLOCK, set(signums))
 
 
+def _reset_child_signals(signums) -> None:
+    """Run in the child (preexec) so relay-shell gets normal signal delivery.
+
+    The wrapper blocks these signals for signalfd; without this reset the
+    child inherits the blocked mask and cannot handle SIGTERM/SIGINT.
+    """
+    try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, set(signums))
+    except Exception:
+        pass
+    for signo in signums:
+        try:
+            signal.signal(signo, signal.SIG_DFL)
+        except Exception:
+            pass
+
+
 class SignalProvenanceRecorder:
     """Capture terminating signals plus sender pid/uid where Linux allows.
 
@@ -709,7 +726,13 @@ class SignalProvenanceRecorder:
             self.fd = _signalfd_setup(self.signums)
             self.siginfo_supported = True
         except Exception:
+            # Never leave signals blocked when signalfd is unavailable; the
+            # child inherits the process mask and shutdown would hang.
             self.fd = None
+            try:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, set(self.signums))
+            except Exception:
+                pass
             for signo in self.signums:
                 try:
                     signal.signal(signo, self._fallback_handler)
@@ -810,7 +833,9 @@ def relay_wrapper_main(argv: list[str]) -> int:
     recorder = SignalProvenanceRecorder(
         provenance_path=os.environ.get("RELAY_SIGNAL_PROVENANCE", ""))
     try:
-        child = subprocess.Popen(argv, cwd="/data/workspace", stdin=subprocess.DEVNULL)
+        child = subprocess.Popen(
+            argv, cwd="/data/workspace", stdin=subprocess.DEVNULL,
+            preexec_fn=lambda: _reset_child_signals(recorder.signums))
     except OSError as exc:
         log(f"relay wrapper: cannot start relay-shell ({type(exc).__name__})")
         return 127
@@ -820,6 +845,10 @@ def relay_wrapper_main(argv: list[str]) -> int:
             break
         code = child.poll()
         if code is not None:
+            if code < 0:
+                # Child died by signal (e.g. OOM SIGKILL sent to relay-shell).
+                # Re-raise so the supervisor sees a signal death, not exit 247.
+                recorder.reraise(-code)
             return code
         recorder.wait(0.05)
     signo, info = received
@@ -860,7 +889,16 @@ def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
     for event in events:
         print(json.dumps(event, sort_keys=True))
     last = LAST_SIGNAL_NUMBER
-    print(f"launcher signal this run: {signal_name(last) if last else 'none'}")
+    if last is None:
+        for event in reversed(events):
+            if event.get("event") == "process-wide-shutdown":
+                n = event.get("signal_number")
+                if isinstance(n, int):
+                    last = n
+                    break
+    label = signal_name(last) if isinstance(last, int) else 'none'
+    source = "this process" if LAST_SIGNAL_NUMBER is not None else ("audit log" if last is not None else "unknown")
+    print(f"launcher/process-wide signal: {label} ({source})")
     return 0
 
 
@@ -1219,9 +1257,13 @@ class RelayShellSupervisor:
             signo = -code
             provenance = read_signal_provenance()
             # Ignore stale provenance from a previous wrapper/process lifetime.
+            started_unix_for_guard = ended_unix - uptime if uptime is not None else None
             if provenance and (
                 provenance.get("wrapper_pid") != pid
                 or provenance.get("signal_number") != signo
+                or (isinstance(started_unix_for_guard, (int, float))
+                    and isinstance(provenance.get("received_at_unix"), (int, float))
+                    and provenance["received_at_unix"] < started_unix_for_guard - 2)
             ):
                 provenance = None
             record = build_relay_outage_record(
@@ -1317,6 +1359,13 @@ def main() -> int:
             cron.tick(now)
             relay.tick(now)
             time.sleep(0.5)
+        if LAST_SIGNAL_NUMBER is not None:
+            append_relay_event({
+                "event": "process-wide-shutdown",
+                "signal_number": LAST_SIGNAL_NUMBER,
+                "signal": signal_name(LAST_SIGNAL_NUMBER),
+            })
+            log(f"launcher received {signal_name(LAST_SIGNAL_NUMBER)}; shutting down")
         return 0
     finally:
         try:
