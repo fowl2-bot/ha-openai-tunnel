@@ -26,6 +26,7 @@ T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
 T3_SHUTDOWN_SECONDS = 60
+T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
 ORCH_WEB_RETRY_SECONDS = 15
 CRON_JOBS_FILE = Path("/data/cron/jobs.crontab")
 CRON_LOCKS_DIR = Path("/data/cron/locks")
@@ -938,17 +939,94 @@ class T3Supervisor:
         self.env = {**env, "PATH": ":".join([local_bin, *(p for p in path.split(":") if p != local_bin and path)])}
         self.process = None
         self.retry_at = 0.0
+        self.maintenance_stopped = False
+        self.stop_requested_at: float | None = None
+        self.kill_sent = False
+
+    def _maintenance_held(self) -> bool:
+        # Root-owned /data is not writable by the agent user. Treat any
+        # marker (including a malformed one) or inspection error as a hold.
+        try:
+            T3_STOP_FILE.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        else:
+            return True
+
+    def request_stop(self, now: float) -> None:
+        """Send SIGTERM to the T3 process group once; do not block."""
+        if self.process is None or self.stop_requested_at is not None:
+            return
+        p = self.process
+        self.stop_requested_at = now
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def _drain_stop(self, now: float) -> bool:
+        """Reap or escalate a requested stop. Returns True while still stopping."""
+        p = self.process
+        if p is None:
+            self.stop_requested_at = None
+            self.kill_sent = False
+            return False
+        code = p.poll()
+        if code is not None:
+            self.process = None
+            self.stop_requested_at = None
+            self.kill_sent = False
+            return False
+        if self.stop_requested_at is None:
+            return False
+        if not self.kill_sent and now - self.stop_requested_at >= T3_SHUTDOWN_SECONDS:
+            log("T3 shutdown grace expired; killing process group")
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.kill_sent = True
+        if self.kill_sent:
+            # Non-blocking reap: SIGKILL'd processes exit promptly; poll next tick.
+            code = p.poll()
+            if code is not None:
+                self.process = None
+                self.stop_requested_at = None
+                self.kill_sent = False
+                return False
+        return True
 
     def tick(self, now: float) -> None:
         if not self.enabled:
             return
+        held = self._maintenance_held()
+        if held:
+            if not self.maintenance_stopped:
+                log("T3 maintenance hold requested; stopping supervised process")
+            self.maintenance_stopped = True
+            if self.process is not None and self.stop_requested_at is None:
+                self.request_stop(now)
+            self._drain_stop(now)
+            return
+        if self.maintenance_stopped:
+            log("T3 maintenance hold cleared; resuming supervision")
+            self.maintenance_stopped = False
+            self.stop_requested_at = None
+            self.kill_sent = False
+            self.retry_at = 0.0
         if self.process is not None:
-            code = self.process.poll()
-            if code is None:
-                return
-            log(f"T3 exited ({code}); retry in {T3_RETRY_SECONDS}s")
-            self.process = None
-            self.retry_at = now + T3_RETRY_SECONDS
+            if self.stop_requested_at is not None:
+                if self._drain_stop(now):
+                    return
+            else:
+                code = self.process.poll()
+                if code is None:
+                    return
+                log(f"T3 exited ({code}); retry in {T3_RETRY_SECONDS}s")
+                self.process = None
+                self.retry_at = now + T3_RETRY_SECONDS
         if now < self.retry_at:
             return
         self.retry_at = now + T3_RETRY_SECONDS
@@ -970,20 +1048,29 @@ class T3Supervisor:
         if self.process is None:
             return
         p = self.process
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            p.wait(timeout=T3_SHUTDOWN_SECONDS)
-        except subprocess.TimeoutExpired:
-            log("T3 shutdown grace expired; killing process group")
+        if self.stop_requested_at is None:
+            self.stop_requested_at = time.monotonic()
             try:
-                os.killpg(p.pid, signal.SIGKILL)
+                os.killpg(p.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+            timeout = T3_SHUTDOWN_SECONDS
+        else:
+            timeout = max(0.1, T3_SHUTDOWN_SECONDS - (time.monotonic() - self.stop_requested_at))
+        try:
+            p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if not self.kill_sent:
+                log("T3 shutdown grace expired; killing process group")
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.kill_sent = True
             p.wait()
         self.process = None
+        self.stop_requested_at = None
+        self.kill_sent = False
 
 
 class CronSupervisor:

@@ -28,6 +28,21 @@ class T3Tests(unittest.TestCase):
         opts = self.options(T3_AUTOSTART="true", T3_NETWORK="true")
         self.assertEqual(app.T3Supervisor(opts, {}).host, "0.0.0.0")
 
+    def test_crash_restart_when_no_maintenance_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "absent-stop"
+            opts = self.options(T3_AUTOSTART="true")
+            proc, proc2 = MagicMock(), MagicMock()
+            proc.poll.return_value = 7
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app.subprocess, "Popen", side_effect=[proc, proc2]) as popen:
+                t3 = app.T3Supervisor(opts, {})
+                t3.tick(0)
+                self.assertEqual(popen.call_count, 1)
+                t3.tick(1)  # crash observed
+                self.assertIsNone(t3.process)
+                t3.tick(1 + app.T3_RETRY_SECONDS)
+                self.assertEqual(popen.call_count, 2)
+
     def test_start_and_retry_without_affecting_shell(self):
         opts = self.options(T3_AUTOSTART="true")
         first, second = MagicMock(), MagicMock()
@@ -77,6 +92,74 @@ class T3Tests(unittest.TestCase):
             ])
             self.assertEqual(proc.wait.call_args_list, [unittest.mock.call(timeout=60), unittest.mock.call()])
             self.assertIsNone(t3.process)
+
+    def test_maintenance_hold_persists_and_resume_restarts(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "stop"
+            opts = self.options(T3_AUTOSTART="true")
+            t3 = app.T3Supervisor(opts, {})
+            proc = MagicMock(pid=12345)
+            proc.poll.return_value = None
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app.subprocess, "Popen", return_value=proc) as launch, patch.object(app.os, "killpg") as kill:
+                t3.tick(0)
+                self.assertEqual(launch.call_count, 1)
+                marker.touch()
+                t3.tick(1)  # non-blocking: request stop only
+                kill.assert_called_once_with(12345, app.signal.SIGTERM)
+                proc.wait.assert_not_called()
+                self.assertIsNotNone(t3.process)
+                proc.poll.return_value = 0
+                t3.tick(2)
+                self.assertIsNone(t3.process)
+                t3.tick(100)
+                self.assertEqual(launch.call_count, 1)
+                # A new supervisor after a container restart also respects the hold.
+                fresh = app.T3Supervisor(opts, {})
+                fresh.tick(0)
+                self.assertEqual(launch.call_count, 1)
+                marker.unlink()
+                t3.tick(101)
+                self.assertEqual(launch.call_count, 2)
+
+    def test_maintenance_stop_is_nonblocking_and_cleans_process_group(self):
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "stop"
+            opts = self.options(T3_AUTOSTART="true")
+            t3 = app.T3Supervisor(opts, {})
+            proc = MagicMock(pid=12345)
+            proc.poll.return_value = None
+            with patch.object(app, "T3_STOP_FILE", marker), patch.object(app.subprocess, "Popen", return_value=proc), patch.object(app.os, "killpg") as kill:
+                t3.tick(0)  # start normally
+                self.assertEqual(proc.pid, 12345)
+                marker.touch()
+                t3.tick(1)  # maintenance hold: request stop only (non-blocking)
+                kill.assert_called_once_with(12345, app.signal.SIGTERM)
+                proc.wait.assert_not_called()
+                self.assertIsNotNone(t3.process)
+                self.assertTrue(t3.maintenance_stopped)
+                # grace expires -> SIGKILL process group, still non-blocking
+                t3.tick(1 + app.T3_SHUTDOWN_SECONDS)
+                self.assertEqual(kill.call_args_list, [
+                    unittest.mock.call(12345, app.signal.SIGTERM),
+                    unittest.mock.call(12345, app.signal.SIGKILL),
+                ])
+                proc.wait.assert_not_called()
+                self.assertIsNotNone(t3.process)
+                # no double-kill on repeated ticks
+                t3.tick(2 + app.T3_SHUTDOWN_SECONDS)
+                self.assertEqual(len(kill.call_args_list), 2)
+                proc.poll.return_value = -9
+                t3.tick(3 + app.T3_SHUTDOWN_SECONDS)
+                self.assertIsNone(t3.process)
+
+    def test_maintenance_marker_inspection_error_holds(self):
+        t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
+        marker = MagicMock()
+        marker.lstat.side_effect = PermissionError("unavailable")
+        with patch.object(app, "T3_STOP_FILE", marker), patch.object(app.subprocess, "Popen") as launch:
+            t3.tick(0)
+            launch.assert_not_called()
+            self.assertTrue(t3.maintenance_stopped)
 
     def test_no_tunnel_credentials_in_t3_env(self):
         with patch.dict(os.environ, {"CONTROL_PLANE_API_KEY":"secret","SUPERVISOR_TOKEN":"secret"}, clear=True):

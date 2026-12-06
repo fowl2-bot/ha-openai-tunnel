@@ -431,3 +431,18 @@ accepting rollout. Selective backup and durable-directory migration are separate
 ## Historical validation
 
 - [Base-image upgrade test report (2026-12-01)](../docs/research/dev-shell-base-image-upgrade-2026-12-01.md) — Orch #432, superseded by #438.
+
+
+### Operator T3 maintenance hold
+
+From a trusted root terminal in the running Dev Shell container, create
+`/data/t3-maintenance.stop` only after checking T3 runs and Orch operations
+are idle. The supervisor stops T3 using SIGTERM with up to 60 seconds of
+grace, then escalates if required. The stop is non-blocking: the supervisor
+loop keeps serving other services while waiting for T3 to exit. The hold
+persists across container restarts; an ordinary unexpected T3 exit still
+triggers automatic restart. Remove the marker as root when ready to resume
+supervision. The agent user does not have write access to the root-owned
+/data directory. This is an explicit stop request, not a T3 drain API or
+proof that external provider processes are idle. It does not disable the
+shell, web or tunnel services.
