@@ -951,5 +951,257 @@ class RelayWrapperIntegrationTests(unittest.TestCase):
             self.assertFalse(provenance.exists())
 
 
+@unittest.skipUnless(sys.platform == "linux" and hasattr(os, "fork"),
+                     "signal provenance requires Linux")
+class DirectChildSignalAttributionTests(unittest.TestCase):
+    """Issue #688: direct signals to the child PID vs. observed attribution.
+
+    Real subprocesses only. A signal sent DIRECTLY to the child (relay-shell
+    position) is consumed inside the child; the wrapper cannot observe kernel
+    siginfo for it, so graceful exit/fallback are preserved but sender
+    identity is NOT recorded (unknown, not inferred). Sender pid/uid ARE
+    recorded when the kernel siginfo reaches this process: direct signals to
+    the wrapper PID, or a cooperative blocked-signal receiver.
+    """
+
+    def _wrapper(self, child_script, argv, provenance, **env_extra):
+        start_py = Path(__file__).with_name("start.py")
+        return subprocess.Popen(
+            [sys.executable, str(start_py), "--relay-wrapper", "--",
+             sys.executable, "-c", child_script, *argv],
+            env={**os.environ, "RELAY_SIGNAL_PROVENANCE": str(provenance), **env_extra},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+
+    def _wait_ready(self, ready, wrapper, deadline_s=5.0):
+        deadline = time.monotonic() + deadline_s
+        while time.monotonic() < deadline and not ready.exists() and wrapper.poll() is None:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists(), "child never became ready")
+
+    def _kill_wrapper(self, wrapper):
+        if wrapper.poll() is None:
+            try:
+                os.killpg(wrapper.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                wrapper.kill()
+            wrapper.wait(timeout=5)
+
+    def test_direct_child_sigterm_graceful_fallback_records_no_sender(self):
+        self._direct_child_graceful_fallback(signal.SIGTERM, "SIGTERM")
+
+    def test_direct_child_sigint_graceful_fallback_records_no_sender(self):
+        self._direct_child_graceful_fallback(signal.SIGINT, "SIGINT")
+
+    def _direct_child_graceful_fallback(self, signo, label):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            provenance = tmp / "signal.json"
+            ready = tmp / "child-pid"
+            marker = tmp / "handled"
+            child_script = (
+                "import os, pathlib, signal, time, sys\n"
+                "ready, marker = map(pathlib.Path, sys.argv[1:])\n"
+                "def handle(sig, frame):\n"
+                "    marker.write_text(str(sig))\n"
+                "    raise SystemExit(0)\n"
+                "signal.signal(signal.SIGTERM, handle)\n"
+                "signal.signal(signal.SIGINT, handle)\n"
+                "ready.write_text(str(os.getpid()))\n"
+                "time.sleep(60)\n"
+            )
+            wrapper = self._wrapper(child_script, [str(ready), str(marker)], provenance)
+            try:
+                self._wait_ready(ready, wrapper)
+                child_pid = int(ready.read_text())
+                os.kill(child_pid, signo)  # DIRECT to child pid, bypassing wrapper
+                # Graceful child handler runs; child exits 0; wrapper preserves
+                # it; signal semantics unchanged.
+                self.assertEqual(wrapper.wait(timeout=5), 0)
+                self.assertEqual(marker.read_text(), str(signo.value))
+                # Fallback: no siginfo observed for a direct-to-child signal;
+                # no sender identity recorded; nothing inferred.
+                self.assertFalse(provenance.exists(),
+                                 f"no provenance should be recorded for direct {label}")
+            finally:
+                self._kill_wrapper(wrapper)
+
+    def test_direct_child_signal_death_falls_back_unknown_sender(self):
+        # Child does NOT handle the signal: it dies by signal; wrapper
+        # re-raises; supervisor-facing signal death preserved; sender unknown.
+        for signo in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signo=signo), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                provenance = tmp / "signal.json"
+                ready = tmp / "child-pid"
+                child_script = (
+                    "import os, pathlib, sys, time\n"
+                    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+                    "time.sleep(60)\n"
+                )
+                wrapper = self._wrapper(child_script, [str(ready)], provenance)
+                try:
+                    self._wait_ready(ready, wrapper)
+                    child_pid = int(ready.read_text())
+                    os.kill(child_pid, signo)  # DIRECT to child pid
+                    returncode = wrapper.wait(timeout=5)
+                    self.assertEqual(returncode, -signo.value)  # signal death preserved
+                    # No sender observed for a direct-to-child signal; unknown.
+                    self.assertFalse(provenance.exists())
+                finally:
+                    self._kill_wrapper(wrapper)
+
+    def test_direct_sigterm_to_wrapper_records_observed_sender_identity(self):
+        self._wrapper_pid_sender_recorded(signal.SIGTERM, -signal.SIGTERM.value)
+
+    def test_direct_sigint_to_wrapper_records_observed_sender_identity(self):
+        self._wrapper_pid_sender_recorded(signal.SIGINT, -signal.SIGINT.value)
+
+    def _wrapper_pid_sender_recorded(self, signo, expected_returncode):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            provenance = tmp / "signal.json"
+            ready = tmp / "wrapper-child-ready"
+            child_script = (
+                "import os, pathlib, time\n"
+                "pathlib.Path(os.environ['RELAY_WRAPPER_READY']).write_text('ready')\n"
+                "time.sleep(60)\n"
+            )
+            wrapper = self._wrapper(child_script, [], provenance,
+                                    RELAY_WRAPPER_READY=str(ready))
+            try:
+                self._wait_ready(ready, wrapper)
+                time.sleep(0.1)
+                os.kill(wrapper.pid, signo)  # direct to WRAPPER pid
+                returncode = wrapper.wait(timeout=5)
+                self.assertEqual(returncode, expected_returncode)  # re-raised, semantics kept
+                record = json.loads(provenance.read_text(encoding="utf-8"))
+                self.assertEqual(record["schema"], 1)
+                self.assertEqual(record["component"], "relay-shell-wrapper")
+                self.assertEqual(record["event"], "signal-received")
+                self.assertEqual(record["signal_number"], signo.value)
+                self.assertTrue(record["siginfo_available"])
+                # OBSERVED sender identity from kernel siginfo; pid/uid ints.
+                self.assertEqual(record["sender_pid"], os.getpid())
+                self.assertEqual(record["sender_uid"], os.getuid())
+                self.assertIsInstance(record["si_code"], int)
+                self.assertIsInstance(record["wrapper_pid"], int)
+                self.assertIsInstance(record["child_pid"], int)
+                # Bounded, credential-free, no free-form payload.
+                self.assertTrue(set(record).issubset(set(app.RELAY_PROVENANCE_KEYS)))
+                for key in ("sender_pid", "sender_uid", "signal_number", "si_code"):
+                    self.assertIsInstance(record[key], int)
+                blob = json.dumps(record)
+                self.assertNotIn("CONTROL_PLANE", blob)
+                self.assertNotIn("API_KEY", blob)
+                self.assertNotIn("SUPERVISOR_TOKEN", blob)
+            finally:
+                self._kill_wrapper(wrapper)
+
+    def test_blocked_signal_receiver_captures_kernel_siginfo_direct_send(self):
+        # Kernel-level evidence (real subprocess): sender identity IS carried
+        # per process; CPython exposes it via _signal.sigtimedwait to a
+        # receiver that BLOCKS the signal. relay-shell does not do this and
+        # cannot be injected; see DOCS.md issue #688.
+        for signo in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signo=signo), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                ready = tmp / "ready"
+                child_script = (
+                    "import _signal, json, os, signal, sys\n"
+                    "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})\n"
+                    "pathlib = __import__('pathlib')\n"
+                    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+                    "info = _signal.sigtimedwait({signal.SIGTERM, signal.SIGINT}, 10.0)\n"
+                    "print(json.dumps({\n"
+                    "  'si_signo': info.si_signo, 'si_code': info.si_code,\n"
+                    "  'si_pid': info.si_pid, 'si_uid': info.si_uid,\n"
+                    "  'si_errno': info.si_errno}))\n"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", child_script, str(ready)],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                try:
+                    self._wait_ready(ready, proc)
+                    child_pid = int(ready.read_text())
+                    os.kill(child_pid, signo)  # direct to child pid
+                    out, _ = proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 0)
+                    info = json.loads(out.strip().splitlines()[-1])
+                    self.assertEqual(info["si_signo"], signo.value)
+                    self.assertEqual(info["si_pid"], os.getpid())  # observed sender
+                    self.assertEqual(info["si_uid"], os.getuid())
+                    self.assertIsInstance(info["si_code"], int)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill(); proc.wait()
+
+    def test_blocked_signal_receiver_fallback_when_no_signal(self):
+        # Fallback when siginfo is not available: sigtimedwait returns None
+        # on timeout; nothing is fabricated.
+        child_script = (
+            "import _signal, signal, sys\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})\n"
+            "info = _signal.sigtimedwait({signal.SIGTERM, signal.SIGINT}, 0.2)\n"
+            "sys.stdout.write('NONE' if info is None else 'SIG')\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", child_script],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        out, _ = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(out, "NONE")
+
+    def test_crash_restart_real_subprocess_no_regression(self):
+        # Crash restart (bounded backoff) unaffected: real children, real
+        # supervisor; no provenance recorded; restart after backoff.
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        for target, value in (
+            ("RELAY_EVENTS_LOG", base / "events.jsonl"),
+            ("RELAY_OUTAGE_FILE", base / "outage.json"),
+            ("RELAY_SIGNAL_PROVENANCE_FILE", base / "signal.json"),
+            ("DIAG_DIR", base),
+        ):
+            p = patch.object(app, target, value); p.start(); self.addCleanup(p.stop)
+        lp = patch.object(app, "is_listening", return_value=False); lp.start(); self.addCleanup(lp.stop)
+        lg = patch.object(app, "log"); lg.start(); self.addCleanup(lg.stop)
+        spawns = base / "spawns"
+        child_script = (
+            "import os, sys\n"
+            "with open(sys.argv[1], 'a') as f: f.write(str(os.getpid()) + '\\n')\n"
+            "raise SystemExit(3)\n"
+        )
+        sup = app.RelayShellSupervisor({})
+        sup.spawn_command = lambda: [sys.executable, "-c", child_script, str(spawns)]
+        sup.tick(0)
+        first = sup.process
+        self.assertIsNotNone(first)
+        pid1 = first.pid
+        deadline = time.monotonic() + 5
+        while first.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        sup.tick(time.monotonic())
+        self.assertIsNone(sup.process)
+        events = read_events(base / "events.jsonl")
+        self.assertEqual(events[-1]["event"], "crash")
+        self.assertEqual(events[-1]["exit_code"], 3)
+        self.assertEqual(events[-1]["pid"], pid1)
+        self.assertFalse((base / "signal.json").exists())  # no provenance fabricated
+        # Bounded backoff scheduled; restart after retry_at; second real child.
+        sup.tick(sup.retry_at)
+        self.assertIsNotNone(sup.process)
+        self.assertNotEqual(sup.process.pid, pid1)
+        pid2 = sup.process.pid
+        deadline = time.monotonic() + 5
+        while sup.process is not None and sup.process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        sup.tick(time.monotonic())
+        lines = spawns.read_text().split()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(int(lines[0]), pid1)
+        self.assertEqual(int(lines[1]), pid2)
+        self.assertGreater(sup.backoff, app.RELAY_RETRY_SECONDS)  # backoff grows
+
+
 if __name__ == "__main__":
     unittest.main()

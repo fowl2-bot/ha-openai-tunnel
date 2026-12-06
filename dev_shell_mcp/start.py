@@ -727,6 +727,25 @@ class SignalProvenanceRecorder:
     without ptrace and without signal-handler context. On non-Linux platforms
     (or if signalfd is unavailable) it degrades to plain handlers that record
     only the signal number.
+
+    Scope (issue #688; see DOCS.md "Signal provenance capture"):
+    this recorder instruments THIS process only. Kernel siginfo
+    (si_pid/si_uid/si_code sender identity) is delivered per-process; it
+    cannot observe a signal sent directly to a CHILD pid (e.g. relay-shell
+    behind this wrapper), which the child consumes in its own address space.
+    Receiver-side sender capture inside relay-shell itself would require
+    relay-shell to cooperate (block the signal and read its own siginfo via
+    signalfd or _signal.sigwaitinfo/sigtimedwait) and then re-raise/forward
+    it without changing semantics; relay-shell is a separate pinned package
+    that installs its own SIGTERM/SIGINT handlers (SIGTERM is re-raised as
+    KeyboardInterrupt) and cannot be modified here, and CPython does not
+    expose siginfo to Python signal.signal() callbacks. A signalfd parent
+    cannot see other processes' signals; LD_PRELOAD/sigaction injection or a
+    ptrace tracer would not be a supported minimal mechanism (no CAP_SYS_PTRACE,
+    no strace in image, multi-threaded target, re-injection risk). See the
+    supported host-tracing alternative and its prerequisites in DOCS.md.
+    Everything recorded is structural (signal number, pid/uid, si_code,
+    timestamps); no credentials, environment values or command lines.
     """
 
     def __init__(self, provenance_path: str = "", signums=RELAY_WRAPPER_SIGNALS):

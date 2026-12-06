@@ -293,6 +293,83 @@ from a voluntary exit. Receiver-side or host tracing is needed to identify
 that sender; this implementation does not claim to solve that case. The
 wrapper logs both PIDs and its process-group and session IDs on launch.
 
+#### Direct-to-child signal sender attribution (issue #688)
+
+**Decision: evidence-documented, not a receiver-side hack.** A direct
+SIGTERM/SIGINT sent to the relay-shell child PID (bypassing the wrapper)
+cannot have its sender recorded by anything in `dev_shell_mcp/start.py`
+without changing signal semantics or modifying relay-shell. Facts checked
+on this stack (no production restart, no mutation; Linux 6.18 HAOS,
+CPython 3.12 launcher / relay-shell on CPython 3.14, relay-shell 0.5.3,
+non-root `devshell`, no `CAP_SYS_PTRACE`):
+
+- The kernel DOES carry sender identity per signal: `siginfo_t.si_pid`,
+  `si_uid`, `si_code`, `si_signo`. Verified empirically with a real
+  subprocess: a blocked-signal receiver reading `_signal.sigtimedwait`
+  (stdlib; `pthread_sigmask(SIG_BLOCK, ...)`) received a direct `kill(pid,
+  SIGTERM)` with `si_signo=SIGTERM`, `si_code=0`, `si_pid=<sender pid>`,
+  `si_uid=<sender uid>`. The same applies to `sigwaitinfo`, Linux
+  `signalfd`, or a C `sigaction` handler installed with `SA_SIGINFO`.
+  `test_relay_supervisor` keeps this kernel-level check as a regression
+  test. This is **observed** attribution for a cooperative receiver.
+- BUT siginfo is delivered **per process**. `signalfd` (used here) and
+  `sigwaitinfo` only see signals delivered to *this* process. A parent
+  wrapper cannot observe a signal sent to a child PID. This is why the
+  existing wrapper captures sender identity only for signals sent to the
+  wrapper PID, never for signals sent directly to relay-shell.
+- CPython does **not** expose siginfo to Python-level `signal.signal()`
+  callbacks (no `signal.SA_SIGINFO`; handlers receive `(signum, frame)`;
+  `signal.raise_signal`; `_signal.sigtimedwait`/`sigwaitinfo` require the
+  receiver itself to block the signal and read it). relay-shell (separate
+  pinned package `relay-shell==0.5.3`, Python 3.14 venv, not in this repo,
+  not modifiable; no unsupported production modifications) installs its own
+  `signal.signal(SIGTERM, _on_sigterm)` which re-raises `KeyboardInterrupt`
+  and relies on Uvicorn's SIGINT handling; ordering and re-raising cannot
+  be wrapped from outside without a half-working injection shim.
+- Receiver-side capture inside relay-shell would require relay-shell itself
+  to block `SIGTERM`/`SIGINT`, read its own siginfo, record a bounded
+  credential-free record, and then re-raise/forward the same signal with
+  unchanged semantics. From `dev_shell_mcp/start.py` that is only possible
+  by injecting code into relay-shell (`sitecustomize`, `LD_PRELOAD`
+  re-wrapping `sigaction`, or monkey-patching `signal.signal`) or running
+  relay-shell in-process; these are not supported minimal mechanisms and
+  CPython async-signal restrictions make them unreliable. Blocking the
+  signal in relay-shell would change its signal semantics. Receiver-side
+  sender attribution for direct-to-child signals is therefore **genuinely
+  not available on this stack**; what is reported for that case
+  (`siginfo_available=false`, sender `null`, note `sender unknown` /
+  `a handled direct-child signal cannot be excluded`) is **unknown**, not
+  an observation of the sender.
+- **Observed vs inferred in output.** `sender_pid`/`sender_uid` are filled
+  only when the kernel siginfo was observed (`siginfo_available=true`,
+  `si_code <= 0` kill/tkill-style, `note` `sender captured from kernel
+  siginfo`); otherwise they are `null`, `siginfo_available=false`, and the
+  note says `sender unknown`. `supervisor_request`, `startup_timeout`,
+  `supervisor-stop`, and `process-wide-shutdown` distinguish
+  supervisor-initiated stops from external signals; `crash` vs
+  `external-signal` vs `no signal death reported` are not collapsed.
+  Nothing infers a sender from logs, timing, or process listings.
+
+**Supported tracing alternative (not shipped; prerequisites).** Run
+relay-shell under a supported userspace tracer that preserves signal
+delivery, e.g. `strace -f -e trace=kill,tkill,tgkill -xx -s0 -o
+RELAY_TRACE relay-shell ...`, or attach `ptrace` with `PTRACE_TRACEME` /
+`PTRACE_ATTACH`, `PTRACE_O_TRACECLONE|PTRACE_O_TRACEEXEC|PTRACE_O_EXITKILL`,
+read `PTRACE_GETSIGINFO`, and **re-inject** each signal with
+`PTRACE_CONT(..., sig)` so semantics are unchanged; or use kernel audit
+(`auditctl -a always,exit -F arch=b64 -S kill -S tkill -S tgkill`, read
+`si_pid`/`si_uid`). Prerequisites: `strace` (or `gdb`/`perf`/`bpftrace`)
+installed in the image; `kernel.yama.ptrace_scope=0`, or tracing from the
+direct parent, or `CAP_SYS_PTRACE`; not a rootless HAOS app; no seccomp
+blocking `ptrace`; correct handling of relay-shell's threads and `gosu`
+exec; bounded, redacted, credential-free output; reviewed through the
+normal release path; and NO production restart solely for reproduction.
+This host was checked read-only: `strace`/`gdb`/`perf`/`bpftrace` are not
+present and `kernel.yama.ptrace_scope` is absent, so host tracing is not
+currently available here. The minimal supported path on this stack today
+remains the signalfd wrapper for wrapper-PID signals plus, when operators
+can install and authorize it, host tracing for direct-to-child signals.
+
 ### Diagnostics without a restart
 
 All events are appended to a root-owned audit area under `/data/diag`

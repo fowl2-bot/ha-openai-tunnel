@@ -161,6 +161,37 @@ class T3Tests(unittest.TestCase):
             launch.assert_not_called()
             self.assertTrue(t3.maintenance_stopped)
 
+    def test_maintenance_hold_real_subprocess_no_regression(self):
+        # Real subprocess + real marker file (no mocked Popen/killpg):
+        # PR #304 hold pauses, never restarts while held, resumes after clear.
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "t3-maintenance.stop"
+            opts = self.options(T3_AUTOSTART="true")
+            t3 = app.T3Supervisor(opts, {})
+            with patch.object(app, "T3_STOP_FILE", marker):
+                t3.tick(0.0)
+                self.assertIsNotNone(t3.process)  # real subprocess spawned
+                pid = t3.process.pid
+                time.sleep(0.1)
+                marker.touch()  # persistent operator hold
+                t3.tick(1.0)
+                self.assertTrue(t3.maintenance_stopped)
+                t3.tick(2.0)
+                self.assertIsNone(t3.process)
+                t3.tick(app.T3_SHUTDOWN_SECONDS + 100.0)
+                self.assertIsNone(t3.process)  # no restart while held
+                marker.unlink()
+                t3.tick(app.T3_SHUTDOWN_SECONDS + 200.0)
+                self.assertFalse(t3.maintenance_stopped)
+                self.assertIsNotNone(t3.process)  # real subprocess resumed
+                self.assertNotEqual(t3.process.pid, pid)
+            if t3.process is not None:
+                try:
+                    t3.stop()
+                except Exception:
+                    pass
+
     def test_no_tunnel_credentials_in_t3_env(self):
         with patch.dict(os.environ, {"CONTROL_PLANE_API_KEY":"secret","SUPERVISOR_TOKEN":"secret"}, clear=True):
             shell, tunnel = app.environments(self.options())
