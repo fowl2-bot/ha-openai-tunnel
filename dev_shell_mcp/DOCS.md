@@ -78,7 +78,11 @@ bounded grace to finish cleanly, then group-SIGKILLs and reaps the leader.
 The same sweep runs when a leader crashes or exits on its own before `stop()`:
 the supervisor keeps the exited leader unreaped so its pgid stays pinned while
 surviving group members are signalled, reaps within the same bound, and only
-then allows the replacement start. A reap that exceeds the bound is logged as
+then allows the replacement start. If the leader exits between supervisor ticks
+and `stop()` runs before the next tick, `stop()` still sweeps the group, because
+it selects children whose leader has not been reaped rather than children that
+are alive. A leader that was already reaped is not signalled, since its pgid may
+have been reused. A reap that exceeds the bound is logged as
 an abandoned group, without claiming it exited. Descendants that detach into a
 new session/process group are out of scope and are neither signalled nor reaped.
 

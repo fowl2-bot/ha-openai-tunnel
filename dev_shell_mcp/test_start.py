@@ -675,6 +675,118 @@ class GroupStopTests(unittest.TestCase):
         self.assertEqual(spawned, [True])
         self.assertTrue(any("process group swept" in str(c) for c in log.call_args_list))
 
+    def _assert_stop_sweeps_leader_exited_before_tick(self, supervisor_factory):
+        # Regression for the leader that exits between supervisor ticks and is
+        # then stopped. The exited leader is an unreaped zombie, so terminate()
+        # must still treat it as tracked and sweep the TERM-ignoring grandchild.
+        import signal as _signal
+        import time
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; exit 0")
+        self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit")
+        self.assertIsNone(leader.returncode, "leader was reaped before stop()")
+        self.assertTrue(_pid_alive(grandchild), "grandchild exited early")
+        supervisor = supervisor_factory()
+        supervisor.process = leader
+        real_killpg = os.killpg
+        sent = []
+        unreaped_at_sweep = []
+
+        def recording(pgid, sig):
+            sent.append(sig)
+            if sig == _signal.SIGKILL:
+                unreaped_at_sweep.append(
+                    os.waitid(os.P_PID, leader.pid,
+                              os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None)
+            return real_killpg(pgid, sig)
+
+        started = time.monotonic()
+        with mock.patch.object(START.os, "killpg", side_effect=recording), \
+             mock.patch.object(START, "log") as log:
+            supervisor.stop()
+        elapsed = time.monotonic() - started
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+        self.assertIsNone(supervisor.process)
+        # (b) Documented bound for one group: leader wait + grace + reap.
+        self.assertLess(elapsed, START.TERM_LEADER_WAIT_SECONDS
+                        + START.DESCENDANT_TERM_GRACE_SECONDS
+                        + START.POST_KILL_WAIT_SECONDS)
+        # The TERM-ignoring grandchild is given the descendant grace first.
+        self.assertGreaterEqual(elapsed, START.DESCENDANT_TERM_GRACE_SECONDS)
+        self.assertEqual(sent, [_signal.SIGTERM, _signal.SIGKILL])
+        self.assertEqual(unreaped_at_sweep, [True])
+        self.assertEqual(leader.returncode, 0)  # reaped by terminate(), real status
+        # (c) stop() observed no exit code and must not claim one.
+        self.assertFalse(any("exited (" in str(c) for c in log.call_args_list),
+                         log.call_args_list)
+
+    def test_tunnel_stop_sweeps_group_of_leader_that_exited_before_stop(self):
+        self._assert_stop_sweeps_leader_exited_before_tick(
+            lambda: START.TunnelSupervisor({}))
+
+    def test_web_stop_sweeps_group_of_leader_that_exited_before_stop(self):
+        self._assert_stop_sweeps_leader_exited_before_tick(
+            lambda: START.OrchWebSupervisor({"ORCH_WEB_AUTOSTART": "true"}, {}))
+
+    def test_terminate_tracks_exited_unreaped_leader_directly(self):
+        # terminate() itself, not only the supervisors, must keep the leader.
+        import signal as _signal
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; exit 0")
+        self.assertTrue(_wait_exited_unreaped(leader.pid), "leader did not exit")
+        with mock.patch.object(START, "log"):
+            START.terminate([leader])
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived terminate()")
+        self.assertEqual(leader.returncode, 0)
+
+    def test_terminate_skips_leader_that_is_already_reaped(self):
+        # Unchanged behaviour: once the leader is reaped its pgid may be reused,
+        # so terminate() must not signal it (and must not wait).
+        import time
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; exit 0")
+        leader.wait(timeout=5)
+        self.assertEqual(leader.returncode, 0)
+        started = time.monotonic()
+        with mock.patch.object(START.os, "killpg") as killpg, \
+             mock.patch.object(START, "log"):
+            START.terminate([leader])
+        self.assertLess(time.monotonic() - started, 1.0)
+        killpg.assert_not_called()
+        self.assertTrue(_pid_alive(grandchild), "reaped-leader group must be left alone")
+
+    def test_unobserved_exit_status_is_not_logged_as_zero(self):
+        # When the leader vanished without us observing its status, Popen.poll()
+        # reports 0. The crash log must say so instead of claiming 'exited (0)'.
+        proc = mock.Mock(pid=4343, returncode=None)
+
+        def poll():
+            proc.returncode = 0  # what Popen invents on ECHILD
+            return 0
+
+        proc.poll.side_effect = poll
+        with mock.patch.object(START.os, "waitid", side_effect=ChildProcessError):
+            self.assertTrue(START._leader_exited(proc))
+        self.assertEqual(START._exit_status_text(proc), "status unobserved")
+
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = proc
+        with mock.patch.object(START.os, "waitid", side_effect=ChildProcessError), \
+             mock.patch.object(START.os, "killpg"), \
+             mock.patch.object(START.time, "sleep"), \
+             mock.patch.object(START.subprocess, "Popen", side_effect=OSError("no")), \
+             mock.patch.object(START, "log") as log:
+            tunnel.tick(100.0)
+        message = " ".join(str(c) for c in log.call_args_list)
+        self.assertIn("status unobserved", message)
+        self.assertNotIn("exited (0)", message)
+
+    def test_observed_exit_status_is_logged(self):
+        proc = mock.Mock(pid=4343, returncode=3)
+        with mock.patch.object(START.os, "waitid", side_effect=ChildProcessError):
+            self.assertTrue(START._leader_exited(proc))
+        self.assertEqual(START._exit_status_text(proc), "3")
+
     def test_crashed_group_reap_timeout_logs_abandonment(self):
         proc = mock.Mock(pid=4343)
         proc.wait.side_effect = subprocess.TimeoutExpired(
@@ -700,6 +812,7 @@ class GroupStopTests(unittest.TestCase):
 
     def test_never_signals_launcher_own_group(self):
         proc = mock.Mock(pid=os.getpgrp())
+        proc.returncode = None
         proc.poll.return_value = None
         proc.wait.return_value = 0
         with mock.patch.object(START.os, "killpg") as killpg, mock.patch.object(START, "log"):
@@ -708,6 +821,7 @@ class GroupStopTests(unittest.TestCase):
 
     def test_group_gone_or_unsignalable_does_not_raise(self):
         proc = mock.Mock(pid=4343)
+        proc.returncode = None
         proc.poll.return_value = None
         proc.wait.return_value = 0
         with mock.patch.object(START.os, "killpg", side_effect=ProcessLookupError) as killpg:

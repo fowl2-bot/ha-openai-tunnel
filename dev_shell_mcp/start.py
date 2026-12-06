@@ -1016,7 +1016,21 @@ def _leader_exited(process: subprocess.Popen[bytes]) -> bool:
                          os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
     except ChildProcessError:
         # Already reaped (or not our child): fall back to the Popen status.
-        return process.poll() is not None
+        # When nothing here observed the exit, Popen.poll() reports a made-up
+        # status 0 for the vanished child. Remember that so the log never
+        # claims an exit code that was not observed.
+        observed = process.returncode is not None
+        exited = process.poll() is not None
+        if exited and not observed:
+            process._exit_status_unobserved = True
+        return exited
+
+
+def _exit_status_text(process: subprocess.Popen[bytes]) -> str:
+    """Exit status for log lines: the code, or 'status unobserved'."""
+    if getattr(process, "_exit_status_unobserved", False) is True:
+        return "status unobserved"
+    return str(process.returncode)
 
 
 def _sweep_crashed_group(process: subprocess.Popen[bytes], label: str) -> bool:
@@ -1051,8 +1065,16 @@ def terminate(children: list[subprocess.Popen[bytes]]) -> None:
     the leader exits, descendants get DESCENDANT_TERM_GRACE_SECONDS to finish a
     clean shutdown before the group SIGKILL sweep. The sweep runs while the
     leader is still an unreaped zombie, so the pgid cannot be reused first.
+
+    A child is tracked while its leader has not been reaped (returncode is
+    None), not while it is alive. Popen.poll() would reap a leader that already
+    exited, drop it from the list and leave its surviving process group
+    unsignalled. An exited but unreaped leader stays tracked: its zombie pid
+    pins the pgid for the same TERM, grace, KILL and bounded-reap discipline.
+    A leader that is already reaped (returncode set) is skipped, because its
+    pgid may have been reused and cannot be signalled safely.
     """
-    tracked = [process for process in children if process.poll() is None]
+    tracked = [process for process in children if process.returncode is None]
     for process in tracked:
         _signal_group(process, signal.SIGTERM)
     for process in tracked:
@@ -1354,7 +1376,7 @@ class OrchWebSupervisor:
         if self.process is not None:
             if _leader_exited(self.process):
                 reaped = _sweep_crashed_group(self.process, "Orch Web")
-                code = self.process.returncode
+                code = _exit_status_text(self.process)
                 self.process = None
                 outcome = "swept" if reaped else "abandoned"
                 log(f"Orch Web exited ({code}); process group {outcome} before restart")
@@ -1411,7 +1433,7 @@ class TunnelSupervisor:
             if not _leader_exited(self.process):
                 return
             reaped = _sweep_crashed_group(self.process, "tunnel-client")
-            code = self.process.returncode
+            code = _exit_status_text(self.process)
             self.process = None
             outcome = "swept" if reaped else "abandoned"
             log(f"tunnel-client exited ({code}); process group {outcome} before restart "
