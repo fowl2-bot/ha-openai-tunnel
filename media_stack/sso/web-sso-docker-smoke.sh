@@ -154,8 +154,12 @@ for spec in "Users/$bob_id:401" \
     echo "Cross-profile userId selector mis-refused: $path ($refused, expected $expected)"; exit 1;
   }
   # A refusal must also stay silent: the (bounded) body may not echo the
-  # target user's id or any credential/session marker.
-  body="$(printf '%s' "${response%$'\n'*}" | head -c 2048)"
+  # target user's id or any credential/session marker. Slice the already
+  # captured variable instead of piping into head: under set -euo pipefail,
+  # printf feeding a closed head dies of SIGPIPE (141) once a body exceeds
+  # the 64KB pipe buffer, failing the suite spuriously.
+  body="${response%$'\n'*}"
+  body="${body:0:2048}"
   [[ "$body" != *"$bob_id"* ]] || {
     echo "Cross-profile refusal leaked target user id: $path"; exit 1;
   }
