@@ -954,25 +954,33 @@ def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
     return 0
 
 
-def _signal_group(process: subprocess.Popen[bytes], sig: int) -> None:
+def _signal_group(process: subprocess.Popen[bytes], sig: int) -> bool:
     """Signal a child's process group; never raise out of terminate().
 
     Children are started with start_new_session=True, so the child pid is also
-    its process group id. The launcher never signals its own group. Callers
-    keep the leader unreaped until after the sweep, so its pid (and therefore
-    the pgid) cannot be reused by an unrelated process. ProcessLookupError
-    means the group is already gone. Other OSError subclasses are logged and
-    the stop continues.
+    its process group id. The launcher never signals its own group, a
+    non-positive pid, or a non-integer pid (pid 0 means the caller's group).
+    Callers keep the leader unreaped until after the sweep, so its pid (and
+    therefore the pgid) cannot be reused by an unrelated process.
+    ProcessLookupError means the group is already gone. Returns True when the
+    signal was delivered to an existing group. Other OSError subclasses are
+    logged and the stop continues.
     """
-    if process.pid == os.getpgrp():
+    pid = process.pid
+    if not isinstance(pid, int) or pid <= 0:
+        log(f"refusing to signal invalid process group id {pid!r}")
+        return False
+    if pid == os.getpgrp():
         log("refusing to signal the launcher's own process group")
-        return
+        return False
     try:
-        os.killpg(process.pid, sig)
+        os.killpg(pid, sig)
+        return True
     except ProcessLookupError:
-        pass
+        return False
     except OSError as exc:
         log(f"process group signal {signal_name(sig)} failed ({type(exc).__name__})")
+        return False
 
 
 def _wait_leader_exit(process: subprocess.Popen[bytes], timeout: float) -> bool:
@@ -992,6 +1000,48 @@ def _wait_leader_exit(process: subprocess.Popen[bytes], timeout: float) -> bool:
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def _leader_exited(process: subprocess.Popen[bytes]) -> bool:
+    """True once the leader exited, without reaping it when it is our child.
+
+    waitid with WNOWAIT leaves an exited leader as a zombie, keeping its pid
+    and therefore its process-group id reserved for the crash sweep.
+    """
+    try:
+        pid = process.pid
+        if not isinstance(pid, int) or pid <= 0:
+            return process.poll() is not None
+        return os.waitid(os.P_PID, pid,
+                         os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        # Already reaped (or not our child): fall back to the Popen status.
+        return process.poll() is not None
+
+
+def _sweep_crashed_group(process: subprocess.Popen[bytes], label: str) -> bool:
+    """Reap a process group whose leader exited before stop() was called.
+
+    A crash/self-exit leaves the group untracked by terminate(), so surviving
+    descendants would otherwise hold sockets while a replacement starts. Use
+    the same discipline as terminate(): group SIGTERM, descendant grace, group
+    SIGKILL, then a bounded reap. _leader_exited kept the leader unreaped, so
+    the pgid stays reserved until the sweep. Returns False and logs
+    abandonment when the leader cannot be reaped within the bound; it never
+    claims that an unverified group exited.
+    """
+    delivered = _signal_group(process, signal.SIGTERM)
+    if delivered:
+        # Only an actually delivered TERM needs the descendant grace. A
+        # vanished/refused group has nothing to wait for.
+        time.sleep(DESCENDANT_TERM_GRACE_SECONDS)
+    _signal_group(process, signal.SIGKILL)
+    try:
+        process.wait(timeout=POST_KILL_WAIT_SECONDS)
+        return True
+    except subprocess.TimeoutExpired:
+        log(f"{label}: process group not reaped after SIGKILL; abandoning it")
+        return False
 
 
 def terminate(children: list[subprocess.Popen[bytes]]) -> None:
@@ -1302,18 +1352,20 @@ class OrchWebSupervisor:
         except (OSError, ValueError):
             selected = None
         if self.process is not None:
-            code = self.process.poll()
-            if code is None:
-                if selected == self.release_id:
-                    return
+            if _leader_exited(self.process):
+                reaped = _sweep_crashed_group(self.process, "Orch Web")
+                code = self.process.returncode
+                self.process = None
+                outcome = "swept" if reaped else "abandoned"
+                log(f"Orch Web exited ({code}); process group {outcome} before restart")
+                self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+            elif selected == self.release_id:
+                return
+            else:
                 # Activation (including rollback) restarts only this worker.
                 self.stop()
                 self.retry_at = now
                 log("Orch Web: activated release changed")
-            else:
-                log(f"Orch Web exited ({code}); retry scheduled")
-                self.process = None
-                self.retry_at = now + ORCH_WEB_RETRY_SECONDS
         if now < self.retry_at:
             return
         self.retry_at = now + ORCH_WEB_RETRY_SECONDS
@@ -1356,11 +1408,14 @@ class TunnelSupervisor:
 
     def tick(self, now: float) -> None:
         if self.process is not None:
-            code = self.process.poll()
-            if code is None:
+            if not _leader_exited(self.process):
                 return
-            log(f"tunnel-client exited ({code}); retry in {TUNNEL_RETRY_SECONDS}s")
+            reaped = _sweep_crashed_group(self.process, "tunnel-client")
+            code = self.process.returncode
             self.process = None
+            outcome = "swept" if reaped else "abandoned"
+            log(f"tunnel-client exited ({code}); process group {outcome} before restart "
+                f"in {TUNNEL_RETRY_SECONDS}s")
             self.retry_at = now + TUNNEL_RETRY_SECONDS
         if now < self.retry_at:
             return

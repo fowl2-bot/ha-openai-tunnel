@@ -405,6 +405,20 @@ def _pid_alive(pid):
     return state != "Z"
 
 
+def _wait_exited_unreaped(pid, timeout=5.0):
+    """Wait for pid to exit without reaping it, so its pgid stays pinned."""
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return True
+        except ChildProcessError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 class GroupStopTests(unittest.TestCase):
     """Real-subprocess checks that tunnel/web stop signals the whole process group."""
 
@@ -589,6 +603,100 @@ class GroupStopTests(unittest.TestCase):
             tunnel.stop()
         self.assertEqual(unreaped_at_sweep, [True])
         self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_tunnel_crash_sweeps_group_before_restart(self):
+        # The leader is killed without stop(). The tick that observes the exit
+        # must group-sweep the surviving grandchild before the retry restarts.
+        import signal as _signal
+        import time
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        os.kill(leader.pid, _signal.SIGKILL)
+        self.assertTrue(_wait_exited_unreaped(leader.pid), "leader was already reaped")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        spawned = []
+        replacement = mock.Mock(pid=4444)
+        real_killpg = os.killpg
+        unreaped_at_sweep = []
+
+        def recording_killpg(pgid, sig):
+            if sig == _signal.SIGKILL:
+                unreaped_at_sweep.append(
+                    os.waitid(os.P_PID, leader.pid,
+                              os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None)
+            return real_killpg(pgid, sig)
+
+        def checking_popen(*args, **kwargs):
+            # Restart must only be attempted after the old group is reaped.
+            spawned.append(_pid_gone(grandchild))
+            return replacement
+
+        with mock.patch.object(START.os, "killpg", side_effect=recording_killpg), \
+             mock.patch.object(START.subprocess, "Popen", side_effect=checking_popen), \
+             mock.patch.object(START, "log") as log:
+            now = time.monotonic()
+            tunnel.tick(now)
+            self.assertTrue(_pid_gone(grandchild), "grandchild survived the crash sweep")
+            self.assertIsNone(tunnel.process)
+            tunnel.tick(now + START.TUNNEL_RETRY_SECONDS)
+            self.assertIs(tunnel.process, replacement)
+        self.assertEqual(unreaped_at_sweep, [True])
+        self.assertEqual(spawned, [True])
+        self.assertTrue(any("process group swept" in str(c) for c in log.call_args_list))
+
+    def test_web_crash_sweeps_group_before_restart(self):
+        import orch_web_runtime
+        import signal as _signal
+        import time
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        os.kill(leader.pid, _signal.SIGKILL)
+        self.assertTrue(_wait_exited_unreaped(leader.pid), "leader was already reaped")
+        web = START.OrchWebSupervisor({"ORCH_WEB_AUTOSTART": "true"}, {})
+        web.process = leader
+        spawned = []
+        replacement = mock.Mock(pid=4445)
+
+        def checking_popen(*args, **kwargs):
+            spawned.append(_pid_gone(grandchild))
+            return replacement
+
+        with mock.patch.object(orch_web_runtime, "active_release_id", return_value="a" * 64), \
+             mock.patch.object(orch_web_runtime, "release_interpreter", return_value="/bin/true"), \
+             mock.patch.object(START.subprocess, "Popen", side_effect=checking_popen), \
+             mock.patch.object(START, "log") as log:
+            now = time.monotonic()
+            web.tick(now)
+            self.assertTrue(_pid_gone(grandchild), "grandchild survived the crash sweep")
+            self.assertIsNone(web.process)
+            web.tick(now + START.ORCH_WEB_RETRY_SECONDS)
+            self.assertIs(web.process, replacement)
+        self.assertEqual(spawned, [True])
+        self.assertTrue(any("process group swept" in str(c) for c in log.call_args_list))
+
+    def test_crashed_group_reap_timeout_logs_abandonment(self):
+        proc = mock.Mock(pid=4343)
+        proc.wait.side_effect = subprocess.TimeoutExpired(
+            "leader", START.POST_KILL_WAIT_SECONDS)
+        with mock.patch.object(START.os, "killpg"), \
+             mock.patch.object(START.time, "sleep"), \
+             mock.patch.object(START, "log") as log:
+            self.assertFalse(START._sweep_crashed_group(proc, "tunnel-client"))
+        message = " ".join(str(c) for c in log.call_args_list)
+        self.assertIn("not reaped after SIGKILL", message)
+        self.assertIn("abandoning", message)
+
+    def test_refuses_pid_zero_and_non_integer_groups(self):
+        # os.killpg(0, ...) would signal the caller's own group; never let a
+        # malformed pid through.
+        import signal as _signal
+        for pid in (0, -1, "42", mock.Mock()):
+            proc = mock.Mock(pid=pid)
+            with mock.patch.object(START.os, "killpg") as killpg, \
+                 mock.patch.object(START, "log"):
+                self.assertFalse(START._signal_group(proc, _signal.SIGTERM))
+            killpg.assert_not_called()
 
     def test_never_signals_launcher_own_group(self):
         proc = mock.Mock(pid=os.getpgrp())

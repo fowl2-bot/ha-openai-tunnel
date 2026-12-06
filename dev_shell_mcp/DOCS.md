@@ -70,6 +70,18 @@ When a change is made through another MCP tool (rather than a subprocess), run `
 - No credential broker; optional future enhancement.
 - CI builds amd64 and aarch64 and runs an amd64 smoke test.
 
+### Tunnel and Orch Web process groups
+
+The tunnel and Orch Web workers run in their own session/process group. On a
+deliberate stop the launcher sends a group SIGTERM, gives descendants a
+bounded grace to finish cleanly, then group-SIGKILLs and reaps the leader.
+The same sweep runs when a leader crashes or exits on its own before `stop()`:
+the supervisor keeps the exited leader unreaped so its pgid stays pinned while
+surviving group members are signalled, reaps within the same bound, and only
+then allows the replacement start. A reap that exceeds the bound is logged as
+an abandoned group, without claiming it exited. Descendants that detach into a
+new session/process group are out of scope and are neither signalled nor reaped.
+
 ### Persistent Rust toolchain
 
 Install official Rustup as the unprivileged devshell user with the minimal

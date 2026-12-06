@@ -103,6 +103,7 @@ class WebRuntimeTests(unittest.TestCase):
     def test_activation_restarts_only_web_worker(self):
         worker = start.OrchWebSupervisor({"ORCH_WEB_AUTOSTART":"true"}, {})
         first, second = MagicMock(), MagicMock()
+        first.pid, second.pid = 11111, 22222
         first.poll.return_value = None
         second.poll.return_value = None
         with patch.object(start.subprocess, "Popen", side_effect=[first, second]) as spawn, \
