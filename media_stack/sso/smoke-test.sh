@@ -503,7 +503,28 @@ PYOPT
 before_status_mtime="$(docker exec "$name" python3 -c 'from pathlib import Path; print(Path("/data/status/provisioning.json").stat().st_mtime_ns)')"
 before_seerr_digest="$(docker exec "$name" python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("/data/internal/seerr.key").read_bytes()).hexdigest())')"
 # Retain selected plugins and household profiles on the bind-mounted volume.
-docker restart "$name" >/dev/null
+restart_used_path="restart"
+restart_out=""
+if ! restart_out=$(docker restart "$name" 2>&1); then
+  if printf '%s\n' "$restart_out" | grep -q "rootless netns: kill network process: permission denied"; then
+    echo "WARN: docker/podman restart failed with netns permission denied; using restart-equivalent (stop+rm+run) for host rootless limitation" >&2
+    restart_used_path="stop_rm_run"
+    docker stop "$name" >/dev/null 2>&1 || true
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" --network "$net" --ip 172.30.32.3 \
+      --mount "type=bind,src=$root/data,dst=/data" \
+      --mount "type=bind,src=$root/media,dst=/media/media-stack" \
+      -p 127.0.0.1:18989:8989 -p 127.0.0.1:17878:7878 \
+      -p 127.0.0.1:19696:9696 -p 127.0.0.1:18080:8080 \
+      -p 127.0.0.1:15055:5055 -p 127.0.0.1:18099:8099 \
+      "$image" >/dev/null
+  else
+    printf '%s\n' "$restart_out" >&2
+    echo 'Container restart failed for a non-netns-permission reason' >&2
+    exit 1
+  fi
+fi
+echo "Restart path used: ${restart_used_path}" >&2
 restart_ready=false
 for attempt in $(seq 1 60); do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]]; then
