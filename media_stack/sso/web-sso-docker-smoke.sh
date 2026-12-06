@@ -136,13 +136,32 @@ for spec in "ha-web-alice:$alice_id" "ha-web-bob:$bob_id"; do
 done
 
 # Requesting another user's Jellyfin path or recommendation selector must
-# never bypass the HA identity bound by the root-owned Web broker.
-for path in "Users/$bob_id" "Movies/Recommendations?UserId=$bob_id" \
-            "Movies/Recommendations?user%49d=$bob_id" \
-            "Movies/Recommendations?UserId=$alice_id&UserId=$bob_id"; do
-  refused="$(HA_TEST_USER=ha-web-alice client -o /dev/null -w '%{http_code}' \
+# never bypass the HA identity bound by the root-owned Web broker. Each path
+# pins its own expected refusal code: 401 where the broker /authorize
+# subrequest denies the cross-user selector, 403 where the nginx bad-query
+# gate refuses percent-encoded query keys before auth (nginx.conf:53
+# $jellyfin_bad_query map, jellyfin-ingress.conf:77 return 403). That 403 is
+# deliberate ingress hardening, not a regression.
+for spec in "Users/$bob_id:401" \
+            "Movies/Recommendations?UserId=$bob_id:401" \
+            "Movies/Recommendations?user%49d=$bob_id:403" \
+            "Movies/Recommendations?UserId=$alice_id&UserId=$bob_id:401"; do
+  IFS=: read -r path expected <<< "$spec"
+  response="$(HA_TEST_USER=ha-web-alice client -w '\n%{http_code}' \
     "http://$name:8099/jellyfin/$path")"
-  [[ "$refused" == 401 ]] || { echo "Cross-profile userId selector accepted: $path ($refused)"; exit 1; }
+  refused="${response##*$'\n'}"
+  [[ "$refused" == "$expected" ]] || {
+    echo "Cross-profile userId selector mis-refused: $path ($refused, expected $expected)"; exit 1;
+  }
+  # A refusal must also stay silent: the (bounded) body may not echo the
+  # target user's id or any credential/session marker.
+  body="$(printf '%s' "${response%$'\n'*}" | head -c 2048)"
+  [[ "$body" != *"$bob_id"* ]] || {
+    echo "Cross-profile refusal leaked target user id: $path"; exit 1;
+  }
+  [[ "$(printf '%s' "$body" | grep -icE 'access.?token|x-emby-token|x-api-key|mediabrowser|jellyfin-session')" == 0 ]] || {
+    echo "Cross-profile refusal leaked credential/session marker: $path"; exit 1;
+  }
 done
 # Query-string keys are stripped before arriving at Jellyfin; Web clients may
 # include a non-secret marker in media URL query strings without bypassing HA.
