@@ -1,5 +1,5 @@
 name: Nix SSH Cache
-version: "0.0.3"
+version: "0.0.4"
 slug: nix_cache
 description: Private shared Nix store for trusted build machines
 arch:
@@ -8,6 +8,11 @@ stage: experimental
 startup: application
 boot: manual
 init: false
+apparmor: true
+map:
+  - type: media
+    read_only: false
+    path: /cache-media
 backup: cold
 backup_exclude:
   - cache/*
@@ -19,11 +24,9 @@ options:
   read_keys: []
   publisher_keys: []
   min_free_gib: 15
-  require_external_store: true
 schema:
   read_keys:
     - str
   publisher_keys:
     - str
   min_free_gib: int(5,100)
-  require_external_store: bool

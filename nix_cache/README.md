@@ -1,15 +1,17 @@
 # Private Nix SSH cache (experimental)
 Separate from SMB. Native legacy SSH store, no HTTP server, no host Nix,
-no remote shell, no HA/Supervisor API or shared media mounts. The app is
+no remote shell, no HA/Supervisor API. Uses a standard Supervisor media mapping; the app
+requires its own enforcing AppArmor policy to confine access. The app is
 manual boot and the host port is disabled by default. Keep it disabled
 until a private tailnet-only route to port 2222 is verified (HAOS port
 mapping alone is not a tailnet ACL). Do not enable public forwarding.
 
 The pinned Debian base installs Nix/OpenSSH from Debian's package repositories.
-The runtime is separate from the persistent cache at /data/cache (Nix
-logical store /nix/store). HAOS owns /data; by default the app refuses
-to start unless /data/cache is a separately mounted dedicated Btrfs
-subvolume @nix-cache on a different filesystem. Host key persists in /data.
+The runtime is separate from the persistent cache at
+/cache-media/dawnha_storage/@nix-cache (Nix logical store /nix/store).
+HAOS owns /data; the app refuses to start or accept a new production SSH
+session unless the dedicated HDD mount and subvolume are present and the
+custom AppArmor profile is enforcing. Host key persists in /data.
 Use a dedicated Ed25519 key for each read and publisher identity; only raw
 public keys go in app options. Verify the host fingerprint locally before
 pinning the public host key in clients' known_hosts. Do not disable strict
@@ -38,7 +40,7 @@ deployment. Retention: reject new publisher sessions below min_free_gib
 (default 15 GiB), no automatic deletion. During a maintenance window with
 no connected clients, run as nixcache:
 ```
-nix-store --store 'local?root=/data/cache' --gc --max-freed 10737418240
+nix-store --store 'local?root=/cache-media/dawnha_storage/@nix-cache' --gc --max-freed 10737418240
 ```
 All cache objects are disposable. The free-space guard is not a hard
 quota, and concurrent/large uploads can exceed it. An explicit storage
@@ -110,13 +112,27 @@ mistake a simple-quota allocation cap for total device usage. See
 https://btrfs.readthedocs.io/en/latest/Qgroups.html and
 https://btrfs.readthedocs.io/en/latest/btrfs-qgroup.html.
 
-Supervisor app map entries can change the destination but not select
-an arbitrary source subdirectory. The candidate is therefore a
-host-managed nested bind mount of a dedicated HDD subvolume into the
-app's existing private data directory. No new app capabilities,
-media map, Docker socket, host networking or Supervisor API access
-are required. The host-side mount is a custom HAOS configuration
-and must be validated on the installed release before relying on it.
+Supervisor supports mapping media at a custom destination; its Docker
+implementation uses recursive slave propagation (rslave). The supported
+app configuration maps media at /cache-media, without custom host bind
+mounts or custom systemd units. This does expose the whole media tree to
+the container namespace. The mandatory app-specific AppArmor allowlist
+permits media directory metadata at the two ancestors and file access
+only inside @nix-cache. No host networking, Docker socket, new privileged
+capabilities or Supervisor API grants. Parent directories must be real,
+root-owned and not writable by group or others. The existing storage
+guard is checked at startup and on each new external SSH session.
+
+References:
+https://contributors.home-assistant.io/apps/reference/configuration/
+https://contributors.home-assistant.io/apps/guides/security/
+https://github.com/home-assistant/supervisor/blob/main/supervisor/docker/app.py
+
+The AppArmor profile is a candidate, not yet validated in enforcing mode
+with a real mapped media tree. The profile name check alone does not prove
+that the loaded policy matches this file. Do not deploy on production media
+until the enforced positive/negative tests below pass. Do not use complain
+mode on real media or disable AppArmor to work around a denial.
 
 Provisioning checklist (operator approval and production reservation
 required; these steps have NOT been executed):
@@ -152,30 +168,48 @@ required; these steps have NOT been executed):
    Use a separate small disposable subvolume for a quota-exceeded test
    before relying on it; do not fill the production cache to test its cap.
    No snapshots or cross-subvolume reflinks of the cache.
-2. Stage/install app with manual boot, port mapping disabled, and
-   public SSH keys only. Discover its actual private data directory
-   from Supervisor/host metadata, not an assumed legacy path.
-   While the app is stopped, create an empty real cache directory
-   within it. Bind mount only the dedicated HDD subvolume there.
-   Verify exact source, root, filesystem, ownership and mount
-   ordering on the host. Persist via a reviewed host mount unit
-   with the HDD mount as a dependency; do not make ad-hoc Docker
-   container edits. Remove the bind before uninstalling/recreating
-   the app data directory.
-3. Start with require_external_store=true (default). Startup
-   requires exact /data and /data/cache mount records, writable
-   Btrfs root /@nix-cache, distinct source devices, and a real
-   directory. Existing Docker nested mounts must be visible when
-   the container is created. If the guard rejects the actual
-   mount, stop and diagnose rather than disable it. Verify after
-   restart/reboot; deliberately test missing mount refusal in a
-   disposable instance. Store quota enforcement is a separate
-   host-side prerequisite: the app's guard does not measure quota.
-4. Keep host key/options in the app's small SSD private data
-   directory. Cache files are reproducible and excluded from app
-   backups (backup_exclude: cache/*). Verify exclusion on a small
-   disposable backup and avoid backing up the cache via media
-   backup. Never restore cache data onto the SSD.
+2. The root-owned HDD and media directories must have no group/other
+   write permission. Set only the newly created cache subvolume's
+   ownership to numeric 10001:10001 and mode 0700. Confirm its inode is
+   256 (Btrfs subvolume root), and that no nested mount or symlink
+   redirects it. Do not change permissions of unrelated media paths.
+
+   ```sh
+   chown 10001:10001 "$cache"
+   chmod 0700 "$cache"
+   stat -c 'inode=%i owner=%u:%g mode=%a' "$cache"
+   ```
+
+3. First validate in a disposable container/VM with a synthetic Btrfs
+   top-level mount, a sibling subvolume, and a distinct private /data.
+   Compile and load the exact custom policy under its own name using an
+   authorized test host; do not weaken existing host policy. Verify that:
+   - enforcing profile is actually active (not docker-default, unconfined
+     or complain); container startup refuses these other labels;
+   - root and UID 10001 cannot read, create, modify, rename or unlink files
+     in the synthetic sibling; root can access the intended subvolume;
+   - symlinks and hardlinks cannot redirect writes or reads outside it;
+   - normal SSH key verification, signing/publication, substitution and
+     restart persistence work with the profile enforced;
+   - absent, wrong, read-only, redirected or removed HDD fails closed;
+     no new cache is created on the SSD; check per-session refusal as
+     well as startup. Do not detach a mounted HDD during a real upload;
+   - quota exhaustion is isolated and does not affect other apps.
+
+   Then stage/install with manual boot, port mapping disabled and public
+   SSH keys only. Supervisor handles the normal media mount. Verify
+   /cache-media/dawnha_storage is a distinct writable Btrfs top-level
+   mount; confirm the actual source device and quota on the host.
+   Test the supported app restart and eventual host reboot. Do not
+   disable the profile or storage checks if HAOS disagrees.
+
+4. Keep host key/options in the app's small SSD private data directory.
+   The legacy /data/cache backup exclusion remains as a safeguard.
+   Reproducible store content is now outside the app backup, in media.
+   Check the household media backup selection before enabling the cache;
+   never restore cache data onto the SSD. No custom host bind mount
+   cleanup is needed on app uninstall.
+
 5. Wait for #604 (private HAOS Tailscale service gateway) native
    acceptance before configuring any cache route. The gateway PR #204
    has merged but live routing remains unverified. Candidate only:
@@ -199,8 +233,10 @@ required; these steps have NOT been executed):
    storage are validated. Measure cross-machine reuse and confirm
    that quota exhaustion fails safely without affecting other apps.
 
-The mount guard does not prove a physical HDD versus another Btrfs
-device: the operator must validate the actual source and quota.
+The mount guard does not prove the physical disk identity or the quota:
+the operator must validate both. Per-session checks narrow the window for
+mount-loss failures; they are not an atomic guarantee during an existing
+RPC. Do not unmount the disk while the service is running.
 For disposable local container tests only, set
 require_external_store=false and bind a private fixture /data; this
 restores the original private-store mode. Do not use that opt-out
