@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,64 @@ def active_release_id(prefix=RELEASE_PREFIX):
     return target.parts[1]
 
 
+def release_interpreter(digest, prefix=RELEASE_PREFIX):
+    """Select a path only; the unprivileged child verifies release metadata."""
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("invalid release digest")
+    directory = prefix / "releases" / digest
+    marker = directory / "wheel-ready.json"
+    if marker.exists() or marker.is_symlink():
+        venv = directory / "venv"
+        if (directory.is_symlink() or marker.is_symlink() or not marker.is_file()
+                or venv.is_symlink() or not venv.is_dir()):
+            raise ValueError("invalid wheel release layout")
+        return str(venv / "bin/python")
+    return ORCH_PYTHON
+
+
+def verified_wheel_tree(artifact, digest, bundle):
+    """Verify selected wheel identity; full environment hashing is activation-only."""
+    directory = artifact.parent
+    marker = directory / "wheel-ready.json"
+    venv = directory / "venv"
+    if (directory.is_symlink() or marker.is_symlink() or not marker.is_file()
+            or marker.stat().st_mode & 0o222 or venv.is_symlink()
+            or not venv.is_dir() or venv.stat().st_mode & 0o222):
+        raise ValueError("wheel release not ready")
+    source = bundle.read("orch/_release/SOURCE_SHA").decode("ascii").strip()
+    receipt = json.loads(marker.read_text())
+    if (not re.fullmatch(r"[0-9a-f]{40}", source) or not isinstance(receipt, dict)
+            or receipt.get("digest") != digest or receipt.get("source") != source
+            or receipt.get("format") != 1 or not isinstance(receipt.get("environment"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt["environment"])):
+        raise ValueError("wheel release receipt mismatch")
+    if Path(sys.prefix).resolve() != venv.resolve():
+        raise RuntimeError("wheel release interpreter mismatch")
+    tree = venv / "lib/python3.12/site-packages"
+    installed = tree / "orch/_release/SOURCE_SHA"
+    if (installed.is_symlink() or not installed.is_file()
+            or installed.stat().st_mode & 0o222 or installed.read_text() != source + "\n"):
+        raise ValueError("wheel installed source mismatch")
+    os.environ["ORCH_RUNNING_DIGEST"] = digest
+    os.environ["ORCH_RUNNING_ARTIFACT"] = str(artifact)
+    return tree
+
+
+def run_wheel_cli(artifact, digest, argv):
+    # The wrapper passes an exact immutable artifact rather than rereading current.
+    artifact = Path(artifact)
+    content = artifact.read_bytes()
+    if artifact.is_symlink() or hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("Orch release digest mismatch")
+    with zipfile.ZipFile(io.BytesIO(content)) as bundle:
+        tree = verified_wheel_tree(artifact, digest, bundle)
+    if any(name == "orch" or name.startswith("orch.") for name in sys.modules):
+        raise RuntimeError("Orch modules loaded before release selection")
+    sys.path.insert(0, str(tree))
+    from orch.cli import main
+    return main(argv)
+
+
 def release_tree(prefix=RELEASE_PREFIX, cache=RELEASE_CACHE, *, expected=None):
     digest = active_release_id(prefix)
     if expected is not None and digest != expected:
@@ -42,6 +101,8 @@ def release_tree(prefix=RELEASE_PREFIX, cache=RELEASE_CACHE, *, expected=None):
     # Execute only launcher bytes covered by the verified digest, rather than
     # reopening the artifact to load code after checking it.
     with zipfile.ZipFile(io.BytesIO(content)) as bundle:
+        if "orch/_release/SOURCE_SHA" in bundle.namelist():
+            return verified_wheel_tree(artifact, digest, bundle)
         source = bundle.read("__main__.py")
     launcher = {"__name__": "_orch_release_loader", "__file__": str(artifact)}
     exec(compile(source, str(artifact) + "/__main__.py", "exec"), launcher)
@@ -49,6 +110,8 @@ def release_tree(prefix=RELEASE_PREFIX, cache=RELEASE_CACHE, *, expected=None):
     if (tree != cache / digest or tree.is_symlink()
             or hashlib.sha256(artifact.read_bytes()).hexdigest() != digest):
         raise RuntimeError("Orch release changed during materialisation")
+    os.environ["ORCH_RUNNING_DIGEST"] = digest
+    os.environ["ORCH_RUNNING_ARTIFACT"] = str(artifact)
     return tree
 
 

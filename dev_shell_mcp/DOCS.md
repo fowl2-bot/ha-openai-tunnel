@@ -188,7 +188,15 @@ Both the CLI and web use the explicit, uv-managed Python environment in
 `/data/home/.local/share/orch-runtime/cpython-3.12.16-waitress-3.0.2`.
 As the devshell user, run `provision-orch-runtime.sh` explicitly before enabling
 the web worker; this is a provisioning step, not part of service startup.
-Install `orch-cli.sh` as `/data/home/.local/bin/orch` at the same time.
+Install `orch-cli.sh` as `/data/home/.local/bin/orch` at the same time. For wheel releases, deploy this Dev Shell
+version and update that wrapper **before** activating the wheel. The unchanged
+selector `current -> releases/<digest>/orch` points to verified wheel bytes;
+`wheel-ready.json` and `venv/` are created by Orch's release installer. The
+CLI and web worker pin the selected interpreter, verify artifact and receipt
+identity, and do not rescan the installed tree per call. The installer performs
+full environment verification on activation or rollback. Legacy ZIP releases
+continue using the pinned legacy runtime. Do not remove that runtime while
+ZIP rollback remains supported. No Supervisor trust-boundary changes.
 Both launchers bind to the selected digest and reject corrupt artifacts. The
 release directory and interpreter are owned by the devshell account; processes
 with that same UID are trusted, not isolated from each other.

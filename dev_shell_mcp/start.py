@@ -391,7 +391,7 @@ class OrchWebSupervisor:
     def tick(self, now: float) -> None:
         if not self.enabled:
             return
-        from orch_web_runtime import active_release_id, ORCH_PYTHON
+        from orch_web_runtime import active_release_id, release_interpreter
         try:
             selected = active_release_id()
         except (OSError, ValueError):
@@ -416,8 +416,9 @@ class OrchWebSupervisor:
             log("Orch Web: no valid activated release; retry scheduled")
             return
         try:
+            interpreter = release_interpreter(selected)
             self.process = subprocess.Popen(
-                ["/usr/sbin/gosu", "devshell", ORCH_PYTHON, "-E", "-B",
+                ["/usr/sbin/gosu", "devshell", interpreter, "-I", "-B",
                  "/usr/local/bin/orch_web_runtime.py"],
                 cwd="/", env={**self.env, "ORCH_WEB_RELEASE": selected}, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -425,7 +426,7 @@ class OrchWebSupervisor:
             )
             self.release_id = selected
             log("Orch Web started")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             log(f"Orch Web launch failed ({type(exc).__name__}); retry scheduled")
 
     def stop(self) -> None:

@@ -1,6 +1,7 @@
 import unittest
 import zipfile
 import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -146,6 +147,54 @@ class WebRuntimeTests(unittest.TestCase):
                 runtime.release_tree(prefix, prefix / "cache")
             with self.assertRaisesRegex(RuntimeError, "activation changed"):
                 runtime.release_tree(prefix, prefix / "cache", expected="b" * 64)
+
+    def test_wheel_selector_receipt_and_interpreter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            archive = prefix / "candidate"
+            sha = "b" * 40
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("orch/_release/SOURCE_SHA", sha + "\n")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.selected.return_value = digest
+            directory = prefix / "releases" / digest
+            directory.mkdir(parents=True)
+            artifact = directory / "orch"
+            archive.rename(artifact)
+            venv = directory / "venv"
+            source = venv / "lib/python3.12/site-packages/orch/_release/SOURCE_SHA"
+            source.parent.mkdir(parents=True)
+            source.write_text(sha + "\n")
+            source.chmod(0o400)
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                runtime.release_tree(prefix, prefix / "cache")
+            marker = directory / "wheel-ready.json"
+            marker.write_text(json.dumps({"digest": digest, "source": sha, "format": 1, "environment": "c" * 64}))
+            marker.chmod(0o400)
+            venv.chmod(0o500)
+            self.addCleanup(lambda: venv.chmod(0o700) if venv.exists() else None)
+            self.assertEqual(runtime.release_interpreter(digest, prefix), str(venv / "bin/python"))
+            with self.assertRaisesRegex(RuntimeError, "interpreter mismatch"):
+                runtime.release_tree(prefix, prefix / "cache")
+            with patch.object(runtime.sys, "prefix", str(venv)), patch.dict(os.environ):
+                self.assertEqual(runtime.release_tree(prefix, prefix / "cache"), venv / "lib/python3.12/site-packages")
+                self.assertEqual(os.environ["ORCH_RUNNING_DIGEST"], digest)
+                self.assertEqual(os.environ["ORCH_RUNNING_ARTIFACT"], str(artifact))
+                marker.chmod(0o600)
+                marker.write_text(json.dumps({"digest": "d" * 64, "source": sha, "format": 1, "environment": "c" * 64}))
+                marker.chmod(0o400)
+                with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+                    runtime.release_tree(prefix, prefix / "cache")
+            venv.chmod(0o700)
+
+    def test_supervisor_uses_wheel_interpreter(self):
+        worker = start.OrchWebSupervisor({"ORCH_WEB_AUTOSTART":"true"}, {})
+        with patch.object(runtime, "release_interpreter", return_value="/verified/venv/bin/python") as select, patch.object(start.subprocess, "Popen") as spawn:
+            worker.tick(0)
+            select.assert_called_once_with("a" * 64)
+            self.assertIn("/verified/venv/bin/python", spawn.call_args.args[0])
+            self.assertIn("-I", spawn.call_args.args[0])
+            self.assertEqual(spawn.call_args.kwargs["env"]["ORCH_WEB_RELEASE"], "a" * 64)
 
     def test_materialiser_must_return_selected_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

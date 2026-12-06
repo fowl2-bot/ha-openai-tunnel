@@ -17,9 +17,17 @@ artifact="$prefix/$target"
 [ -f "$artifact" ] && [ ! -L "$artifact" ] || {
     echo "Invalid Orch release artifact" >&2; exit 1;
 }
+# Bind execution to the selected release, not the mutable current symlink.
+directory=${artifact%/orch}
+if [ -e "$directory/wheel-ready.json" ] || [ -L "$directory/wheel-ready.json" ]; then
+    [ ! -L "$directory" ] && [ ! -L "$directory/venv" ] && [ -x "$directory/venv/bin/python" ] || {
+        echo "Invalid Orch wheel environment" >&2; exit 1;
+    }
+    # This host-owned helper ships with Dev Shell, not the selected artifact.
+    exec "$directory/venv/bin/python" -I -B -c 'import runpy,sys; m=runpy.run_path("/usr/local/bin/orch_web_runtime.py"); raise SystemExit(m["run_wheel_cli"](sys.argv[1],sys.argv[2],sys.argv[3:]))' "$artifact" "$digest" "$@"
+fi
 actual=$(sha256sum "$artifact")
 [ "${actual%% *}" = "$digest" ] || {
     echo "Orch release digest mismatch" >&2; exit 1;
 }
-# Bind execution to the selected release, not the mutable current symlink.
 exec /data/home/.local/share/orch-runtime/cpython-3.12.16-waitress-3.0.2/bin/python -E -B "$artifact" "$@"
