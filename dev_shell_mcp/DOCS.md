@@ -61,7 +61,7 @@ When a change is made through another MCP tool (rather than a subprocess), run `
 
 ## Scope and limitations
 
-- Base toolchain: Bash, Git, GitHub CLI, uv/uvx, curl, SSH client, jq, native C/C++ compiler/linker, make, patch, pkg-config, ripgrep, fd-find, procps, lsof, iproute2, dnsutils, rsync, zip/unzip, zstd, file, sqlite3.
+- Base toolchain: Bash, Git, GitHub CLI, uv/uvx, curl, SSH client, jq, native C/C++ compiler/linker, make, patch, pkg-config, native OpenSSL headers and link libraries via `libssl-dev` (see below), ripgrep, fd-find, procps, lsof, iproute2, dnsutils, rsync, zip/unzip, zstd, file, sqlite3.
 - Image Python runtime: managed Python 3.14.10 and locked relay-shell/waitress dependencies are baked under `/opt/devshell`; no system `python`/`python3`/`pip` is installed on ordinary PATH.
 - Use explicit managed runtimes: `/opt/devshell/venv/bin/python` for image-internal scripts, and `uv run --python ...` / `uv tool ...` for user workflows. Do not rely on ambient `python3`.
 - No Docker socket or Docker-in-Docker; build and test container images through GitHub Actions.
@@ -83,6 +83,46 @@ toolchain updates. Pin project-specific versions/targets in their repos.
 Native GNU builds use the image's C toolchain; dependencies requiring
 additional system libraries must be provisioned separately. Rustup itself
 is not baked into the image, so Rust updates do not require an app rebuild.
+
+### Native OpenSSL build dependencies
+
+The image bakes Debian trixie `libssl-dev` alongside the existing
+`pkg-config` and `build-essential`, so native builds that need OpenSSL
+headers and link libraries (for example Rust `openssl-sys` crates) work
+inside Dev Shell without host provisioning. The image asserts this at
+build time for both amd64 and aarch64, and the amd64 smoke test
+(`dev_shell_mcp/smoke-test.sh`) repeats it.
+
+- **Image vs host:** these dependencies live in the image only. A host that
+  merely ships the runtime library `/usr/lib/x86_64-linux-gnu/libssl.so.3`
+  (as DawnHA does) is *not* build-ready: `pkg-config --modversion openssl`
+  fails without the matching `openssl.pc` and headers from `libssl-dev`.
+- **Cross-target builds:** when building for a different architecture
+  (for example aarch64 through CI buildx), dependency resolution happens in
+  the target container, not on the build host. Do not install or symlink
+  host libraries for a cross build.
+- **Preflight** (run in the exact environment that will execute the build):
+  run `scripts/preflight` style checks manually with:
+
+  ```sh
+  pkg-config --exists openssl \
+    && printf 'openssl %s\n' "$(pkg-config --modversion openssl)" \
+    && printf '#include <openssl/ssl.h>\nint main(void) { return (int) (OpenSSL_version_num() == 0); }\n' \
+       | cc -x c - $(pkg-config --cflags --libs openssl) -o /tmp/openssl-preflight \
+    && /tmp/openssl-preflight && rm -f /tmp/openssl-preflight && echo PREFLIGHT_OK
+  ```
+
+  Exit 0 with `PREFLIGHT_OK` means headers, pkg-config metadata and the
+  linker are all usable. A failing `pkg-config --exists openssl` on a
+  shared host is a missing `libssl-dev` (Debian/Ubuntu) or
+  `openssl-devel` (Fedora/RHEL) package, not an image defect.
+- **jLap build container alternative:** for image or native builds outside
+  Dev Shell, use the disposable jLap build container (rootless podman on
+  the jLap host, acquired as `host:jlap-build` / run under
+  `laptop-runner:disposable-rootless-pod` via Orch supervised exec) with an
+  isolated scratch context. Do not install packages on the jLap host
+  itself; the host intentionally has no toolchain and no sudo usage.
+  CI (GitHub Actions) remains the primary build route.
 
 ### Upstream pins
 

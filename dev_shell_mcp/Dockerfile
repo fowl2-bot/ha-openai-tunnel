@@ -27,6 +27,7 @@ RUN apt-get update \
        iproute2 \
        jq \
        lsof \
+       libssl-dev \
        openssh-client \
        patch \
        pkg-config \
@@ -42,6 +43,17 @@ RUN apt-get update \
        zstd \
     && rm -rf /var/lib/apt/lists/* \
     && if command -v fdfind >/dev/null && ! command -v fd >/dev/null; then ln -s /usr/bin/fdfind /usr/local/bin/fd; fi
+
+# Native OpenSSL build dependencies must be discoverable via pkg-config and
+# usable by cc at link time. Checked here so the assertion also covers
+# cross-target (aarch64) builds, which run no post-build smoke test.
+RUN set -eu; \
+    pkg-config --exists openssl; \
+    printf 'openssl %s\n' "$(pkg-config --modversion openssl)"; \
+    printf '#include <openssl/ssl.h>\nint main(void) { return (int) (OpenSSL_version_num() == 0); }\n' \
+      | cc -x c - $(pkg-config --cflags --libs openssl) -o /tmp/devshell-openssl-smoke; \
+    /tmp/devshell-openssl-smoke; \
+    rm -f /tmp/devshell-openssl-smoke
 
 # Pinned GitHub CLI release, checksum-verified.
 ARG GH_VERSION=2.106.0

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.13 - 2026-12-06
+
+- Bake Debian trixie `libssl-dev` in the Dev Shell image so native OpenSSL builds (for example Rust `openssl-sys` crates) resolve headers and link libraries via pkg-config without host provisioning.
+- Assert OpenSSL pkg-config discovery plus a compile-and-link smoke check in the Dockerfile (covers cross-target aarch64 builds) and in the amd64 smoke test.
+- Document host-vs-cross-target dependency expectations, an exact native-build preflight command, and the disposable jLap build container alternative in `dev_shell_mcp/DOCS.md`.
+
 ## 0.1.12 - 2026-12-06
 
 - Support verified versioned Orch wheel environments in the CLI and web supervisor. Preserve legacy ZIP release selection and rollback.

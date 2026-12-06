@@ -24,6 +24,15 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   printf "int main(void) { return 0; }\n" | cc -x c - -o /tmp/devshell-native-smoke
   /tmp/devshell-native-smoke
 
+  # Native OpenSSL build dependencies: pkg-config discovery plus a
+  # compile-and-link of a trivial program against OpenSSL headers and libs.
+  pkg-config --exists openssl
+  pkg-config --modversion openssl
+  printf "#include <openssl/ssl.h>\nint main(void) { return (int) (OpenSSL_version_num() == 0); }\n" \
+    | cc -x c - $(pkg-config --cflags --libs openssl) -o /tmp/devshell-openssl-smoke
+  /tmp/devshell-openssl-smoke
+  rm -f /tmp/devshell-openssl-smoke
+
   # No system/global Python or pip on ordinary PATH.
   for cmd in python python3 pip pip3; do
     if command -v "$cmd" >/dev/null 2>&1; then
