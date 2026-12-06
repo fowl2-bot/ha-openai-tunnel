@@ -12,6 +12,7 @@ docker run --rm --entrypoint /bin/bash "$IMAGE_TAG" -euc '
   command -v tunnel-client
   command -v cron
   command -v flock
+  command -v awk
   test -x /usr/sbin/cron
   test -x /usr/local/bin/cron-job-run
   command -v uv
@@ -168,6 +169,25 @@ for marker in SECRET-API-MARKER-649 SECRET-SUPERVISOR-MARKER-649 SECRET-GH-MARKE
 done
 docker exec "$cron_cid" grep -q "LOGNAME=devshell" /data/cron/log/env-probe.log
 docker exec "$cron_cid" grep -q "PATH=/opt/devshell/bin:" /data/cron/log/env-probe.log
+
+# % in a command is escaped in the installed spool crontab (cron(5) treats
+# an unescaped % as a newline/stdin separator).
+docker exec "$cron_cid" /usr/sbin/gosu devshell sh -c \
+  'printf "%s\n" "# cron-name: pct-probe" "* * * * * date +%s" >> /data/cron/jobs.crontab'
+for _ in $(seq 1 10); do
+  if docker exec "$cron_cid" sh -c 'crontab -u devshell -l | grep -q "cron-job-run .pct-probe."' 2>/dev/null; then break; fi
+  sleep 1
+done
+docker exec "$cron_cid" crontab -u devshell -l | grep "cron-job-run 'pct-probe'" | grep -q "date +%\\\\s"
+
+# The per-run log bound is effective inside the image: a 1 MiB chatty run
+# against the default 256 KiB cap stays within it, is announced, and still
+# records the exit status.
+docker exec "$cron_cid" /usr/sbin/gosu devshell /usr/local/bin/cron-job-run \
+  bound-probe /bin/sh -c 'dd if=/dev/zero bs=1024 count=1024 2>/dev/null'
+docker exec "$cron_cid" sh -c '[ "$(wc -c < /data/cron/log/bound-probe.log)" -le 262144 ]'
+docker exec "$cron_cid" grep -q "output truncated" /data/cron/log/bound-probe.log
+docker exec "$cron_cid" grep -q "] exit 0" /data/cron/log/bound-probe.log
 
 # Permissions: root-owned managed tree, devshell-writable jobs file, and a
 # mode 600 crontab group crontab in the spool.

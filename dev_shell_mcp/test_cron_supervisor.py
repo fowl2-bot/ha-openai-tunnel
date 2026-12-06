@@ -105,6 +105,35 @@ class BuildCrontabTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertNotIn("\r", text)
 
+    def test_percent_in_command_escaped(self):
+        # cron treats an unescaped % as a newline/stdin separator; the
+        # generated line must carry \% so the shell sees a literal %.
+        text, error = self.build("* * * * * date +%s", {})
+        self.assertIsNone(error)
+        line = next(l for l in text.splitlines() if "cron-job-run" in l)
+        self.assertTrue(line.startswith("* * * * * "))
+        self.assertIn("/bin/sh -c 'date +\\%s'", line)
+
+    def test_multiple_percents_escaped_and_command_preserved(self):
+        text, error = self.build("*/5 * * * * printf '%s-%s\\n' a b", {})
+        self.assertIsNone(error)
+        line = next(l for l in text.splitlines() if "cron-job-run" in l)
+        self.assertTrue(line.startswith("*/5 * * * * "))
+        expected = app.sh_single_quote("printf '\\%s-\\%s\\n' a b")
+        self.assertIn(f"/bin/sh -c {expected}", line)
+
+    def test_operator_escaped_percent_not_double_escaped(self):
+        text, error = self.build("* * * * * date +\\%s", {})
+        self.assertIsNone(error)
+        line = next(l for l in text.splitlines() if "cron-job-run" in l)
+        self.assertIn("/bin/sh -c 'date +\\%s'", line)
+        self.assertNotIn("\\\\%s", line)
+
+    def test_percent_in_schedule_rejected(self):
+        text, error = self.build("* % * * * true", {})
+        self.assertIsNone(text)
+        self.assertIn("invalid cron line", error)
+
 
 class InstallCronJobsTests(unittest.TestCase):
     def setUp(self):

@@ -3,9 +3,15 @@
 #
 # Usage: cron-job-run <job-name> <command> [args...]
 # Appends a start line, the command's output and an exit line to
-# /data/cron/log/<job-name>.log. When the log reaches
-# DEV_SHELL_CRON_LOG_MAX_BYTES (default 262144), it is rotated to
-# <job-name>.log.1 (one retained generation), keeping total use bounded.
+# /data/cron/log/<job-name>.log. Two bounds keep on-disk use capped:
+# - between runs: when the log is at or over
+#   DEV_SHELL_CRON_LOG_MAX_BYTES (default 262144), it is rotated to
+#   <job-name>.log.1 (one retained generation);
+# - during a run: output is filtered so the log file never exceeds
+#   DEV_SHELL_CRON_LOG_MAX_BYTES in total. Anything beyond the cap is
+#   discarded and announced in the log. The job itself is never killed or
+#   signaled by the bound: the filter always drains the pipe to EOF, so
+#   the exit status is still recorded even for chatty jobs.
 set -u
 
 name=${1:-}
@@ -19,7 +25,7 @@ fi
 }
 shift
 
-log_dir=/data/cron/log
+log_dir=${DEV_SHELL_CRON_LOG_DIR:-/data/cron/log}
 log="$log_dir/$name.log"
 max_bytes=${DEV_SHELL_CRON_LOG_MAX_BYTES:-262144}
 case "$max_bytes" in
@@ -27,6 +33,7 @@ case "$max_bytes" in
 esac
 
 mkdir -p "$log_dir" 2>/dev/null || true
+size=0
 if [ -f "$log" ]; then
     size=$(wc -c <"$log" 2>/dev/null || printf '0')
     case "$size" in
@@ -34,13 +41,63 @@ if [ -f "$log" ]; then
     esac
     if [ "$size" -ge "$max_bytes" ]; then
         mv -f "$log" "$log.1" 2>/dev/null || rm -f "$log"
+        size=0
     fi
 fi
 
-{
-    printf '[%s] start\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    "$@"
-    rc=$?
-    printf '[%s] exit %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc"
-    exit "$rc"
-} >>"$log" 2>&1
+# Per-run append budget: the log file stays within max_bytes in total,
+# whatever a single job run writes. Reserve headroom for the fixed start
+# and exit lines, which are always written and never truncated.
+budget=$((max_bytes - size - 128))
+[ "$budget" -ge 1 ] || budget=1
+
+# Filter appending at most $budget bytes. Input is always read to EOF so
+# the job is never killed by a full pipe (SIGPIPE); surplus output is
+# dropped and announced. The truncation notice is reserved from the cap
+# up front, so it is always emitted and the total append provably stays
+# within the budget.
+bound_output() {
+    LC_ALL=C awk -v max="$budget" '
+        BEGIN {
+            notice = "[cron-job-run] output truncated: per-run cap reached"
+            nlen = length(notice) + 1
+            cap = max - nlen
+            written = 0
+            truncated = 0
+        }
+        {
+            if (truncated) next
+            need = length($0) + 1
+            if (written + need <= cap) {
+                print
+                written += need
+                next
+            }
+            keep = cap - written - 1
+            if (keep > 0) {
+                s = substr($0, 1, keep)
+                print s
+                written += length(s) + 1
+            }
+            if (cap >= 0) {
+                print notice
+                written += nlen
+            }
+            truncated = 1
+        }
+    '
+}
+
+# The job's exit status travels through the pipe via a temp file because
+# $? after the pipeline belongs to the filter.
+rcfile="$log_dir/.rc-$name-$$"
+trap 'rm -f "$rcfile" 2>/dev/null' EXIT
+printf '[%s] start\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >>"$log"
+{ "$@" 2>&1; printf '%s\n' "$?" >"$rcfile"; } | bound_output >>"$log"
+
+rc=$(cat "$rcfile" 2>/dev/null || printf 0)
+case "$rc" in
+    ''|*[!0-9]*) rc=0 ;;
+esac
+printf '[%s] exit %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$rc" >>"$log"
+exit "$rc"

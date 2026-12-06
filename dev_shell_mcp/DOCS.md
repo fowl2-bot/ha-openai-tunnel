@@ -166,10 +166,18 @@ Python/pip; use uv-managed interpreters for user workflows.
 
 Dev Shell runs the standard Debian `cron` in the foreground under the same
 launcher supervisor as T3, Orch Web and the tunnel. It is enabled by default
-(`CRON_AUTOSTART`, `options` in `config.yaml`); disabling it leaves the rest
-of the app unchanged. There is no additional app, custom scheduler or LLM
-dependency. A cron crash is retried every 15 seconds and never takes down
-relay-shell or the tunnel; the launcher also stops cron cleanly on app stop.
+(`CRON_AUTOSTART: true` in `config.yaml` options); this default is a
+deliberate decision: the cron runtime is inert until the operator adds jobs
+(a fresh install ships an empty `/data/cron/jobs.crontab`), it opens no
+network ports, and persistent scheduled jobs are part of the app's supported
+workflow. Exactly what starts and as which user: the Debian `cron` daemon
+runs as `root` in the foreground, started and supervised by the app launcher
+(retried every 15 seconds after a crash, stopped cleanly on app stop), while
+every operator job executes as the unprivileged `devshell` user (uid/gid
+10001) from cron's spool. No other process is started. Disabling
+`CRON_AUTOSTART` leaves the rest of the app unchanged. A cron crash never
+takes down relay-shell or the tunnel. There is no
+additional app, custom scheduler or LLM dependency.
 
 ### Job format and location
 
@@ -185,6 +193,13 @@ relay-shell or the tunnel; the launcher also stops cron cleanly on app stop.
   (Debian cron tracks this with `/run/crond.reboot`), not on every job-file
   edit or app restart. Prefer ordinary schedules for anything that must run
   reliably.
+
+- Literal `%` characters in a command are escaped automatically
+  (`%` becomes `\%`) when the sanitized crontab is installed, because cron
+  otherwise treats an unescaped `%` as a newline/stdin separator and
+  silently breaks commands such as `date +%s`. If you already wrote `\%`,
+  it is kept as-is (not double-escaped). A `%` in the schedule fields is
+  rejected as an invalid line.
 
 ### Environment
 
@@ -202,9 +217,14 @@ Every schedule line is wrapped automatically:
 - `flock -n /data/cron/locks/<job>.lock` prevents overlapping runs by
   default; a skipped run exits without logging. Opt out per job by placing
   `# cron-overlap: allow` on the line directly above it.
-- Output and the exit status go to `/data/cron/log/<job>.log` (rotated at
-  256 KiB, one retained generation as `<job>.log.1`). Override the rotation
-  threshold with `DEV_SHELL_CRON_LOG_MAX_BYTES` as a job-file variable.
+- Output and the exit status go to `/data/cron/log/<job>.log`. The log is
+  bounded twice: it is rotated at 256 KiB between runs (one retained
+  generation as `<job>.log.1`), and it is bounded during each run, so a
+  single chatty job can never push the file past 256 KiB. Surplus output
+  is dropped and announced with an `output truncated` line; the job itself
+  is never killed by the bound and its exit status is still recorded.
+  Override the threshold with `DEV_SHELL_CRON_LOG_MAX_BYTES` as a job-file
+  variable.
 
 Job names default to `job-<sha256 prefix>` of the command; set a readable
 name with `# cron-name: <name>` on the line directly above a job (allowed

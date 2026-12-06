@@ -163,7 +163,17 @@ def build_crontab(raw: str, environ: dict[str, str]) -> tuple[str | None, str | 
             schedule, command_tokens, expected = " ".join(fields[:5]), fields[5:], 6
         if len(fields) < expected or not command_tokens:
             return None, f"invalid cron line: {stripped!r}"
+        if "%" in schedule:
+            # A literal % can never appear in schedule fields (cron treats it
+            # as command text), so such a line would corrupt the crontab.
+            return None, f"invalid cron line: {stripped!r}"
         command = " ".join(command_tokens)
+        # cron(5): an unescaped % in the command ends the command and feeds
+        # the remainder to the job as stdin, silently breaking jobs such as
+        # `date +%s`. Normalize operator-written \% escapes first, then
+        # escape every % so cron passes a literal % to the shell. Schedule
+        # fields are handled above and are never rewritten.
+        command = re.sub(r"\\%", "%", command).replace("%", "\\%")
         base = job_name or "job-" + hashlib.sha256(command.encode("utf-8")).hexdigest()[:10]
         seen = used_names.get(base, 0)
         name = base if seen == 0 else f"{base}-{seen + 1}"
