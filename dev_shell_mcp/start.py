@@ -946,19 +946,41 @@ def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
     return 0
 
 
+def _signal_group(process: subprocess.Popen[bytes], sig: int) -> None:
+    """Signal a child's process group; never raise out of terminate().
+
+    Children are started with start_new_session=True, so the child pid is also
+    its process group id. The final sweep after a clean leader exit may target
+    a reaped pid. That group id stays reserved while any member is alive, so
+    an empty group only yields ProcessLookupError. ProcessLookupError means the
+    group is already gone. Other OSError subclasses are logged and the stop
+    continues.
+    """
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+    except OSError as exc:
+        log(f"process group signal {signal_name(sig)} failed ({type(exc).__name__})")
+
+
 def terminate(children: list[subprocess.Popen[bytes]]) -> None:
-    for process in children:
-        if process.poll() is None:
-            process.terminate()
-    for process in children:
+    tracked = [process for process in children if process.poll() is None]
+    for process in tracked:
+        _signal_group(process, signal.SIGTERM)
+    for process in tracked:
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            process.kill()
+            _signal_group(process, signal.SIGKILL)
             try:
                 process.wait(timeout=POST_KILL_WAIT_SECONDS)
             except subprocess.TimeoutExpired:
                 log("process did not exit after SIGKILL; abandoning it")
+            continue
+        # The leader exited on SIGTERM, but descendants may have ignored it.
+        # Sweep the group once; an empty group is ProcessLookupError (ignored).
+        _signal_group(process, signal.SIGKILL)
 
 
 class T3Supervisor:
@@ -1312,9 +1334,11 @@ class TunnelSupervisor:
             return
         self.retry_at = now + TUNNEL_RETRY_SECONDS
         try:
+            # Own session/process group so stop() can signal tunnel-client and
+            # any descendants without touching the launcher's group.
             self.process = subprocess.Popen(
                 ["gosu", "tunnel", "/usr/local/bin/tunnel-client", "run"],
-                env=self.env, cwd="/",
+                env=self.env, cwd="/", start_new_session=True,
             )
             log("starting outbound MCP tunnel")
         except OSError as exc:

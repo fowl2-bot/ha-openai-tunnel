@@ -370,5 +370,140 @@ class ShutdownBudgetTests(unittest.TestCase):
         self.assertLess(worst, ha_timeout, "shutdown budget no longer fits the HA stop timeout")
 
 
+def _pid_gone(pid, timeout=5.0):
+    """Poll until pid is dead; SIGKILL delivery is asynchronous."""
+    import time
+    deadline = time.monotonic() + timeout
+    while _pid_alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def _pid_alive(pid):
+    """True while pid runs. A zombie (exited, not yet reaped) counts as dead."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            state = fh.read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return True
+    return state != "Z"
+
+
+class GroupStopTests(unittest.TestCase):
+    """Real-subprocess checks that tunnel/web stop signals the whole process group."""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.pidfile = Path(self._tmp.name) / "grandchild.pid"
+        self.spawned = []
+
+    def tearDown(self):
+        for proc in self.spawned:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, 9)
+                except OSError:
+                    pass
+                proc.wait(timeout=5)
+        self._tmp.cleanup()
+
+    def spawn_tree(self, script):
+        """Start a session-leading sh tree; return (leader, grandchild_pid)."""
+        import time
+        script = script.replace("PIDFILE", str(self.pidfile))
+        leader = subprocess.Popen(
+            ["sh", "-c", script], start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.spawned.append(leader)
+        deadline = time.monotonic() + 5
+        while not self.pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.pidfile.exists(), "grandchild did not start")
+        grandchild = int(self.pidfile.read_text().strip())
+        self.assertEqual(os.getpgid(grandchild), leader.pid)
+        return leader, grandchild
+
+    def test_tunnel_tick_starts_child_in_its_own_session(self):
+        tunnel = START.TunnelSupervisor({})
+        with mock.patch.object(START.subprocess, "Popen") as popen, mock.patch.object(START, "log"):
+            popen.return_value = mock.Mock(pid=4444)
+            tunnel.tick(0.0)
+        self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
+
+    def test_tunnel_stop_leaves_no_grandchild_when_descendant_exits_on_term(self):
+        # The grandchild dies from the group SIGTERM; no escalation is needed.
+        leader, grandchild = self.spawn_tree("sleep 60 & echo $! > PIDFILE; wait")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        with mock.patch.object(START, "log"):
+            tunnel.stop()
+        self.assertIsNone(tunnel.process)
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_tunnel_stop_sweeps_grandchild_that_ignores_term(self):
+        # The leader exits on SIGTERM, but the grandchild ignores it. Only the
+        # post-exit group sweep can reap it.
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        with mock.patch.object(START, "log"):
+            tunnel.stop()
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_tunnel_leader_ignoring_sigterm_is_group_killed_within_bound(self):
+        import time
+        leader, grandchild = self.spawn_tree(
+            "trap '' TERM; sleep 60 & echo $! > PIDFILE; while :; do sleep 0.1; done")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        started = time.monotonic()
+        with mock.patch.object(START, "log"):
+            tunnel.stop()
+        elapsed = time.monotonic() - started
+        # Tunnel stop budget: 5s grace plus POST_KILL_WAIT_SECONDS.
+        self.assertLess(elapsed, 5 + START.POST_KILL_WAIT_SECONDS)
+        self.assertGreaterEqual(elapsed, 4.5)
+        self.assertEqual(leader.returncode, -9)
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_web_leader_ignoring_sigterm_is_group_killed_within_bound(self):
+        import time
+        leader, grandchild = self.spawn_tree(
+            "trap '' TERM; sleep 60 & echo $! > PIDFILE; while :; do sleep 0.1; done")
+        web = START.OrchWebSupervisor({"ORCH_WEB_AUTOSTART": "true"}, {})
+        web.process = leader
+        started = time.monotonic()
+        with mock.patch.object(START, "log"):
+            web.stop()
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 5 + START.POST_KILL_WAIT_SECONDS)
+        self.assertEqual(leader.returncode, -9)
+        self.assertIsNone(web.process)
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_group_gone_or_unsignalable_does_not_raise(self):
+        proc = mock.Mock(pid=4343)
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        with mock.patch.object(START.os, "killpg", side_effect=ProcessLookupError) as killpg:
+            START.terminate([proc])  # group vanished before SIGTERM
+        self.assertEqual(killpg.call_count, 2)
+        with mock.patch.object(START.os, "killpg", side_effect=PermissionError("denied")), \
+             mock.patch.object(START, "log") as log:
+            START.terminate([proc])
+        self.assertTrue(any("PermissionError" in str(c) for c in log.call_args_list))
+
+
 if __name__ == "__main__":
     unittest.main()
