@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import unittest
 from unittest import mock
 
@@ -289,6 +290,84 @@ class MainCleanupTests(unittest.TestCase):
                 start.main()
         self.assertIn("tunnel", stopped)
         term.assert_called()
+
+
+class ShutdownBudgetTests(unittest.TestCase):
+    """Worst-case launcher stop must fit the 120s HA add-on stop timeout.
+
+    Each supervisor's real stop() runs against a process that ignores TERM and
+    KILL and never exits. Every wait() must carry a timeout; the recorded
+    timeouts are the bounded waits on the shutdown path, so an unbounded wait
+    or a longer grace period fails these tests.
+    """
+
+    class HungProcess:
+        def __init__(self, pid, waits):
+            self.pid = pid
+            self.returncode = None
+            self._waits = waits
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            if timeout is None:
+                raise AssertionError("unbounded wait on the shutdown path")
+            self._waits.append(timeout)
+            raise subprocess.TimeoutExpired("hung", timeout)
+
+    def stop_waits_in_finally_order(self):
+        """Stop each child in main()'s finally order and return waits per stage."""
+        opts = {"T3_AUTOSTART": "true", "ORCH_WEB_AUTOSTART": "true"}
+        waits = []
+        tunnel = START.TunnelSupervisor({})
+        web = START.OrchWebSupervisor(opts, {})
+        t3 = START.T3Supervisor(opts, {})
+        cron = START.CronSupervisor(opts, {})
+        relay = START.RelayShellSupervisor({})
+        for sup in (tunnel, web, t3, cron, relay):
+            sup.process = self.HungProcess(4242, waits)
+        relay.ready = True
+        stages = {}
+        with mock.patch.object(START.os, "killpg"), \
+             mock.patch.object(START, "append_relay_event"), \
+             mock.patch.object(START, "log"):
+            for name, sup in (("tunnel", tunnel), ("web", web), ("t3", t3),
+                              ("cron", cron), ("relay", relay)):
+                waits.clear()
+                sup.stop()
+                stages[name] = list(waits)
+            waits.clear()
+            START.terminate([])  # main()'s children list is empty
+            stages["children"] = list(waits)
+        return stages
+
+    def test_stop_waits_are_all_bounded_and_match_constants(self):
+        stages = self.stop_waits_in_finally_order()
+        self.assertEqual(stages["tunnel"], [5, START.POST_KILL_WAIT_SECONDS])
+        self.assertEqual(stages["web"], [5, START.POST_KILL_WAIT_SECONDS])
+        self.assertEqual(stages["t3"], [START.T3_SHUTDOWN_SECONDS, START.T3_SIGKILL_WAIT_SECONDS])
+        self.assertEqual(stages["cron"], [5, START.POST_KILL_WAIT_SECONDS])
+        self.assertEqual(stages["relay"],
+                         [START.RELAY_STOP_GRACE_SECONDS + 5, START.POST_KILL_WAIT_SECONDS])
+        self.assertEqual(stages["children"], [])
+
+    def test_sequential_worst_case_fits_ha_stop_timeout(self):
+        import yaml
+        config = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text())
+        ha_timeout = config["timeout"]
+        self.assertEqual(ha_timeout, 120)
+        stages = self.stop_waits_in_finally_order()
+        # 0.5s is the main-loop sleep before the stop path starts.
+        worst = sum(sum(waits) for waits in stages.values()) + 0.5
+        self.assertEqual(sum(sum(waits) for waits in stages.values()), 115)
+        self.assertLess(worst, ha_timeout, "shutdown budget no longer fits the HA stop timeout")
 
 
 if __name__ == "__main__":

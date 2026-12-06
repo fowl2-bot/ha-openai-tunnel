@@ -366,3 +366,43 @@ class WebRuntimeTests(unittest.TestCase):
                 body = b"".join(app({"REQUEST_METHOD": "GET", "PATH_INFO": "/", **env}, lambda s, h: status.append(s)))
                 self.assertEqual(status, [expected])
                 self.assertNotIn(prefix.encode(), body)
+
+
+class DownloadDoesNotRestartT3Tests(unittest.TestCase):
+    """Download and integrity work never restarts T3.
+
+    T3 restarts only after its process exits or an operator sets the
+    maintenance marker. Release download and integrity checks write or verify
+    files under the release prefix and never move the activation link, so
+    they must leave the running T3 process and the activated release unchanged.
+    """
+
+    def test_download_and_integrity_failure_do_not_restart_t3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "orch-releases"
+            active = "a" * 64
+            (prefix / "releases" / active).mkdir(parents=True)
+            (prefix / "releases" / active / "orch").write_bytes(b"activated-but-corrupt")
+            (prefix / "current").symlink_to(f"releases/{active}/orch")
+            proc = MagicMock(pid=4242)
+            proc.poll.return_value = None
+            with patch.object(start, "T3_STOP_FILE", root / "absent-stop"), \
+                 patch.object(start.subprocess, "Popen", return_value=proc) as spawn, \
+                 patch.object(start.os, "killpg") as killpg:
+                t3 = start.T3Supervisor({"T3_AUTOSTART": "true"}, {})
+                t3.tick(0)
+                self.assertEqual(spawn.call_count, 1)
+                # Integrity failure on the activated release is observed...
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    runtime.release_tree(prefix, root / "cache")
+                # ...and a new release is downloaded without activating it.
+                downloaded = "b" * 64
+                (prefix / "releases" / downloaded).mkdir()
+                (prefix / "releases" / downloaded / "orch").write_bytes(b"downloaded")
+                for now in (1, 2, 3):
+                    t3.tick(now)
+                self.assertEqual(spawn.call_count, 1)
+                self.assertIs(t3.process, proc)
+                killpg.assert_not_called()
+                self.assertEqual(runtime.active_release_id(prefix), active)

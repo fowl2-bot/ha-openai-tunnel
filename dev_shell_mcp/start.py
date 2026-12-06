@@ -27,6 +27,13 @@ T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
 T3_SHUTDOWN_SECONDS = 60
 T3_SIGKILL_WAIT_SECONDS = 5
+# Bound for the reap after SIGKILL in terminate(), CronSupervisor.stop() and
+# RelayShellSupervisor.stop(). A process that is still alive after this wait is
+# abandoned (logged) so launcher shutdown cannot block forever.
+# Worst-case launcher stop budget, in finally order (tunnel, web, T3, cron,
+# relay, children), is 2*(5+5) + (60+5) + (5+5) + (15+5) = 115s, plus up to a
+# 0.5s main-loop tick. The HA add-on stop timeout in config.yaml is 120s.
+POST_KILL_WAIT_SECONDS = 5
 T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
 # Only a root-owned maintenance marker is honoured. A non-root marker is
 # ignored (logged) so an unprivileged writer cannot force a maintenance hold.
@@ -948,7 +955,10 @@ def terminate(children: list[subprocess.Popen[bytes]]) -> None:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait()
+            try:
+                process.wait(timeout=POST_KILL_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                log("process did not exit after SIGKILL; abandoning it")
 
 
 class T3Supervisor:
@@ -1198,7 +1208,10 @@ class CronSupervisor:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            p.wait()
+            try:
+                p.wait(timeout=POST_KILL_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                log("cron did not exit after SIGKILL; abandoning it")
         self.process = None
 
 
@@ -1505,7 +1518,10 @@ class RelayShellSupervisor:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            p.wait()
+            try:
+                p.wait(timeout=POST_KILL_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                log("relay-shell did not exit after SIGKILL; abandoning it")
         code = p.returncode if isinstance(p.returncode, int) else None
         self.process = None
         self.ready = False
