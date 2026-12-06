@@ -245,6 +245,94 @@ retries or reconciliation that touch Orch identity (quota refresh, git
 autosync) must go through the Orch CLI identity policy, not around it; cron
 provides scheduling only.
 
+## Relay-shell supervision and outage diagnostics (0.1.15)
+
+relay-shell (the MCP shell server on loopback `127.0.0.1:8098`) runs as an
+independently supervised child of the launcher, like T3, Orch Web, cron and
+the tunnel. A relay-shell runtime exit — crash or external signal — is
+recorded and retried with bounded exponential backoff (15 s doubling to a
+300 s cap; reset only after 600 s of sustained readiness). A live child
+that fails to open the MCP port within 30 s is recycled without blocking
+other supervisors; termination escalates after a bounded grace period. The outbound tunnel, T3, cron and Orch Web keep running; the
+app no longer exits 0 when relay-shell stops, so the HA watchdog is no longer
+triggered by a relay-shell-only failure. The tunnel client keeps its own
+reconnection logic and is never restarted by a relay-shell failure.
+
+Exit kinds are distinguished in the audit log:
+
+- **relay-shell crash** (`crash`): the process exited on its own with an
+  exit code. Exit 0 does not exclude a signal handled by the child itself.
+- **startup timeout** (`startup-timeout`, `startup-timeout-exit`): the
+  supervisor recycled a child that failed the startup readiness deadline.
+- **external signal** (`external-signal`): the process was killed by a
+  signal (SIGTERM, SIGINT, SIGHUP, SIGQUIT, ...), with the sender PID/UID
+  when the kernel provides them.
+- **supervisor stop** (`supervisor-stop`): the launcher itself stopped the
+  shell (for example during a normal app stop). A process-wide shutdown is
+  visible as a supervisor stop plus the launcher receiving SIGTERM/SIGINT,
+  whose signal number is reported by the diagnostics command.
+
+### Signal provenance capture
+
+relay-shell runs behind a minimal wrapper (`python start.py --relay-wrapper`)
+that uses Linux `signalfd` to observe signals delivered to the wrapper and, when
+kernel siginfo carries them (`si_code <= 0`, i.e. kill/tkill-style sends),
+the sender PID and UID. Before execing relay-shell the wrapper resets the
+child signal mask/handlers so relay-shell receives SIGTERM/SIGINT normally.
+It forwards a signal it catches to relay-shell, waits up to 10 s for graceful
+shutdown, then re-raises the same signal so the launcher's wait status still
+distinguishes signal deaths from ordinary exits. The mechanism uses no
+ptrace, no tracing, no extra privileges and no kernel modules; on non-Linux
+platforms (or if signalfd setup fails) it degrades to ordinary handlers that
+record only the signal number (sender PID/UID unknown). If a signal is sent
+directly to the relay-shell child PID (bypassing the wrapper), the wrapper
+cannot observe sender identity; it still preserves signal-death wait status
+when the child dies by signal, but reports sender as unknown. If the child
+handles the signal and exits normally, the wrapper cannot distinguish this
+from a voluntary exit. Receiver-side or host tracing is needed to identify
+that sender; this implementation does not claim to solve that case. The
+wrapper logs both PIDs and its process-group and session IDs on launch.
+
+### Diagnostics without a restart
+
+All events are appended to a root-owned audit area under `/data/diag`
+(directory 0700):
+
+- `relay-shell-events.jsonl` — bounded event log (spawn, ready, crash,
+  external-signal, startup-timeout, startup-timeout-exit, supervisor-stop,
+  launch-failed; rotated at 64 KiB).
+- `relay-shell-outage.json` — the last runtime exit or startup-timeout record.
+- `relay-shell-signal.json` — the last captured signal with sender PID/UID.
+
+To explain a relay-shell outage after 0.1.15 is running (audit files are
+created only from 0.1.15 onward; earlier exits are not retroactively
+recoverable), run inside the app container:
+
+```sh
+/opt/devshell/venv/bin/python /usr/local/bin/dev-shell-start.py --relay-diagnostics
+```
+
+or, in the source tree, `python3 dev_shell_mcp/start.py --relay-diagnostics`.
+It prints the captured signal provenance, the formatted last outage (cause,
+sender, named child PID, readiness before exit, scheduled retry) and the
+last 20 supervisor events. Every record contains only structural fields —
+signal numbers, PIDs, UIDs, timestamps and exit codes. Credentials, tokens,
+environment values and command lines are never written to the audit area,
+and provenance files are read back through a strict field whitelist. A
+`process-wide-shutdown` event is recorded when the launcher itself receives
+SIGTERM/SIGINT. Tracing was investigated read-only and deliberately not used:
+the implementation depends only on `signalfd` and normal wait/kill APIs, so
+it does not require ptrace, CAP_SYS_PTRACE, `strace`, or a kernel tracing
+facility. On the dev-shell host observed read-only (2026-12-06, HAOS 6.18
+kernel context), `strace`/`gdb`/`perf`/`bpftrace` were not present and yama
+ptrace_scope was absent; `signalfd` was available. `pidfd_open`/
+`PR_SET_CHILD_SUBREAPER`/`waitid(WNOWAIT)` were not required or exercised.
+
+Note: `--check-config` still runs before supervision starts and aborts the
+launcher on a relay-shell configuration error (it does not take the tunnel
+or other children down at runtime because they are not started yet). Runtime
+relay-shell exits after startup are supervised.
+
 ## Native backup inclusion list
 
 `backup_include.txt` is the only source of truth for selected private data.

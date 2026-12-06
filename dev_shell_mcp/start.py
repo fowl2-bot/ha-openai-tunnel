@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,31 @@ CRON_LOCKS_DIR = Path("/data/cron/locks")
 CRON_RETRY_SECONDS = 15
 CRON_WRAPPER = "/usr/local/bin/cron-job-run"
 CRON_BIN = "/usr/sbin/cron"
+# Relay-shell supervision and diagnostics. Diagnostics live in a root-owned
+# /data/diag tree and contain only structural fields (signals, pids, uids,
+# timestamps); never credentials, environment values or command lines.
+RELAY_RETRY_SECONDS = 15
+RELAY_MAX_BACKOFF_SECONDS = 300
+RELAY_BACKOFF_RESET_SECONDS = 600
+RELAY_STOP_GRACE_SECONDS = 10
+RELAY_START_TIMEOUT_SECONDS = 30
+DIAG_DIR = DATA_DIR / "diag"
+RELAY_EVENTS_LOG = DIAG_DIR / "relay-shell-events.jsonl"
+RELAY_OUTAGE_FILE = DIAG_DIR / "relay-shell-outage.json"
+RELAY_SIGNAL_PROVENANCE_FILE = DIAG_DIR / "relay-shell-signal.json"
+RELAY_DIAG_MAX_BYTES = 65536
+RELAY_DIAG_EVENTS_KEEP = 20
+RELAY_WRAPPER_SIGNALS = (
+    signal.SIGINT, signal.SIGTERM, signal.SIGHUP,
+    signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2,
+)
+# Fields copied from the wrapper-written provenance file. Anything else in
+# the file is dropped before it can reach logs or the diagnostics output.
+RELAY_PROVENANCE_KEYS = (
+    "schema", "component", "event", "signal", "signal_number",
+    "sender_pid", "sender_uid", "si_code", "siginfo_available",
+    "received_at_unix", "received_at_utc", "wrapper_pid", "child_pid", "note",
+)
 # Cron jobs never inherit the daemon environment; only these variables are
 # forwarded into the installed crontab header.
 CRON_ENV_ALLOW = frozenset({"PATH", "LANG", "LC_ALL", "TZ"})
@@ -37,6 +65,7 @@ CRON_OVERLAP_DIRECTIVE = "# cron-overlap:"
 CRON_NAME_SAFE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 CRON_ENV_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*[ \t]*=")
 STOP = False
+LAST_SIGNAL_NUMBER = None
 
 
 def log(message: str) -> None:
@@ -449,6 +478,443 @@ def is_listening() -> bool:
         return False
 
 
+def signal_name(signo: int) -> str:
+    try:
+        return signal.Signals(signo).name
+    except ValueError:
+        return f"signal-{signo}"
+
+
+def read_signal_provenance(path: Path | None = None) -> dict | None:
+    """Read the wrapper-written provenance file, keeping only known fields."""
+    path = RELAY_SIGNAL_PROVENANCE_FILE if path is None else path
+    try:
+        content = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(content, dict):
+        return None
+    return {key: content[key] for key in RELAY_PROVENANCE_KEYS if key in content}
+
+
+def build_relay_outage_record(
+    *,
+    pid: int | None = None,
+    exit_code: int | None = None,
+    signal_number: int | None = None,
+    provenance: dict | None = None,
+    started_at_unix: float | None = None,
+    ended_at_unix: float | None = None,
+    supervisor_request: bool = False,
+    startup_timeout: bool = False,
+    ready: bool = False,
+    retry_in_seconds: int | None = None,
+) -> dict:
+    """Build the redacted outage record from structural facts only.
+
+    `provenance` must already be whitelist-filtered (see
+    read_signal_provenance); this function never accepts free-form strings
+    beyond fixed notes, so credentials or command lines cannot enter.
+    """
+    provenance = provenance or {}
+    sender_pid = provenance.get("sender_pid")
+    sender_uid = provenance.get("sender_uid")
+    si_code = provenance.get("si_code")
+    siginfo_available = bool(provenance.get("siginfo_available"))
+    external_signal = isinstance(signal_number, int) and signal_number > 0
+    if startup_timeout:
+        note = "supervisor terminated relay-shell after startup readiness deadline"
+    elif external_signal and not siginfo_available:
+        note = "signal provenance unavailable; sender unknown"
+    elif external_signal:
+        note = "sender captured from kernel siginfo"
+    else:
+        note = "no signal death reported; a handled direct-child signal cannot be excluded"
+    return {
+        "schema": 1,
+        "component": "relay-shell",
+        "event": "relay-shell-outage",
+        "pid": pid if isinstance(pid, int) else None,
+        "exit_code": exit_code if isinstance(exit_code, int) else None,
+        "signal_number": signal_number if external_signal else None,
+        "signal": signal_name(signal_number) if external_signal else None,
+        "sender_pid": sender_pid if isinstance(sender_pid, int) else None,
+        "sender_uid": sender_uid if isinstance(sender_uid, int) else None,
+        "si_code": si_code if isinstance(si_code, int) else None,
+        "siginfo_available": siginfo_available,
+        "supervisor_request": bool(supervisor_request),
+        "startup_timeout": bool(startup_timeout),
+        "ready_before_exit": bool(ready),
+        "started_at_unix": started_at_unix,
+        "ended_at_unix": ended_at_unix,
+        "retry_in_seconds": retry_in_seconds,
+        "note": note,
+    }
+
+
+def format_relay_outage_text(record: dict) -> str:
+    """Render an outage record as redacted human-readable text."""
+    ended = record.get("ended_at_unix")
+    if isinstance(ended, (int, float)):
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(ended))
+    else:
+        stamp = "unknown"
+    lines = [f"relay-shell outage at {stamp} (unix {ended})"]
+    signo = record.get("signal_number")
+    if record.get("startup_timeout"):
+        cause = "startup readiness timeout (supervisor-requested recycle)"
+    elif record.get("supervisor_request"):
+        cause = "supervisor-requested stop (not a crash)"
+    elif isinstance(signo, int) and signo > 0:
+        cause = f"external signal {record.get('signal') or signal_name(signo)} ({signo})"
+    elif record.get("exit_code") is not None:
+        cause = f"runtime exit with code {record['exit_code']}"
+        if record["exit_code"] == 0:
+            cause += " (a handled direct-child signal cannot be excluded)"
+    else:
+        cause = "unknown"
+    lines.append(f"cause: {cause}")
+    if record.get("startup_timeout"):
+        pass  # The supervisor, not an external sender, initiated this stop.
+    elif record.get("sender_pid") is not None:
+        lines.append(
+            f"sender: pid {record['sender_pid']} uid {record.get('sender_uid')} (kernel siginfo)")
+    elif isinstance(signo, int) and signo > 0:
+        lines.append("sender: unknown (siginfo unavailable)")
+    lines.append(
+        f"child pid: {record.get('pid')}; "
+        f"ready before exit: {'yes' if record.get('ready_before_exit') else 'no'}")
+    if record.get("retry_in_seconds") is not None:
+        lines.append(f"restart scheduled in {record['retry_in_seconds']}s (bounded backoff)")
+    lines.append("redacted record: no credentials, environment values or command lines")
+    return "\n".join(lines)
+
+
+def append_relay_event(event: dict) -> bool:
+    """Append one bounded event line to the relay-shell audit log.
+
+    Diagnostics degradation must never crash the supervisor: any I/O error
+    is swallowed and reported by return value.
+    """
+    path = RELAY_EVENTS_LOG
+    max_bytes = RELAY_DIAG_MAX_BYTES
+    record = {"ts_unix": time.time(), **event}
+    line = json.dumps(record, separators=(",", ":")) + "\n"
+    try:
+        if path.exists() and path.stat().st_size + len(line) > max_bytes:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = lines[len(lines) // 2:]
+            path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line)
+        return True
+    except OSError:
+        return False
+
+
+def read_recent_relay_events(limit: int = RELAY_DIAG_EVENTS_KEEP) -> list[dict]:
+    path = RELAY_EVENTS_LOG
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    events = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            events.append(item)
+    return events[-limit:]
+
+
+def write_relay_outage_record(record: dict) -> bool:
+    path = RELAY_OUTAGE_FILE
+    tmp = Path(f"{path}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def ensure_relay_diag_dir() -> bool:
+    try:
+        DIAG_DIR.mkdir(mode=0o700, exist_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def parse_signalfd_siginfo(buf: bytes) -> dict | None:
+    """Parse one struct signalfd_siginfo (stable kernel ABI, 128 bytes)."""
+    if len(buf) < 20:
+        return None
+    # struct signalfd_siginfo is packed (no kernel_siginfo padding):
+    # ssi_signo@0, ssi_errno@4, ssi_code@8, ssi_pid@12, ssi_uid@16.
+    # ssi_code is signed (SI_TKILL=-6, SI_QUEUE=-1, ...); ids are unsigned.
+    signo, _errno, si_code = struct.unpack_from("=Iii", buf, 0)
+    sender_pid = sender_uid = None
+    # si_code <= 0 marks kill(2)/sigqueue/tkill-style signals and carries the
+    # sender identity; kernel-generated signals do not have a sender pid.
+    if si_code <= 0:
+        sender_pid, sender_uid = struct.unpack_from("=II", buf, 12)
+    return {
+        "signal_number": signo,
+        "si_code": si_code,
+        "sender_pid": sender_pid,
+        "sender_uid": sender_uid,
+    }
+
+
+def _signal_mask(signums) -> ctypes.Array:
+    # Kernel sigset_t bit order: signal n occupies bit n-1.
+    mask = (ctypes.c_uint64 * 16)()
+    for signo in signums:
+        mask[(signo - 1) // 64] |= 1 << ((signo - 1) % 64)
+    return mask
+
+
+def _signalfd_setup(signums) -> int:
+    """Block the signals and return a nonblocking signalfd (Linux only)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    signal.pthread_sigmask(signal.SIG_BLOCK, set(signums))
+    mask = _signal_mask(signums)
+    libc.signalfd.restype = ctypes.c_int
+    libc.signalfd.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    fd = libc.signalfd(-1, mask, 0)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "signalfd failed")
+    os.set_blocking(fd, False)
+    return fd
+
+
+def _unblock_signals(signums) -> None:
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, set(signums))
+
+
+def _reset_child_signals(signums) -> None:
+    """Run in the child (preexec) so relay-shell gets normal signal delivery.
+
+    The wrapper blocks these signals for signalfd; without this reset the
+    child inherits the blocked mask and cannot handle SIGTERM/SIGINT.
+    """
+    try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, set(signums))
+    except Exception:
+        pass
+    for signo in signums:
+        try:
+            signal.signal(signo, signal.SIG_DFL)
+        except Exception:
+            pass
+
+
+class SignalProvenanceRecorder:
+    """Capture terminating signals plus sender pid/uid where Linux allows.
+
+    Minimal by design: signalfd reads kernel siginfo through a stable ABI
+    without ptrace and without signal-handler context. On non-Linux platforms
+    (or if signalfd is unavailable) it degrades to plain handlers that record
+    only the signal number.
+    """
+
+    def __init__(self, provenance_path: str = "", signums=RELAY_WRAPPER_SIGNALS):
+        self.provenance_path = provenance_path
+        self.signums = tuple(signums)
+        self.fd = None
+        self._pending: list[tuple[int, dict | None]] = []
+        self.siginfo_supported = False
+        try:
+            self.fd = _signalfd_setup(self.signums)
+            self.siginfo_supported = True
+        except Exception:
+            # Never leave signals blocked when signalfd is unavailable; the
+            # child inherits the process mask and shutdown would hang.
+            self.fd = None
+            try:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, set(self.signums))
+            except Exception:
+                pass
+            for signo in self.signums:
+                try:
+                    signal.signal(signo, self._fallback_handler)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
+    def _fallback_handler(self, signum: int, _frame: object) -> None:
+        self._pending.append((signum, None))
+
+    def pending(self) -> tuple[int, dict | None] | None:
+        if self.fd is not None:
+            while True:
+                try:
+                    buf = os.read(self.fd, 128)
+                except (BlockingIOError, OSError):
+                    break
+                if not buf:
+                    break
+                info = parse_signalfd_siginfo(buf)
+                if info is not None:
+                    self._pending.append((info["signal_number"], info))
+                if len(buf) < 128:
+                    break
+        return self._pending.pop(0) if self._pending else None
+
+    def wait(self, timeout: float) -> None:
+        if self.fd is not None:
+            try:
+                select.select([self.fd], [], [], timeout)
+                return
+            except OSError:
+                pass
+        time.sleep(timeout)
+
+    def write_record(self, info: dict | None, child_pid: int | None, *, signum: int | None = None) -> dict | None:
+        if not self.provenance_path:
+            return None
+        now = time.time()
+        signo = info["signal_number"] if info else signum
+        record = {
+            "schema": 1,
+            "component": "relay-shell-wrapper",
+            "event": "signal-received",
+            "signal": signal_name(signo) if signo else "unknown",
+            "signal_number": signo,
+            "sender_pid": info.get("sender_pid") if info else None,
+            "sender_uid": info.get("sender_uid") if info else None,
+            "si_code": info.get("si_code") if info else None,
+            "siginfo_available": bool(info),
+            "received_at_unix": now,
+            "received_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+            "wrapper_pid": os.getpid(),
+            "child_pid": child_pid,
+            "note": "forwarded to relay-shell and re-raised; no credentials, environment or command lines are recorded",
+        }
+        tmp = f"{self.provenance_path}.tmp-{os.getpid()}"
+        try:
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+            os.replace(tmp, self.provenance_path)
+        except OSError:
+            return None
+        return record
+
+    def reraise(self, signo: int) -> None:
+        """Die by the same signal so wait(2) still reports a signal death."""
+        if self.fd is not None:
+            try:
+                _unblock_signals(self.signums)
+            except Exception:
+                pass
+        try:
+            signal.signal(signo, signal.SIG_DFL)
+        except (OSError, ValueError):
+            pass
+        try:
+            os.kill(os.getpid(), signo)
+        except OSError:
+            os._exit(128 + signo)
+        time.sleep(1)
+        os._exit(128 + signo)
+
+
+def relay_wrapper_command() -> list[str]:
+    return [sys.executable, os.path.abspath(__file__), "--relay-wrapper"]
+
+
+def relay_wrapper_main(argv: list[str]) -> int:
+    """Run relay-shell behind a minimal signal-provenance shim.
+
+    The shim observes signals delivered to the wrapper and from whom (when
+    kernel siginfo allows), forwards that signal to the child and re-raises
+    it. It handles no credentials and records no environment or commands.
+    """
+    if not argv:
+        log("relay wrapper: missing command")
+        return 2
+    recorder = SignalProvenanceRecorder(
+        provenance_path=os.environ.get("RELAY_SIGNAL_PROVENANCE", ""))
+    try:
+        child = subprocess.Popen(
+            argv, cwd="/data/workspace", stdin=subprocess.DEVNULL,
+            preexec_fn=lambda: _reset_child_signals(recorder.signums))
+    except OSError as exc:
+        log(f"relay wrapper: cannot start relay-shell ({type(exc).__name__})")
+        return 127
+    log(f"relay wrapper pid={os.getpid()} child_pid={child.pid} pgid={os.getpgrp()} sid={os.getsid(0)}")
+    while True:
+        received = recorder.pending()
+        if received is not None:
+            break
+        code = child.poll()
+        if code is not None:
+            if code < 0:
+                # Child died by signal (e.g. OOM SIGKILL sent to relay-shell).
+                # Re-raise so the supervisor sees a signal death, not exit 247.
+                recorder.reraise(-code)
+            return code
+        recorder.wait(0.05)
+    signo, info = received
+    recorder.write_record(info, child_pid=child.pid, signum=signo)
+    try:
+        os.kill(child.pid, signo)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=RELAY_STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+    recorder.reraise(signo)
+    return 128 + signo
+
+
+def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
+    """Explain the last relay-shell outage without a restart."""
+    print("relay-shell diagnostics (redacted; no credentials, environment or command lines)")
+    provenance = read_signal_provenance()
+    if provenance:
+        print("--- last captured relay-shell signal ---")
+        print(json.dumps(provenance, indent=2, sort_keys=True))
+    else:
+        print("no signal provenance captured (no wrapped signal observed)")
+    try:
+        outage = json.loads(RELAY_OUTAGE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        outage = None
+    if isinstance(outage, dict):
+        print("--- last relay-shell outage ---")
+        print(format_relay_outage_text(outage))
+    else:
+        print("no outage record on disk")
+    events = read_recent_relay_events(limit)
+    print(f"--- last {len(events)} supervisor events ---")
+    for event in events:
+        print(json.dumps(event, sort_keys=True))
+    last = LAST_SIGNAL_NUMBER
+    if last is None:
+        for event in reversed(events):
+            if event.get("event") == "process-wide-shutdown":
+                n = event.get("signal_number")
+                if isinstance(n, int):
+                    last = n
+                    break
+    label = signal_name(last) if isinstance(last, int) else 'none'
+    source = "this process" if LAST_SIGNAL_NUMBER is not None else ("audit log" if last is not None else "unknown")
+    print(f"launcher/process-wide signal: {label} ({source})")
+    return 0
+
+
 def terminate(children: list[subprocess.Popen[bytes]]) -> None:
     for process in children:
         if process.poll() is None:
@@ -705,40 +1171,243 @@ class TunnelSupervisor:
         terminate([self.process])
         self.process = None
 
-def on_signal(_signum: int, _frame: object) -> None:
-    global STOP
+
+class RelayShellSupervisor:
+    """Relay-shell is supervised independently; its death is not fatal.
+
+    The launcher keeps tunnel, T3, cron and web running across relay-shell
+    runtime exits, restarting the shell with bounded exponential backoff
+    (reset after sustained uptime). The event log distinguishes three exit
+    kinds: (a) relay-shell crashed or was signaled externally, (b)
+    supervisor-requested stop, and (c) process-wide shutdown (the launcher
+    itself received SIGTERM/SIGINT and sets STOP).
+    """
+
+    def __init__(self, env: dict[str, str]):
+        self.env = env
+        self.process = None
+        self.started_at = None
+        self.ready = False
+        self.ready_at = None
+        self.startup_stop_deadline = None
+        self.startup_timed_out = False
+        self.stop_requested = False
+        self.retry_at = 0.0
+        self.backoff = RELAY_RETRY_SECONDS
+        self.failures = 0
+
+    def spawn_command(self) -> list[str]:
+        return [*relay_wrapper_command(), "--", "gosu", "devshell", "relay-shell"]
+
+    def spawn_env(self) -> dict[str, str]:
+        # Belt and braces: shell env is sanitized upstream, but relay-shell
+        # must never see tunnel or control-plane credentials even if callers
+        # hand us a wider dict.
+        denied = {
+            "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+            "CONTROL_PLANE_API_KEY", "CONTROL_PLANE_TUNNEL_ID",
+            "ORCH_WEB_PASSWORD", "ORCH_WEB_TAILSCALE_PEER",
+            "ORCH_WEB_TAILSCALE_LOGINS",
+        }
+        env = {k: v for k, v in self.env.items() if k not in denied}
+        env["RELAY_SIGNAL_PROVENANCE"] = str(RELAY_SIGNAL_PROVENANCE_FILE)
+        return env
+
+    def tick(self, now: float) -> None:
+        if self.stop_requested:
+            return
+        if self.process is not None:
+            code = self.process.poll()
+            if code is None:
+                if self.startup_timed_out:
+                    # Do not block the shared supervisor waiting for termination.
+                    # The wrapper gets its normal child-shutdown grace first.
+                    if self.startup_stop_deadline is not None and now >= self.startup_stop_deadline:
+                        try:
+                            os.killpg(self.process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        self.startup_stop_deadline = None
+                        append_relay_event({"event": "startup-stop-escalated", "pid": self.process.pid})
+                    return
+                if not self.ready:
+                    if is_listening():
+                        self.ready = True
+                        self.ready_at = now
+                        append_relay_event({"event": "ready", "pid": self.process.pid})
+                        log("relay-shell ready (MCP endpoint listening)")
+                    elif self.started_at is not None and now - self.started_at >= RELAY_START_TIMEOUT_SECONDS:
+                        self.startup_timed_out = True
+                        self.startup_stop_deadline = now + RELAY_STOP_GRACE_SECONDS + 5
+                        append_relay_event({"event": "startup-timeout", "pid": self.process.pid,
+                                            "uptime_seconds": now - self.started_at})
+                        log("relay-shell startup readiness timeout; recycling without stopping other children")
+                        try:
+                            self.process.send_signal(signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                return
+            self._on_exit(now, code)
+        if now < self.retry_at:
+            return
+        try:
+            self.process = subprocess.Popen(
+                self.spawn_command(), cwd="/data/workspace", env=self.spawn_env(),
+                stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+            self.started_at = now
+            self.ready_at = None
+            self.startup_timed_out = False
+            self.startup_stop_deadline = None
+            self.retry_at = now + self.backoff
+            append_relay_event({
+                "event": "spawn", "pid": self.process.pid, "backoff_seconds": self.backoff})
+            log(f"relay-shell started (supervised; backoff {self.backoff}s)")
+        except OSError as exc:
+            self.process = None
+            self.backoff = self._next_backoff(None)
+            self.retry_at = now + self.backoff
+            append_relay_event({"event": "launch-failed", "error_type": type(exc).__name__})
+            log(f"relay-shell launch failed ({type(exc).__name__}); retry scheduled")
+
+    def _next_backoff(self, ready_uptime: float | None) -> int:
+        if ready_uptime is not None and ready_uptime >= RELAY_BACKOFF_RESET_SECONDS:
+            self.failures = 0
+        delay = min(RELAY_RETRY_SECONDS * (2 ** min(self.failures, 5)), RELAY_MAX_BACKOFF_SECONDS)
+        self.failures = min(self.failures + 1, 5)
+        return delay
+
+    def _on_exit(self, now: float, code: int) -> None:
+        pid = self.process.pid
+        started = self.started_at
+        ready = self.ready
+        ready_uptime = now - self.ready_at if self.ready_at is not None else None
+        startup_timed_out = self.startup_timed_out
+        self.process = None
+        self.ready = False
+        self.ready_at = None
+        self.startup_timed_out = False
+        self.startup_stop_deadline = None
+        uptime = now - started if started is not None else None
+        delay = self._next_backoff(ready_uptime)
+        self.backoff = delay
+        self.retry_at = now + delay
+        if self.stop_requested:
+            append_relay_event({
+                "event": "supervisor-stop", "pid": pid, "exit_code": code,
+                "uptime_seconds": uptime})
+            log(f"relay-shell stopped (supervisor request; exit {code})")
+            return
+        ended_unix = time.time()
+        started_unix = ended_unix - uptime if uptime is not None else None
+        if startup_timed_out:
+            record = build_relay_outage_record(
+                pid=pid, exit_code=code if code >= 0 else None,
+                signal_number=-code if code < 0 else None,
+                started_at_unix=started_unix, ended_at_unix=ended_unix,
+                supervisor_request=True, startup_timeout=True, retry_in_seconds=delay)
+            append_relay_event({"event": "startup-timeout-exit", "pid": pid,
+                                "exit_code": code, "retry_in_seconds": delay})
+            write_relay_outage_record(record)
+            log(f"relay-shell startup timeout resolved (exit {code}); retry in {delay}s")
+        elif code < 0:
+            signo = -code
+            provenance = read_signal_provenance()
+            # Ignore stale provenance from a previous wrapper/process lifetime.
+            started_unix_for_guard = ended_unix - uptime if uptime is not None else None
+            if provenance and (
+                provenance.get("wrapper_pid") != pid
+                or provenance.get("signal_number") != signo
+                or (isinstance(started_unix_for_guard, (int, float))
+                    and isinstance(provenance.get("received_at_unix"), (int, float))
+                    and provenance["received_at_unix"] < started_unix_for_guard - 2)
+            ):
+                provenance = None
+            record = build_relay_outage_record(
+                pid=pid, signal_number=signo, provenance=provenance,
+                started_at_unix=started_unix, ended_at_unix=ended_unix,
+                supervisor_request=False, ready=ready, retry_in_seconds=delay)
+            append_relay_event({"event": "external-signal", **{
+                key: record[key] for key in (
+                    "pid", "signal_number", "signal", "sender_pid", "sender_uid",
+                    "siginfo_available", "retry_in_seconds")}})
+            write_relay_outage_record(record)
+            log(
+                f"relay-shell killed by {record['signal']} (signal {signo}); "
+                f"sender pid={record['sender_pid']} uid={record['sender_uid']}; "
+                f"other children keep running; restart in {delay}s")
+        else:
+            record = build_relay_outage_record(
+                pid=pid, exit_code=code, started_at_unix=started_unix,
+                ended_at_unix=ended_unix, supervisor_request=False, ready=ready,
+                retry_in_seconds=delay)
+            append_relay_event({"event": "crash", **{
+                key: record[key] for key in (
+                    "pid", "exit_code", "retry_in_seconds")}})
+            write_relay_outage_record(record)
+            log(f"relay-shell exited ({code}); other children keep running; retry in {delay}s")
+
+    def stop(self) -> None:
+        self.stop_requested = True
+        if self.process is None:
+            return
+        p = self.process
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            p.wait(timeout=RELAY_STOP_GRACE_SECONDS + 5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        code = p.returncode if isinstance(p.returncode, int) else None
+        self.process = None
+        self.ready = False
+        self.ready_at = None
+        append_relay_event({"event": "supervisor-stop", "pid": p.pid, "exit_code": code})
+        log(f"relay-shell stopped (supervisor request; exit {code})")
+
+
+def on_signal(signum: int, _frame: object) -> None:
+    global STOP, LAST_SIGNAL_NUMBER
     STOP = True
+    LAST_SIGNAL_NUMBER = signum
 
 
 def main() -> int:
     options = read_options()
     os.umask(0o077)
     setup_folders()
+    if ensure_relay_diag_dir():
+        log("relay-shell diagnostics: /data/diag (events, outage record, signal provenance)")
+    else:
+        log("relay-shell diagnostics unavailable; supervision continues without audit log")
     shell_env, tunnel_env = environments(options)
     children: list[subprocess.Popen[bytes]] = []
     t3 = T3Supervisor(options, shell_env)
     web = OrchWebSupervisor(options, shell_env)
     tunnel = TunnelSupervisor(tunnel_env)
     cron = CronSupervisor(options, shell_env)
+    relay = RelayShellSupervisor(shell_env)
     try:
         log("checking MCP server configuration")
         subprocess.run(["gosu", "devshell", "relay-shell", "--check-config"],
                        cwd="/data/workspace", env=shell_env, check=True, timeout=30)
-        log("starting shell MCP on loopback")
-        relay = subprocess.Popen(["gosu", "devshell", "relay-shell"],
-                                 cwd="/data/workspace", env=shell_env)
-        children.append(relay)
-        for _ in range(100):
-            if STOP:
-                return 0
-            if relay.poll() is not None:
-                raise RuntimeError(f"relay-shell exited: {relay.returncode}")
-            if is_listening():
-                break
+        log("starting shell MCP on loopback (supervised)")
+        relay.tick(time.monotonic())
+        deadline = time.monotonic() + 10.0
+        while not STOP and not relay.ready and time.monotonic() < deadline:
+            relay.tick(time.monotonic())
             time.sleep(0.1)
-        else:
-            raise RuntimeError("relay-shell did not open its MCP endpoint")
-
+        if not relay.ready:
+            # A shell that is not (yet) up no longer aborts the launcher:
+            # supervision keeps retrying with backoff while the tunnel,
+            # T3, cron and web continue independently.
+            log("relay-shell not ready at startup; supervision keeps retrying")
         log("workspace: /data/workspace; gh credentials: /data/home/.config/gh")
         while not STOP:
             now = time.monotonic()
@@ -746,10 +1415,15 @@ def main() -> int:
             web.tick(now)
             tunnel.tick(now)
             cron.tick(now)
-            for process in children:
-                if process.poll() is not None:
-                    raise RuntimeError(f"child process exited: {process.returncode}")
+            relay.tick(now)
             time.sleep(0.5)
+        if LAST_SIGNAL_NUMBER is not None:
+            append_relay_event({
+                "event": "process-wide-shutdown",
+                "signal_number": LAST_SIGNAL_NUMBER,
+                "signal": signal_name(LAST_SIGNAL_NUMBER),
+            })
+            log(f"launcher received {signal_name(LAST_SIGNAL_NUMBER)}; shutting down")
         return 0
     finally:
         try:
@@ -764,13 +1438,21 @@ def main() -> int:
                     try:
                         cron.stop()
                     finally:
-                        terminate(children)
+                        try:
+                            relay.stop()
+                        finally:
+                            terminate(children)
 
 
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "--prepare-devshell-home":
         prepare_devshell_home(Path(sys.argv[2]), Path(sys.argv[3]))
         sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "--relay-wrapper":
+        args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+        sys.exit(relay_wrapper_main(args))
+    if len(sys.argv) >= 2 and sys.argv[1] == "--relay-diagnostics":
+        sys.exit(print_relay_diagnostics())
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     try:
