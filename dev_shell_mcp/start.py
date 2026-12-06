@@ -31,8 +31,16 @@ T3_SIGKILL_WAIT_SECONDS = 5
 # RelayShellSupervisor.stop(). A process that is still alive after this wait is
 # abandoned (logged) so launcher shutdown cannot block forever.
 # Worst-case launcher stop budget, in finally order (tunnel, web, T3, cron,
-# relay, children), is 2*(5+5) + (60+5) + (5+5) + (15+5) = 115s, plus up to a
+# relay, children), is 2*(5+2+5) + (60+5) + (5+5) + (15+5) = 119s, plus up to a
 # 0.5s main-loop tick. The HA add-on stop timeout in config.yaml is 120s.
+# The tunnel and web figures count the leader wait, the descendant TERM grace
+# and the post-SIGKILL reap as sequential phases. The real per-group maximum is
+# lower because the grace only runs when the leader has already exited.
+TERM_LEADER_WAIT_SECONDS = 5
+# Grace for descendants of a tunnel/web group after the leader exits on SIGTERM.
+# They were already sent the group SIGTERM; this lets a clean flush finish
+# before the group SIGKILL sweep.
+DESCENDANT_TERM_GRACE_SECONDS = 2
 POST_KILL_WAIT_SECONDS = 5
 T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
 # Only a root-owned maintenance marker is honoured. A non-root marker is
@@ -950,12 +958,15 @@ def _signal_group(process: subprocess.Popen[bytes], sig: int) -> None:
     """Signal a child's process group; never raise out of terminate().
 
     Children are started with start_new_session=True, so the child pid is also
-    its process group id. The final sweep after a clean leader exit may target
-    a reaped pid. That group id stays reserved while any member is alive, so
-    an empty group only yields ProcessLookupError. ProcessLookupError means the
-    group is already gone. Other OSError subclasses are logged and the stop
-    continues.
+    its process group id. The launcher never signals its own group. Callers
+    keep the leader unreaped until after the sweep, so its pid (and therefore
+    the pgid) cannot be reused by an unrelated process. ProcessLookupError
+    means the group is already gone. Other OSError subclasses are logged and
+    the stop continues.
     """
+    if process.pid == os.getpgrp():
+        log("refusing to signal the launcher's own process group")
+        return
     try:
         os.killpg(process.pid, sig)
     except ProcessLookupError:
@@ -964,23 +975,44 @@ def _signal_group(process: subprocess.Popen[bytes], sig: int) -> None:
         log(f"process group signal {signal_name(sig)} failed ({type(exc).__name__})")
 
 
+def _wait_leader_exit(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Wait until the leader exits without reaping it. True once it has exited.
+
+    waitid with WNOWAIT leaves the exited leader as a zombie, which keeps its
+    pid, and so its pgid, reserved until process.wait() reaps it.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return True
+        except ChildProcessError:
+            # Not our child any more (already reaped); nothing left to pin.
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def terminate(children: list[subprocess.Popen[bytes]]) -> None:
+    """Stop each child's process group: SIGTERM, bounded waits, then sweep.
+
+    The group SIGTERM already reaches descendants together with the leader. If
+    the leader exits, descendants get DESCENDANT_TERM_GRACE_SECONDS to finish a
+    clean shutdown before the group SIGKILL sweep. The sweep runs while the
+    leader is still an unreaped zombie, so the pgid cannot be reused first.
+    """
     tracked = [process for process in children if process.poll() is None]
     for process in tracked:
         _signal_group(process, signal.SIGTERM)
     for process in tracked:
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            _signal_group(process, signal.SIGKILL)
-            try:
-                process.wait(timeout=POST_KILL_WAIT_SECONDS)
-            except subprocess.TimeoutExpired:
-                log("process did not exit after SIGKILL; abandoning it")
-            continue
-        # The leader exited on SIGTERM, but descendants may have ignored it.
-        # Sweep the group once; an empty group is ProcessLookupError (ignored).
+        if _wait_leader_exit(process, TERM_LEADER_WAIT_SECONDS):
+            time.sleep(DESCENDANT_TERM_GRACE_SECONDS)
         _signal_group(process, signal.SIGKILL)
+        try:
+            process.wait(timeout=POST_KILL_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            log("process did not exit after SIGKILL; abandoning it")
 
 
 class T3Supervisor:

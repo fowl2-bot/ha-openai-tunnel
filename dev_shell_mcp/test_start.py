@@ -335,7 +335,12 @@ class ShutdownBudgetTests(unittest.TestCase):
             sup.process = self.HungProcess(4242, waits)
         relay.ready = True
         stages = {}
+        def fake_leader_exit(process, timeout):
+            waits.append(timeout)
+            return True  # leader exits on TERM, so the descendant grace runs
         with mock.patch.object(START.os, "killpg"), \
+             mock.patch.object(START, "_wait_leader_exit", side_effect=fake_leader_exit), \
+             mock.patch.object(START.time, "sleep", side_effect=waits.append), \
              mock.patch.object(START, "append_relay_event"), \
              mock.patch.object(START, "log"):
             for name, sup in (("tunnel", tunnel), ("web", web), ("t3", t3),
@@ -350,8 +355,10 @@ class ShutdownBudgetTests(unittest.TestCase):
 
     def test_stop_waits_are_all_bounded_and_match_constants(self):
         stages = self.stop_waits_in_finally_order()
-        self.assertEqual(stages["tunnel"], [5, START.POST_KILL_WAIT_SECONDS])
-        self.assertEqual(stages["web"], [5, START.POST_KILL_WAIT_SECONDS])
+        group = [START.TERM_LEADER_WAIT_SECONDS, START.DESCENDANT_TERM_GRACE_SECONDS,
+                 START.POST_KILL_WAIT_SECONDS]
+        self.assertEqual(stages["tunnel"], group)
+        self.assertEqual(stages["web"], group)
         self.assertEqual(stages["t3"], [START.T3_SHUTDOWN_SECONDS, START.T3_SIGKILL_WAIT_SECONDS])
         self.assertEqual(stages["cron"], [5, START.POST_KILL_WAIT_SECONDS])
         self.assertEqual(stages["relay"],
@@ -366,7 +373,8 @@ class ShutdownBudgetTests(unittest.TestCase):
         stages = self.stop_waits_in_finally_order()
         # 0.5s is the main-loop sleep before the stop path starts.
         worst = sum(sum(waits) for waits in stages.values()) + 0.5
-        self.assertEqual(sum(sum(waits) for waits in stages.values()), 115)
+        # tunnel and web each include DESCENDANT_TERM_GRACE_SECONDS (2s): 115 + 2 + 2.
+        self.assertEqual(sum(sum(waits) for waits in stages.values()), 119)
         self.assertLess(worst, ha_timeout, "shutdown budget no longer fits the HA stop timeout")
 
 
@@ -491,6 +499,104 @@ class GroupStopTests(unittest.TestCase):
         self.assertEqual(leader.returncode, -9)
         self.assertIsNone(web.process)
         self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def _wait_ready(self, path):
+        import time
+        deadline = time.monotonic() + 5
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(path.exists(), f"{path.name} was not created")
+
+    def test_descendant_that_handles_term_finishes_cleanup_within_grace(self):
+        # (a) The grandchild needs 0.5s to finish its TERM cleanup after the
+        # leader has already exited. A SIGKILL sent right after the leader exit
+        # would cut that cleanup short, so the marker would be missing.
+        marker = Path(self._tmp.name) / "clean.marker"
+        ready = Path(self._tmp.name) / "ready"
+        script = ("(trap 'sleep 0.5; echo clean > MARK; exit 0' TERM; touch READY; "
+                  "while :; do sleep 0.1; done) & echo $! > PIDFILE; wait")
+        script = script.replace("MARK", str(marker)).replace("READY", str(ready))
+        leader, grandchild = self.spawn_tree(script)
+        self._wait_ready(ready)
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        with mock.patch.object(START, "log"):
+            tunnel.stop()
+        self.assertTrue(marker.exists(), "grandchild was SIGKILLed before its TERM cleanup")
+        self.assertEqual(marker.read_text().strip(), "clean")
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_term_ignoring_descendant_is_swept_only_after_grace(self):
+        # (b) The grandchild ignores TERM. It must survive the grace window
+        # (the sweep waits for it) and then be gone after the SIGKILL sweep.
+        import time
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        started = time.monotonic()
+        with mock.patch.object(START, "log"):
+            tunnel.stop()
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, START.DESCENDANT_TERM_GRACE_SECONDS)
+        self.assertLess(elapsed, START.TERM_LEADER_WAIT_SECONDS + START.DESCENDANT_TERM_GRACE_SECONDS
+                        + START.POST_KILL_WAIT_SECONDS)
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_clean_leader_exit_sends_one_term_and_reports_success(self):
+        # (c) A leader that exits 0 on TERM gets exactly one group TERM and the
+        # post-grace sweep. Its exit status stays 0 and nothing is logged as failed.
+        import signal as _signal
+        leader, grandchild = self.spawn_tree(
+            "trap 'exit 0' TERM; sleep 60 & echo $! > PIDFILE; wait")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        real_killpg = os.killpg
+        sent = []
+
+        def recording(pgid, sig):
+            sent.append(sig)
+            return real_killpg(pgid, sig)
+
+        with mock.patch.object(START.os, "killpg", side_effect=recording), \
+             mock.patch.object(START, "log") as log:
+            tunnel.stop()
+        self.assertEqual(sent, [_signal.SIGTERM, _signal.SIGKILL])
+        self.assertEqual(leader.returncode, 0)
+        self.assertFalse(any("failed" in str(c) or "abandon" in str(c)
+                             for c in log.call_args_list))
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_group_sweep_runs_before_leader_is_reaped(self):
+        # (d) At the SIGKILL sweep the exited leader must still be an unreaped
+        # zombie, so its pid and pgid cannot be reused by another process.
+        import signal as _signal
+        leader, grandchild = self.spawn_tree(
+            "(trap '' TERM; exec sleep 60) & echo $! > PIDFILE; wait")
+        tunnel = START.TunnelSupervisor({})
+        tunnel.process = leader
+        real_killpg = os.killpg
+        unreaped_at_sweep = []
+
+        def recording(pgid, sig):
+            if sig == _signal.SIGKILL:
+                info = os.waitid(os.P_PID, leader.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                unreaped_at_sweep.append(info is not None)
+            return real_killpg(pgid, sig)
+
+        with mock.patch.object(START.os, "killpg", side_effect=recording), \
+             mock.patch.object(START, "log"):
+            tunnel.stop()
+        self.assertEqual(unreaped_at_sweep, [True])
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived stop")
+
+    def test_never_signals_launcher_own_group(self):
+        proc = mock.Mock(pid=os.getpgrp())
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        with mock.patch.object(START.os, "killpg") as killpg, mock.patch.object(START, "log"):
+            START.terminate([proc])
+        killpg.assert_not_called()
 
     def test_group_gone_or_unsignalable_does_not_raise(self):
         proc = mock.Mock(pid=4343)
