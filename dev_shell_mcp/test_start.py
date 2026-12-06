@@ -365,6 +365,11 @@ class ShutdownBudgetTests(unittest.TestCase):
                          [START.RELAY_STOP_GRACE_SECONDS + 5, START.POST_KILL_WAIT_SECONDS])
         self.assertEqual(stages["children"], [])
 
+    def test_sigkill_wait_constants_are_equal(self):
+        """Ensure T3_SIGKILL_WAIT_SECONDS equals POST_KILL_WAIT_SECONDS."""
+        self.assertEqual(START.T3_SIGKILL_WAIT_SECONDS, START.POST_KILL_WAIT_SECONDS,
+                         "T3_SIGKILL_WAIT_SECONDS must equal POST_KILL_WAIT_SECONDS")
+
     def test_sequential_worst_case_fits_ha_stop_timeout(self):
         import yaml
         config = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text())

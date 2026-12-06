@@ -26,7 +26,6 @@ T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
 T3_SHUTDOWN_SECONDS = 60
-T3_SIGKILL_WAIT_SECONDS = 5
 # Bound for the reap after SIGKILL in terminate(), CronSupervisor.stop() and
 # RelayShellSupervisor.stop(). A process that is still alive after this wait is
 # abandoned (logged) so launcher shutdown cannot block forever.
@@ -42,6 +41,8 @@ TERM_LEADER_WAIT_SECONDS = 5
 # before the group SIGKILL sweep.
 DESCENDANT_TERM_GRACE_SECONDS = 2
 POST_KILL_WAIT_SECONDS = 5
+# Post-SIGKILL wait time for T3 processes (must equal POST_KILL_WAIT_SECONDS)
+T3_SIGKILL_WAIT_SECONDS = POST_KILL_WAIT_SECONDS
 T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
 # Only a root-owned maintenance marker is honoured. A non-root marker is
 # ignored (logged) so an unprivileged writer cannot force a maintenance hold.
@@ -913,7 +914,10 @@ def relay_wrapper_main(argv: list[str]) -> int:
         child.wait(timeout=RELAY_STOP_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
         child.kill()
-        child.wait()
+        try:
+            child.wait(timeout=POST_KILL_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            log("relay wrapper: child did not exit after SIGKILL; abandoning it")
     recorder.reraise(signo)
     return 128 + signo
 
