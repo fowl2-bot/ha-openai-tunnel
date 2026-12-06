@@ -360,7 +360,7 @@ class ShutdownBudgetTests(unittest.TestCase):
         self.assertEqual(stages["tunnel"], group)
         self.assertEqual(stages["web"], group)
         self.assertEqual(stages["t3"], [START.T3_SHUTDOWN_SECONDS, START.T3_SIGKILL_WAIT_SECONDS])
-        self.assertEqual(stages["cron"], [5, START.POST_KILL_WAIT_SECONDS])
+        self.assertEqual(stages["cron"], [START.TERM_LEADER_WAIT_SECONDS, START.POST_KILL_WAIT_SECONDS])
         self.assertEqual(stages["relay"],
                          [START.RELAY_STOP_GRACE_SECONDS + 5, START.POST_KILL_WAIT_SECONDS])
         self.assertEqual(stages["children"], [])
@@ -836,6 +836,127 @@ class GroupStopTests(unittest.TestCase):
              mock.patch.object(START, "log") as log:
             START.terminate([proc])
         self.assertTrue(any("PermissionError" in str(c) for c in log.call_args_list))
+
+
+class _StuckChild:
+    """Fake Popen whose wait() only returns/raises according to its timeout.
+
+    Models a child that SIGKILL cannot reap (e.g. uninterruptible D-state).
+    wait() with a timeout raises TimeoutExpired after blocking up to that
+    timeout; wait() without a timeout blocks until release() is called, which
+    is what an unbounded wait on such a child would do.
+    """
+
+    pid = 424242
+
+    def __init__(self):
+        import threading
+        self._gone = threading.Event()
+        self.killed = 0
+        self.wait_timeouts = []
+
+    def kill(self):
+        self.killed += 1
+
+    def release(self):
+        self._gone.set()
+
+    def wait(self, timeout=None):
+        self.wait_timeouts.append(timeout)
+        if self._gone.wait(timeout):
+            return -9
+        raise subprocess.TimeoutExpired("stuck-child", timeout)
+
+
+class RelayChildTerminationTests(unittest.TestCase):
+    """Issue #706: the wrapper's post-SIGKILL wait must stay bounded."""
+
+    def _run_bounded(self, func, limit):
+        """Run func in a thread; fail (instead of hanging) if it exceeds limit."""
+        import threading
+        import time
+        result = {}
+
+        def target():
+            try:
+                result["value"] = func()
+            except BaseException as exc:  # noqa: BLE001 - surfaced to the test
+                result["error"] = exc
+
+        thread = threading.Thread(target=target, daemon=True)
+        started = time.monotonic()
+        thread.start()
+        thread.join(limit)
+        result["elapsed"] = time.monotonic() - started
+        result["hung"] = thread.is_alive()
+        return result
+
+    def test_real_child_that_ignores_sigterm_is_killed_and_reaped(self):
+        import signal
+        import sys
+        import time
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import signal,sys,time;"
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+             "print('ready', flush=True);time.sleep(60)"],
+            stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: child.poll() is None and (child.kill(), child.wait()))
+        self.addCleanup(child.stdout.close)
+        self.assertEqual(child.stdout.readline().strip(), "ready")
+        child.send_signal(signal.SIGTERM)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            child.wait(timeout=0.3)  # proves SIGTERM alone does not stop it
+        started = time.monotonic()
+        with mock.patch.object(START, "log") as log:
+            reaped = START._terminate_relay_child(child, "relay wrapper")
+        self.assertTrue(reaped)
+        self.assertLess(time.monotonic() - started, START.POST_KILL_WAIT_SECONDS)
+        self.assertEqual(child.returncode, -signal.SIGKILL)
+        log.assert_not_called()
+
+    def test_unkillable_child_wait_is_bounded_and_logs_abandonment(self):
+        child = _StuckChild()
+        self.addCleanup(child.release)
+        with mock.patch.object(START, "POST_KILL_WAIT_SECONDS", 0.3), \
+             mock.patch.object(START, "log") as log:
+            result = self._run_bounded(
+                lambda: START._terminate_relay_child(child, "relay wrapper"), 3)
+        self.assertFalse(result["hung"], "post-SIGKILL wait is unbounded")
+        self.assertNotIn("error", result)  # TimeoutExpired must not escape
+        self.assertIs(result["value"], False)  # never reported as reaped
+        self.assertLess(result["elapsed"], 2.0)
+        self.assertEqual(child.killed, 1)
+        self.assertEqual(child.wait_timeouts, [0.3])
+        messages = [str(c.args[0]) for c in log.call_args_list]
+        self.assertEqual(
+            messages, ["relay wrapper: child did not exit after SIGKILL; abandoning it"])
+        self.assertFalse(any("exited" in m for m in messages))
+
+    def test_wrapper_main_uses_bounded_helper_and_still_reraises(self):
+        import signal
+        child = _StuckChild()
+        self.addCleanup(child.release)
+        recorder = mock.Mock()
+        recorder.signums = (signal.SIGTERM,)
+        recorder.pending.return_value = (signal.SIGTERM, {"pid": 1, "signo": signal.SIGTERM})
+        with mock.patch.object(START, "SignalProvenanceRecorder", return_value=recorder), \
+             mock.patch.object(START.subprocess, "Popen", return_value=child), \
+             mock.patch.object(START.os, "kill") as os_kill, \
+             mock.patch.object(START, "RELAY_STOP_GRACE_SECONDS", 0.2), \
+             mock.patch.object(START, "POST_KILL_WAIT_SECONDS", 0.3), \
+             mock.patch.object(START, "log") as log:
+            result = self._run_bounded(
+                lambda: START.relay_wrapper_main(["relay-shell"]), 3)
+        self.assertFalse(result["hung"], "relay_wrapper_main hung after SIGKILL")
+        self.assertNotIn("error", result)
+        self.assertEqual(result["value"], 128 + signal.SIGTERM)
+        os_kill.assert_called_once_with(child.pid, signal.SIGTERM)  # forwarded signal
+        self.assertEqual(child.killed, 1)
+        self.assertEqual(child.wait_timeouts, [0.2, 0.3])  # grace, then bounded
+        recorder.reraise.assert_called_once_with(signal.SIGTERM)
+        messages = [str(c.args[0]) for c in log.call_args_list]
+        self.assertIn("relay wrapper: child did not exit after SIGKILL; abandoning it", messages)
 
 
 if __name__ == "__main__":

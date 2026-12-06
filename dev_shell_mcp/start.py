@@ -872,6 +872,23 @@ def relay_wrapper_command() -> list[str]:
     return [sys.executable, os.path.abspath(__file__), "--relay-wrapper"]
 
 
+def _terminate_relay_child(child: "subprocess.Popen", label: str) -> bool:
+    """SIGKILL a relay child that ignored the forwarded signal; bounded wait.
+
+    Returns True if the child was reaped within POST_KILL_WAIT_SECONDS. If it
+    was not (e.g. uninterruptible D-state), log that it is being abandoned and
+    return False. The caller continues its own re-raise path and must not
+    treat the child as exited.
+    """
+    child.kill()
+    try:
+        child.wait(timeout=POST_KILL_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        log(f"{label}: child did not exit after SIGKILL; abandoning it")
+        return False
+    return True
+
+
 def relay_wrapper_main(argv: list[str]) -> int:
     """Run relay-shell behind a minimal signal-provenance shim.
 
@@ -913,11 +930,7 @@ def relay_wrapper_main(argv: list[str]) -> int:
     try:
         child.wait(timeout=RELAY_STOP_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
-        child.kill()
-        try:
-            child.wait(timeout=POST_KILL_WAIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            log("relay wrapper: child did not exit after SIGKILL; abandoning it")
+        _terminate_relay_child(child, "relay wrapper")
     recorder.reraise(signo)
     return 128 + signo
 
@@ -1332,7 +1345,7 @@ class CronSupervisor:
         except ProcessLookupError:
             pass
         try:
-            p.wait(timeout=5)
+            p.wait(timeout=TERM_LEADER_WAIT_SECONDS)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(p.pid, signal.SIGKILL)
