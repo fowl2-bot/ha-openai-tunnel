@@ -229,26 +229,85 @@ class CrashLoopBackoffTests(RelaySupervisorCase):
         self.assertEqual(outage["exit_code"], 1)
         self.assertIsNone(outage["signal_number"])
 
-    def test_sustained_uptime_resets_backoff(self):
-        sup = app.RelayShellSupervisor({})
-        running = MagicMock(pid=1)
-        running.poll.return_value = None
-        with patch.object(app.subprocess, "Popen", side_effect=[running, running]):
-            sup.tick(0)
-            sup.process.poll.return_value = 1
-            sup.tick(1000.5)
-            self.assertEqual(sup.backoff, 15)
-
-    def test_readiness_resets_failures(self):
+    def test_sustained_ready_uptime_resets_backoff(self):
         sup = app.RelayShellSupervisor({})
         sup.failures = 4
-        running = MagicMock(pid=1)
+        running = MagicMock(pid=101)
         running.poll.return_value = None
-        sup.process = running
-        with patch.object(app, "is_listening", return_value=True):
+        with patch.object(app.subprocess, "Popen", return_value=running):
             sup.tick(0)
-        self.assertTrue(sup.ready)
-        self.assertEqual(sup.failures, 0)
+        with patch.object(app, "is_listening", return_value=True):
+            sup.tick(1)
+        running.poll.return_value = 1
+        sup.tick(601)
+        self.assertEqual(sup.backoff, 15)
+
+    def test_ready_then_exit_crash_loop_escalates(self):
+        sup = app.RelayShellSupervisor({})
+        now = 0.0
+        delays = []
+        for pid in range(101, 108):
+            running = MagicMock(pid=pid)
+            running.poll.return_value = None
+            with patch.object(app.subprocess, "Popen", return_value=running):
+                sup.tick(now)
+            with patch.object(app, "is_listening", return_value=True):
+                sup.tick(now + 1)
+            self.assertTrue(sup.ready)
+            running.poll.return_value = 0
+            sup.tick(now + 30)
+            delays.append(sup.backoff)
+            now = sup.retry_at
+        self.assertEqual(delays, [15, 30, 60, 120, 240, 300, 300])
+        self.assertEqual(sup.failures, 5)
+
+    def test_hung_start_recycled_without_blocking_supervisor(self):
+        sup = app.RelayShellSupervisor({})
+        running = MagicMock(pid=101)
+        running.poll.return_value = None
+        with patch.object(app.subprocess, "Popen", return_value=running):
+            sup.tick(0)
+        with patch.object(app.os, "killpg") as killpg:
+            sup.tick(app.RELAY_START_TIMEOUT_SECONDS - 1)
+            running.send_signal.assert_not_called()
+            sup.tick(app.RELAY_START_TIMEOUT_SECONDS)
+            running.send_signal.assert_called_once_with(signal.SIGTERM)
+            self.assertTrue(sup.startup_timed_out)
+            running.wait.assert_not_called()
+            deadline = sup.startup_stop_deadline
+            sup.tick(deadline - 1)
+            killpg.assert_not_called()
+            sup.tick(deadline)
+            killpg.assert_called_once_with(101, signal.SIGKILL)
+            sup.tick(deadline + 1)
+            killpg.assert_called_once()
+            running.wait.assert_not_called()
+        running.poll.return_value = -signal.SIGKILL
+        sup.tick(deadline + 2)
+        self.assertIsNone(sup.process)
+        self.assertGreater(sup.retry_at, deadline + 2)
+        outage = json.loads(self.outage.read_text())
+        self.assertTrue(outage["startup_timeout"])
+        self.assertTrue(outage["supervisor_request"])
+        self.assertIn("startup readiness timeout", app.format_relay_outage_text(outage))
+        self.assertNotIn("external signal", app.format_relay_outage_text(outage))
+        self.assertEqual([e["event"] for e in read_events(self.events)],
+                         ["spawn", "startup-timeout", "startup-stop-escalated", "startup-timeout-exit"])
+
+    def test_startup_timeout_graceful_exit_does_not_escalate(self):
+        sup = app.RelayShellSupervisor({})
+        running = MagicMock(pid=102)
+        running.poll.return_value = None
+        with patch.object(app.subprocess, "Popen", return_value=running):
+            sup.tick(0)
+        sup.tick(app.RELAY_START_TIMEOUT_SECONDS)
+        running.poll.return_value = -signal.SIGTERM
+        with patch.object(app.os, "killpg") as killpg:
+            sup.tick(app.RELAY_START_TIMEOUT_SECONDS + 1)
+            killpg.assert_not_called()
+        self.assertIsNone(sup.process)
+        self.assertTrue(json.loads(self.outage.read_text())["startup_timeout"])
+        self.assertFalse(sup.startup_timed_out)
 
 
 class SupervisorStopTests(RelaySupervisorCase):
@@ -534,6 +593,15 @@ class ProvenanceFormatterTests(RelaySupervisorCase):
 
 
 class ProvenanceFileTests(RelaySupervisorCase):
+    def test_fallback_record_keeps_signal_number_without_sender(self):
+        recorder = object.__new__(app.SignalProvenanceRecorder)
+        recorder.provenance_path = str(self.provenance)
+        record = recorder.write_record(None, child_pid=123, signum=signal.SIGTERM)
+        self.assertEqual(record["signal_number"], signal.SIGTERM)
+        self.assertFalse(record["siginfo_available"])
+        self.assertIsNone(record["sender_pid"])
+        self.assertEqual(app.read_signal_provenance()["signal_number"], signal.SIGTERM)
+
     def test_reader_whitelists_fields_and_drops_secrets(self):
         self.write_provenance()
         raw = json.loads(self.provenance.read_text(encoding="utf-8"))
@@ -791,6 +859,43 @@ class RelayWrapperIntegrationTests(unittest.TestCase):
                 if wrapper.poll() is None:
                     wrapper.kill()
                     wrapper.wait()
+
+    def test_direct_child_sigterm_graceful_exit_has_no_wrapper_provenance(self):
+        start_py = Path(__file__).with_name("start.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            provenance = Path(tmp) / "signal.json"
+            ready = Path(tmp) / "child-pid"
+            marker = Path(tmp) / "handled"
+            child_script = (
+                "import os, pathlib, signal, time, sys\n"
+                "ready, marker = map(pathlib.Path, sys.argv[1:])\n"
+                "def handle(sig, frame):\n"
+                "    marker.write_text(str(sig))\n"
+                "    raise SystemExit(0)\n"
+                "signal.signal(signal.SIGTERM, handle)\n"
+                "ready.write_text(str(os.getpid()))\n"
+                "time.sleep(60)\n"
+            )
+            wrapper = subprocess.Popen(
+                [sys.executable, str(start_py), "--relay-wrapper", "--",
+                 sys.executable, "-c", child_script, str(ready), str(marker)],
+                env={**os.environ, "RELAY_SIGNAL_PROVENANCE": str(provenance)},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists())
+                child_pid = int(ready.read_text())
+                os.kill(child_pid, signal.SIGTERM)
+                self.assertEqual(wrapper.wait(timeout=5), 0)
+                self.assertEqual(marker.read_text(), str(signal.SIGTERM.value))
+                self.assertFalse(provenance.exists())
+            finally:
+                if wrapper.poll() is None:
+                    os.killpg(wrapper.pid, signal.SIGKILL)
+                    wrapper.wait(timeout=5)
 
     def test_wrapper_child_crash_propagates_exit_code(self):
         start_py = Path(__file__).with_name("start.py")

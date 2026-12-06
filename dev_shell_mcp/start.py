@@ -38,6 +38,7 @@ RELAY_RETRY_SECONDS = 15
 RELAY_MAX_BACKOFF_SECONDS = 300
 RELAY_BACKOFF_RESET_SECONDS = 600
 RELAY_STOP_GRACE_SECONDS = 10
+RELAY_START_TIMEOUT_SECONDS = 30
 DIAG_DIR = DATA_DIR / "diag"
 RELAY_EVENTS_LOG = DIAG_DIR / "relay-shell-events.jsonl"
 RELAY_OUTAGE_FILE = DIAG_DIR / "relay-shell-outage.json"
@@ -504,6 +505,7 @@ def build_relay_outage_record(
     started_at_unix: float | None = None,
     ended_at_unix: float | None = None,
     supervisor_request: bool = False,
+    startup_timeout: bool = False,
     ready: bool = False,
     retry_in_seconds: int | None = None,
 ) -> dict:
@@ -519,12 +521,14 @@ def build_relay_outage_record(
     si_code = provenance.get("si_code")
     siginfo_available = bool(provenance.get("siginfo_available"))
     external_signal = isinstance(signal_number, int) and signal_number > 0
-    if external_signal and not siginfo_available:
+    if startup_timeout:
+        note = "supervisor terminated relay-shell after startup readiness deadline"
+    elif external_signal and not siginfo_available:
         note = "signal provenance unavailable; sender unknown"
     elif external_signal:
         note = "sender captured from kernel siginfo"
     else:
-        note = "no external signal involved"
+        note = "no signal death reported; a handled direct-child signal cannot be excluded"
     return {
         "schema": 1,
         "component": "relay-shell",
@@ -538,6 +542,7 @@ def build_relay_outage_record(
         "si_code": si_code if isinstance(si_code, int) else None,
         "siginfo_available": siginfo_available,
         "supervisor_request": bool(supervisor_request),
+        "startup_timeout": bool(startup_timeout),
         "ready_before_exit": bool(ready),
         "started_at_unix": started_at_unix,
         "ended_at_unix": ended_at_unix,
@@ -555,16 +560,22 @@ def format_relay_outage_text(record: dict) -> str:
         stamp = "unknown"
     lines = [f"relay-shell outage at {stamp} (unix {ended})"]
     signo = record.get("signal_number")
-    if record.get("supervisor_request"):
+    if record.get("startup_timeout"):
+        cause = "startup readiness timeout (supervisor-requested recycle)"
+    elif record.get("supervisor_request"):
         cause = "supervisor-requested stop (not a crash)"
     elif isinstance(signo, int) and signo > 0:
         cause = f"external signal {record.get('signal') or signal_name(signo)} ({signo})"
     elif record.get("exit_code") is not None:
         cause = f"runtime exit with code {record['exit_code']}"
+        if record["exit_code"] == 0:
+            cause += " (a handled direct-child signal cannot be excluded)"
     else:
         cause = "unknown"
     lines.append(f"cause: {cause}")
-    if record.get("sender_pid") is not None:
+    if record.get("startup_timeout"):
+        pass  # The supervisor, not an external sender, initiated this stop.
+    elif record.get("sender_pid") is not None:
         lines.append(
             f"sender: pid {record['sender_pid']} uid {record.get('sender_uid')} (kernel siginfo)")
     elif isinstance(signo, int) and signo > 0:
@@ -767,11 +778,11 @@ class SignalProvenanceRecorder:
                 pass
         time.sleep(timeout)
 
-    def write_record(self, info: dict | None, child_pid: int | None) -> dict | None:
+    def write_record(self, info: dict | None, child_pid: int | None, *, signum: int | None = None) -> dict | None:
         if not self.provenance_path:
             return None
         now = time.time()
-        signo = info["signal_number"] if info else None
+        signo = info["signal_number"] if info else signum
         record = {
             "schema": 1,
             "component": "relay-shell-wrapper",
@@ -823,7 +834,7 @@ def relay_wrapper_command() -> list[str]:
 def relay_wrapper_main(argv: list[str]) -> int:
     """Run relay-shell behind a minimal signal-provenance shim.
 
-    The shim observes which signal hit relay-shell and from whom (when
+    The shim observes signals delivered to the wrapper and from whom (when
     kernel siginfo allows), forwards that signal to the child and re-raises
     it. It handles no credentials and records no environment or commands.
     """
@@ -839,6 +850,7 @@ def relay_wrapper_main(argv: list[str]) -> int:
     except OSError as exc:
         log(f"relay wrapper: cannot start relay-shell ({type(exc).__name__})")
         return 127
+    log(f"relay wrapper pid={os.getpid()} child_pid={child.pid} pgid={os.getpgrp()} sid={os.getsid(0)}")
     while True:
         received = recorder.pending()
         if received is not None:
@@ -852,7 +864,7 @@ def relay_wrapper_main(argv: list[str]) -> int:
             return code
         recorder.wait(0.05)
     signo, info = received
-    recorder.write_record(info, child_pid=child.pid)
+    recorder.write_record(info, child_pid=child.pid, signum=signo)
     try:
         os.kill(child.pid, signo)
     except ProcessLookupError:
@@ -1174,6 +1186,9 @@ class RelayShellSupervisor:
         self.process = None
         self.started_at = None
         self.ready = False
+        self.ready_at = None
+        self.startup_stop_deadline = None
+        self.startup_timed_out = False
         self.stop_requested = False
         self.retry_at = 0.0
         self.backoff = RELAY_RETRY_SECONDS
@@ -1202,11 +1217,33 @@ class RelayShellSupervisor:
         if self.process is not None:
             code = self.process.poll()
             if code is None:
-                if not self.ready and is_listening():
-                    self.ready = True
-                    self.failures = 0
-                    append_relay_event({"event": "ready", "pid": self.process.pid})
-                    log("relay-shell ready (MCP endpoint listening)")
+                if self.startup_timed_out:
+                    # Do not block the shared supervisor waiting for termination.
+                    # The wrapper gets its normal child-shutdown grace first.
+                    if self.startup_stop_deadline is not None and now >= self.startup_stop_deadline:
+                        try:
+                            os.killpg(self.process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        self.startup_stop_deadline = None
+                        append_relay_event({"event": "startup-stop-escalated", "pid": self.process.pid})
+                    return
+                if not self.ready:
+                    if is_listening():
+                        self.ready = True
+                        self.ready_at = now
+                        append_relay_event({"event": "ready", "pid": self.process.pid})
+                        log("relay-shell ready (MCP endpoint listening)")
+                    elif self.started_at is not None and now - self.started_at >= RELAY_START_TIMEOUT_SECONDS:
+                        self.startup_timed_out = True
+                        self.startup_stop_deadline = now + RELAY_STOP_GRACE_SECONDS + 5
+                        append_relay_event({"event": "startup-timeout", "pid": self.process.pid,
+                                            "uptime_seconds": now - self.started_at})
+                        log("relay-shell startup readiness timeout; recycling without stopping other children")
+                        try:
+                            self.process.send_signal(signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
                 return
             self._on_exit(now, code)
         if now < self.retry_at:
@@ -1217,6 +1254,9 @@ class RelayShellSupervisor:
                 stdin=subprocess.DEVNULL, start_new_session=True,
             )
             self.started_at = now
+            self.ready_at = None
+            self.startup_timed_out = False
+            self.startup_stop_deadline = None
             self.retry_at = now + self.backoff
             append_relay_event({
                 "event": "spawn", "pid": self.process.pid, "backoff_seconds": self.backoff})
@@ -1228,21 +1268,26 @@ class RelayShellSupervisor:
             append_relay_event({"event": "launch-failed", "error_type": type(exc).__name__})
             log(f"relay-shell launch failed ({type(exc).__name__}); retry scheduled")
 
-    def _next_backoff(self, uptime: float | None) -> int:
-        if uptime is not None and uptime >= RELAY_BACKOFF_RESET_SECONDS:
+    def _next_backoff(self, ready_uptime: float | None) -> int:
+        if ready_uptime is not None and ready_uptime >= RELAY_BACKOFF_RESET_SECONDS:
             self.failures = 0
-        delay = min(RELAY_RETRY_SECONDS * (2 ** self.failures), RELAY_MAX_BACKOFF_SECONDS)
-        self.failures += 1
+        delay = min(RELAY_RETRY_SECONDS * (2 ** min(self.failures, 5)), RELAY_MAX_BACKOFF_SECONDS)
+        self.failures = min(self.failures + 1, 5)
         return delay
 
     def _on_exit(self, now: float, code: int) -> None:
         pid = self.process.pid
         started = self.started_at
         ready = self.ready
+        ready_uptime = now - self.ready_at if self.ready_at is not None else None
+        startup_timed_out = self.startup_timed_out
         self.process = None
         self.ready = False
+        self.ready_at = None
+        self.startup_timed_out = False
+        self.startup_stop_deadline = None
         uptime = now - started if started is not None else None
-        delay = self._next_backoff(uptime)
+        delay = self._next_backoff(ready_uptime)
         self.backoff = delay
         self.retry_at = now + delay
         if self.stop_requested:
@@ -1253,7 +1298,17 @@ class RelayShellSupervisor:
             return
         ended_unix = time.time()
         started_unix = ended_unix - uptime if uptime is not None else None
-        if code < 0:
+        if startup_timed_out:
+            record = build_relay_outage_record(
+                pid=pid, exit_code=code if code >= 0 else None,
+                signal_number=-code if code < 0 else None,
+                started_at_unix=started_unix, ended_at_unix=ended_unix,
+                supervisor_request=True, startup_timeout=True, retry_in_seconds=delay)
+            append_relay_event({"event": "startup-timeout-exit", "pid": pid,
+                                "exit_code": code, "retry_in_seconds": delay})
+            write_relay_outage_record(record)
+            log(f"relay-shell startup timeout resolved (exit {code}); retry in {delay}s")
+        elif code < 0:
             signo = -code
             provenance = read_signal_provenance()
             # Ignore stale provenance from a previous wrapper/process lifetime.
@@ -1310,6 +1365,7 @@ class RelayShellSupervisor:
         code = p.returncode if isinstance(p.returncode, int) else None
         self.process = None
         self.ready = False
+        self.ready_at = None
         append_relay_event({"event": "supervisor-stop", "pid": p.pid, "exit_code": code})
         log(f"relay-shell stopped (supervisor request; exit {code})")
 
