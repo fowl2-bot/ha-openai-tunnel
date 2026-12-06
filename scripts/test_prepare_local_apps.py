@@ -211,6 +211,25 @@ class LocalAppsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uncommitted"):
             prepare(self.source, Path(self.tmp.name) / "other", ["first"])
 
+    def test_repository_default_apps_stage_offline(self):
+        # The documented #563 staging step must remain runnable on main.
+        # A real manifest regression (for example a duplicate top-level
+        # key) previously broke the fail-closed parser only here.
+        repository = Path(__file__).resolve().parents[1]
+        defaults = list(local_app_module.DEFAULT_APPS)
+        manifest = prepare(repository, self.output, defaults)
+        self.assertEqual(manifest["local_git_commit"],
+                         self.git_root(repository, "rev-parse", "HEAD").decode().strip())
+        self.assertEqual([app["slug"] for app in manifest["apps"]],
+                         ["local_" + app for app in defaults])
+        for app in manifest["apps"]:
+            self.assertEqual(app["boot"], "manual_only")
+            self.assertTrue(app["ports_disabled"])
+
+    @staticmethod
+    def git_root(root, *args):
+        return subprocess.check_output(["git", "-C", str(root), *args])
+
 
 if __name__ == "__main__":
     unittest.main()

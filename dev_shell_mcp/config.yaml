@@ -1228,7 +1228,6 @@ backup_exclude:
   - "/data/apps/data/*_dev_shell_mcp/workspace/meta-orchestrator-state/wake-registration.sqlite-wa"
   - "/data/apps/data/*_dev_shell_mcp/workspace/meta-orchestrator-state/wake-registration.sqlite-wa[!l]*"
   - "/data/apps/data/*_dev_shell_mcp/workspace/meta-orchestrator-state/wake-registration.sqlite-wal?*"
-panel_icon: mdi:console
 ingress: true
 ingress_port: 8097
 panel_title: Orch

@@ -79,8 +79,13 @@ Do not bind real media or publish any non-loopback ports.
 
 Use scripts/prepare_local_apps.py on the exact committed checkout to stage
 local app manifests with disabled host ports, manual boot and explicit
-local image tags. Staging is not image import, installation, or release
-acceptance. The full six-service build/smoke issue #563 and native
+local image tags:
+
+    python3 scripts/prepare_local_apps.py --source . --output /path/to/new-stage
+
+The staging preparer is fail-closed and covered by the host-only suite in
+media_stack/local-ci.sh. Staging is not image import, installation, or
+release acceptance. The full six-service build/smoke issue #563 and native
 acceptance #13/#14 remain separate from deployment. The Seerr fail-closed
 route must remain disabled until its native household security gate passes.
 

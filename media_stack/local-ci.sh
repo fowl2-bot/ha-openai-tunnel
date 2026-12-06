@@ -7,6 +7,7 @@ python3 -m unittest discover -s media_stack/sso/experience -p 'test_*.py' -q
 python3 -m unittest discover -s media_stack/experiments/books -p 'test_*.py' -q
 python3 -m unittest discover -s media_stack/experiments/subtitles -p 'test_*.py' -q
 python3 -m unittest discover -s media_stack/experiments/tizen -p 'test_*.py' -q
+python3 -m unittest discover -s scripts -p 'test_*.py' -q
 bash -n media_stack/smoke-runtime.sh
 bash -n media_stack/smoke-test.sh
 bash -n media_stack/sso/smoke-test.sh
