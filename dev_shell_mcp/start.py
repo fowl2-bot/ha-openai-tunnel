@@ -26,6 +26,7 @@ T3_PORT = 3773
 T3_BIN = "/data/home/.local/bin/t3"
 T3_RETRY_SECONDS = 15
 T3_SHUTDOWN_SECONDS = 60
+T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
 ORCH_WEB_RETRY_SECONDS = 15
 CRON_JOBS_FILE = Path("/data/cron/jobs.crontab")
 CRON_LOCKS_DIR = Path("/data/cron/locks")
@@ -938,10 +939,31 @@ class T3Supervisor:
         self.env = {**env, "PATH": ":".join([local_bin, *(p for p in path.split(":") if p != local_bin and path)])}
         self.process = None
         self.retry_at = 0.0
+        self.maintenance_stopped = False
 
     def tick(self, now: float) -> None:
         if not self.enabled:
             return
+        # Root-owned /data is not writable by the agent user. Treat any
+        # marker (including a malformed one) or inspection error as a hold.
+        try:
+            T3_STOP_FILE.lstat()
+        except FileNotFoundError:
+            held = False
+        except OSError:
+            held = True
+        else:
+            held = True
+        if held:
+            if not self.maintenance_stopped:
+                log("T3 maintenance hold requested; stopping supervised process")
+            self.maintenance_stopped = True
+            self.stop()
+            return
+        if self.maintenance_stopped:
+            log("T3 maintenance hold cleared; resuming supervision")
+            self.maintenance_stopped = False
+            self.retry_at = 0.0
         if self.process is not None:
             code = self.process.poll()
             if code is None:
