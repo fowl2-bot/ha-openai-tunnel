@@ -362,7 +362,8 @@ class ShutdownBudgetTests(unittest.TestCase):
                  START.POST_KILL_WAIT_SECONDS]
         self.assertEqual(stages["tunnel"], group)
         self.assertEqual(stages["web"], group)
-        self.assertEqual(stages["t3"], [START.T3_SHUTDOWN_SECONDS, START.T3_SIGKILL_WAIT_SECONDS])
+        self.assertEqual(stages["t3"], [START.T3_SHUTDOWN_SECONDS, START.DESCENDANT_TERM_GRACE_SECONDS,
+                                        START.T3_SIGKILL_WAIT_SECONDS])
         self.assertEqual(stages["cron"], [START.TERM_LEADER_WAIT_SECONDS, START.POST_KILL_WAIT_SECONDS])
         self.assertEqual(stages["relay"],
                          [START.RELAY_STOP_GRACE_SECONDS + 5, START.POST_KILL_WAIT_SECONDS])
@@ -376,8 +377,8 @@ class ShutdownBudgetTests(unittest.TestCase):
     def test_plain_stage_sum_is_119s_and_leaves_no_room_for_in_flight_tick_work(self):
         stages = self.stop_waits_in_finally_order()
         total = sum(sum(waits) for waits in stages.values())
-        # tunnel and web each include DESCENDANT_TERM_GRACE_SECONDS (2s): 115 + 2 + 2.
-        self.assertEqual(total, 119)
+        # tunnel, web and T3 each include DESCENDANT_TERM_GRACE_SECONDS (2s): 115 + 2 + 2 + 2.
+        self.assertEqual(total, 121)
         import yaml
         config = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text())
         self.assertEqual(config["timeout"], 120)
@@ -993,6 +994,58 @@ class GroupStopTests(unittest.TestCase):
             self.assertIs(web.process, replacement)
         self.assertEqual(spawned, [True])
         self.assertTrue(any("process group swept" in str(c) for c in log.call_args_list))
+
+    def test_t3_crash_sweeps_group_before_restart(self):
+        # #719 item 1: a T3 leader that exits between ticks must have its
+        # TERM-ignoring grandchild swept before the replacement starts.
+        import signal as _signal
+        import time
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
+        os.kill(leader.pid, _signal.SIGKILL)
+        self.assertTrue(_wait_exited_unreaped(leader.pid), "leader was already reaped")
+        t3 = START.T3Supervisor({"T3_AUTOSTART": "true"}, {})
+        t3.process = leader
+        spawned = []
+        replacement = mock.Mock(pid=4446)
+
+        def checking_popen(*args, **kwargs):
+            spawned.append(_pid_gone(grandchild))
+            return replacement
+
+        with mock.patch.object(START.subprocess, "Popen", side_effect=checking_popen), \
+             mock.patch.object(START, "log") as log:
+            now = time.monotonic()
+            t3.tick(now)
+            self.assertTrue(_pid_gone(grandchild), "grandchild survived the T3 crash sweep")
+            self.assertIsNone(t3.process)
+            self.assertIsNotNone(leader.returncode, "crash sweep left the leader unreaped")
+            t3.tick(now + START.T3_RETRY_SECONDS)
+            self.assertIs(t3.process, replacement)
+        self.assertEqual(spawned, [True])
+        self.assertTrue(any("process group swept" in str(c) for c in log.call_args_list))
+
+    def test_t3_stop_sweeps_group_while_leader_unreaped(self):
+        # #719 item 2: the T3 stop sweep must run before the leader is reaped,
+        # so its pgid cannot be recycled while the SIGKILL is in flight.
+        import signal as _signal
+        leader, grandchild = self.spawn_tree(self.SLEEPER_TREE)
+        t3 = START.T3Supervisor({"T3_AUTOSTART": "true"}, {})
+        t3.process = leader
+        real_killpg = os.killpg
+        unreaped_at_sweep = []
+
+        def recording(pgid, sig):
+            if sig == _signal.SIGKILL:
+                info = os.waitid(os.P_PID, leader.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                unreaped_at_sweep.append(info is not None)
+            return real_killpg(pgid, sig)
+
+        with mock.patch.object(START.os, "killpg", side_effect=recording), \
+             mock.patch.object(START, "log"):
+            t3.stop()
+        self.assertIsNone(t3.process)
+        self.assertEqual(unreaped_at_sweep, [True])
+        self.assertTrue(_pid_gone(grandchild), "grandchild survived T3 stop")
 
     def _assert_stop_sweeps_leader_exited_before_tick(self, supervisor_factory):
         # Regression for the leader that exits between supervisor ticks and is

@@ -70,9 +70,9 @@ When a change is made through another MCP tool (rather than a subprocess), run `
 - No credential broker; optional future enhancement.
 - CI builds amd64 and aarch64 and runs an amd64 smoke test.
 
-### Tunnel and Orch Web process groups
+### Tunnel, Orch Web and T3 process groups
 
-The tunnel and Orch Web workers run in their own session/process group. On a
+The tunnel, Orch Web and T3 workers run in their own session/process group. On a
 deliberate stop the launcher sends a group SIGTERM, gives descendants a
 bounded grace to finish cleanly, then group-SIGKILLs and reaps the leader.
 The same sweep runs when a leader crashes or exits on its own before `stop()`:
@@ -347,6 +347,15 @@ a process outside the session is not detected as long as one holder is inside
 it. The port must be visible in the launcher's network namespace, which holds
 for the add-on's loopback relay. If an orphan holds the port, the relay
 reports unready and retries until the orphan is removed by the operator.
+
+### Orphan listener on the relay port (issue #719)
+
+An orphan listener on the relay port now shows up as a visible
+`relay-shell not ready` log line that names the foreign PID and session, then
+as a startup-timeout retry loop. The supervisor never signals the orphan. The
+operator clears it by stopping the process with the reported PID, after
+confirming that its session matches the reported session. The next retry
+then starts the relay normally.
 
 ### Signal provenance capture
 

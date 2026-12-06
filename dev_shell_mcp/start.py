@@ -1472,11 +1472,16 @@ class T3Supervisor:
                 if self._drain_stop(now):
                     return
             else:
-                code = self.process.poll()
-                if code is None:
+                if not _leader_exited(self.process):
                     return
-                log(f"T3 exited ({code}); retry in {T3_RETRY_SECONDS}s")
+                # Crash/self-exit: sweep same-group survivors (TERM grace, then
+                # SIGKILL) while the leader is still unreaped, as the tunnel and
+                # Orch Web workers do, before any replacement starts.
+                reaped = _sweep_crashed_group(self.process, "T3")
+                code = _exit_status_text(self.process)
                 self.process = None
+                outcome = "swept" if reaped else "abandoned"
+                log(f"T3 exited ({code}); process group {outcome}; retry in {T3_RETRY_SECONDS}s")
                 self.retry_at = now + T3_RETRY_SECONDS
         if now < self.retry_at:
             return
@@ -1508,33 +1513,27 @@ class T3Supervisor:
             timeout = T3_SHUTDOWN_SECONDS
         else:
             timeout = max(0.1, T3_SHUTDOWN_SECONDS - (now - self.stop_requested_at))
-        sweep = False
-        try:
-            p.wait(timeout=_shutdown_clamp(timeout))
-            # The leader exited on SIGTERM (a real observed status, not a
-            # mock or a vanished child). Same-group descendants may still be
-            # running, and only a SIGKILL sweep reliably ends TERM-ignorers.
-            sweep = not self.kill_sent and isinstance(p.returncode, int)
-        except subprocess.TimeoutExpired:
-            if not self.kill_sent:
-                log("T3 shutdown grace expired; killing process group")
-                self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
-                self.kill_sent = True
-            try:
-                # Bound the post-SIGKILL reap: a D-state process cannot be
-                # reaped even after SIGKILL. Abandon tracking rather than hang
-                # launcher shutdown forever; the process remains unreapable
-                # until the kernel releases it.
-                p.wait(timeout=_shutdown_clamp(T3_SIGKILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
-            except subprocess.TimeoutExpired:
-                log("T3 did not exit after SIGKILL; abandoning unkillable process")
-        if sweep:
-            # The leader is already reaped here, so this relies on the kernel
-            # keeping a pgid in use while any member lives: it reaches the
-            # survivors, and when none remain it is a no-op (ESRCH). The only
-            # gap is a pid recycled in the instants between reap and signal.
-            time.sleep(_shutdown_clamp(DESCENDANT_TERM_GRACE_SECONDS))
+        # Observe the leader's exit without reaping it, so its pid (and pgid)
+        # stays reserved until the group sweep has been sent.
+        if _wait_leader_exit(p, _shutdown_clamp(timeout)):
+            # The leader exited on SIGTERM. Same-group descendants may still be
+            # running, and only the TERM-grace + SIGKILL sweep reliably ends
+            # TERM-ignorers. _finish_stop sweeps while unreaped, then reaps.
+            self._finish_stop(p)
+            return
+        if not self.kill_sent:
+            log("T3 shutdown grace expired; killing process group")
             self._killpg(p.pid, signal.SIGKILL, "SIGKILL")
+            self.kill_sent = True
+        try:
+            # Bound the post-SIGKILL reap: a D-state process cannot be reaped
+            # even after SIGKILL. Abandon tracking rather than hang launcher
+            # shutdown forever; the process remains unreapable until the kernel
+            # releases it. The group SIGKILL went out while the leader was
+            # still unreaped, so no pid-reuse window exists for it.
+            p.wait(timeout=_shutdown_clamp(T3_SIGKILL_WAIT_SECONDS, SHUTDOWN_REAP_FLOOR_SECONDS))
+        except subprocess.TimeoutExpired:
+            log("T3 did not exit after SIGKILL; abandoning unkillable process")
         self.process = None
         self.stop_requested_at = None
         self.kill_sent = False

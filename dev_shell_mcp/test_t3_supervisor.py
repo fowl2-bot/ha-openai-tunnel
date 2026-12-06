@@ -10,6 +10,15 @@ spec = importlib.util.spec_from_file_location("dev_shell_start", Path(__file__).
 app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
 
+def _mock_leader_wait(process, timeout):
+    """Mock stand-in for _wait_leader_exit: a MagicMock pid cannot be waitid'd,
+    so observe the exit through the mocked wait() with the same timeout."""
+    try:
+        process.wait(timeout=timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+
 class T3Tests(unittest.TestCase):
     def options(self, **kwargs):
         with tempfile.TemporaryDirectory() as d, patch.object(app, "OPTIONS_FILE", Path(d) / "absent"), patch.dict(os.environ, {"CONTROL_PLANE_TUNNEL_ID":"id", "CONTROL_PLANE_API_KEY":"key", **kwargs}, clear=True):
@@ -72,7 +81,7 @@ class T3Tests(unittest.TestCase):
     def test_shutdown(self):
         t3 = app.T3Supervisor(self.options(T3_AUTOSTART="true"), {})
         t3.process = MagicMock(pid=12345)
-        with patch.object(app.os, "killpg") as kill:
+        with patch.object(app.os, "killpg") as kill, patch.object(app, "_wait_leader_exit", side_effect=_mock_leader_wait):
             proc = t3.process
             t3.stop()
             kill.assert_called_once_with(12345, app.signal.SIGTERM)
@@ -84,7 +93,7 @@ class T3Tests(unittest.TestCase):
         proc = MagicMock(pid=12345)
         proc.wait.side_effect = [subprocess.TimeoutExpired("t3", 60), 0]
         t3.process = proc
-        with patch.object(app.os, "killpg") as kill:
+        with patch.object(app.os, "killpg") as kill, patch.object(app, "_wait_leader_exit", side_effect=_mock_leader_wait):
             t3.stop()
             self.assertEqual(kill.call_args_list, [
                 unittest.mock.call(12345, app.signal.SIGTERM),
@@ -246,7 +255,7 @@ class T3Tests(unittest.TestCase):
         proc = MagicMock(pid=12345)
         proc.wait.side_effect = [subprocess.TimeoutExpired("t3", 60), subprocess.TimeoutExpired("t3", 5)]
         t3.process = proc
-        with patch.object(app.os, "killpg"):
+        with patch.object(app.os, "killpg"), patch.object(app, "_wait_leader_exit", side_effect=_mock_leader_wait):
             t3.stop()  # must not hang
         self.assertEqual(proc.wait.call_args_list, [
             unittest.mock.call(timeout=60),
@@ -261,7 +270,7 @@ class T3Tests(unittest.TestCase):
         t3.process = proc
         t3.stop_requested_at = 100.0
         t3.kill_sent = False
-        with patch.object(app.time, "monotonic", return_value=130.0), patch.object(app.os, "killpg") as kill:
+        with patch.object(app.time, "monotonic", return_value=130.0), patch.object(app.os, "killpg") as kill, patch.object(app, "_wait_leader_exit", side_effect=_mock_leader_wait):
             t3.stop()
         kill.assert_not_called()  # 30s elapsed < 60s grace
         proc.wait.assert_called_once_with(timeout=30.0)
