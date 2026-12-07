@@ -1,7 +1,7 @@
 # Private Nix SSH cache (experimental)
 Separate from SMB. Native legacy SSH store, no HTTP server, no host Nix,
-no remote shell, no HA/Supervisor API. Uses a standard Supervisor media mapping; the app
-requires its own enforcing AppArmor policy to confine access. The app is
+no remote shell, no HA/Supervisor API. Uses a standard Supervisor media mapping with
+normal app protection defaults and a dedicated unprivileged SSH account. The app is
 manual boot and the host port is disabled by default. Keep it disabled
 until a private tailnet-only route to port 2222 is verified (HAOS port
 mapping alone is not a tailnet ACL). Do not enable public forwarding.
@@ -10,8 +10,8 @@ The pinned Debian base installs Nix/OpenSSH from Debian's package repositories.
 The runtime is separate from the persistent cache at
 /cache-media/dawnha_storage/@nix-cache (Nix logical store /nix/store).
 HAOS owns /data; the app refuses to start or accept a new production SSH
-session unless the dedicated HDD mount and subvolume are present and the
-custom AppArmor profile is enforcing. Host key persists in /data.
+session unless the dedicated HDD mount and subvolume are present.
+Host key persists in /data.
 Use a dedicated Ed25519 key for each read and publisher identity; only raw
 public keys go in app options. Verify the host fingerprint locally before
 pinning the public host key in clients' known_hosts. Do not disable strict
@@ -116,23 +116,32 @@ Supervisor supports mapping media at a custom destination; its Docker
 implementation uses recursive slave propagation (rslave). The supported
 app configuration maps media at /cache-media, without custom host bind
 mounts or custom systemd units. This does expose the whole media tree to
-the container namespace. The mandatory app-specific AppArmor allowlist
-permits media directory metadata at the two ancestors and file access
-only inside @nix-cache. No host networking, Docker socket, new privileged
-capabilities or Supervisor API grants. Parent directories must be real,
-root-owned and not writable by group or others. The existing storage
-guard is checked at startup and on each new external SSH session.
+the container namespace. Use the normal Supervisor/container protection
+defaults, not a custom AppArmor profile. No host networking, Docker
+socket, added privileged capabilities or Supervisor API grants.
+The dedicated SSH store account is UID/GID 10578, not Dev Shell's
+UID/GID 10001 (which owns or can write other media content). On DawnHA,
+the top-level @archive and @library are root:10001 mode 2775;
+media-stack is root:2100 mode 2775, and @backups is root:root mode 0700.
+The new UID/GID was not found in the Dev Shell account/group database.
+Check actual ownership, groups, ACLs and other writable content before
+deployment; the root-level permissions alone are not exhaustive proof.
+Do not recursively change permissions on household media.
+
+The trusted-home threat model deliberately accepts read access to
+other world-readable media and weaker containment if the app is
+compromised (in particular its root SSH daemon). This is not a
+multi-tenant security boundary. Ordinary store sessions run unprivileged
+and must not have write permissions to unrelated media. Parent
+directories must be real, root-owned and not writable by group or others.
+The existing storage guard is checked at startup and on each new
+external SSH session. Keep the SSH host port closed; only authenticated
+trusted devices may publish.
 
 References:
 https://contributors.home-assistant.io/apps/reference/configuration/
 https://contributors.home-assistant.io/apps/guides/security/
 https://github.com/home-assistant/supervisor/blob/main/supervisor/docker/app.py
-
-The AppArmor profile is a candidate, not yet validated in enforcing mode
-with a real mapped media tree. The profile name check alone does not prove
-that the loaded policy matches this file. Do not deploy on production media
-until the enforced positive/negative tests below pass. Do not use complain
-mode on real media or disable AppArmor to work around a denial.
 
 Provisioning checklist (operator approval and production reservation
 required; these steps have NOT been executed):
@@ -170,38 +179,31 @@ required; these steps have NOT been executed):
    No snapshots or cross-subvolume reflinks of the cache.
 2. The root-owned HDD and media directories must have no group/other
    write permission. Set only the newly created cache subvolume's
-   ownership to numeric 10001:10001 and mode 0700. Confirm its inode is
+   ownership to numeric 10578:10578 and mode 0700. Confirm its inode is
    256 (Btrfs subvolume root), and that no nested mount or symlink
    redirects it. Do not change permissions of unrelated media paths.
 
    ```sh
-   chown 10001:10001 "$cache"
+   chown 10578:10578 "$cache"
    chmod 0700 "$cache"
    stat -c 'inode=%i owner=%u:%g mode=%a' "$cache"
    ```
 
-3. First validate in a disposable container/VM with a synthetic Btrfs
-   top-level mount, a sibling subvolume, and a distinct private /data.
-   Compile and load the exact custom policy under its own name using an
-   authorized test host; do not weaken existing host policy. Verify that:
-   - enforcing profile is actually active (not docker-default, unconfined
-     or complain); container startup refuses these other labels;
-   - root and UID 10001 cannot read, create, modify, rename or unlink files
-     in the synthetic sibling; root can access the intended subvolume;
-   - symlinks and hardlinks cannot redirect writes or reads outside it;
-   - normal SSH key verification, signing/publication, substitution and
-     restart persistence work with the profile enforced;
-   - absent, wrong, read-only, redirected or removed HDD fails closed;
-     no new cache is created on the SSD; check per-session refusal as
-     well as startup. Do not detach a mounted HDD during a real upload;
-   - quota exhaustion is isolated and does not affect other apps.
+3. Validate the normal app startup using its dedicated store and
+   standard media mapping. Verify the actual mount, positive read/write
+   access to the cache as UID/GID 10578, and absence of write access
+   to unrelated media as that identity. Read access to otherwise
+   world-readable content is accepted. Check quota enforcement on
+   a disposable fixture, persistence across app restart, and refusal
+   when the HDD is absent or incorrect. No custom AppArmor acceptance
+   gate or host policy changes are required.
 
-   Then stage/install with manual boot, port mapping disabled and public
-   SSH keys only. Supervisor handles the normal media mount. Verify
+   Stage/install with manual boot, port mapping disabled and public SSH
+   keys only. Supervisor handles the normal media mount. Verify
    /cache-media/dawnha_storage is a distinct writable Btrfs top-level
    mount; confirm the actual source device and quota on the host.
-   Test the supported app restart and eventual host reboot. Do not
-   disable the profile or storage checks if HAOS disagrees.
+   Do not disable the storage guard if HAOS disagrees. Do not detach
+   the HDD while any cache session is active.
 
 4. Keep host key/options in the app's small SSD private data directory.
    The legacy /data/cache backup exclusion remains as a safeguard.
@@ -240,8 +242,7 @@ RPC. Do not unmount the disk while the service is running.
 For disposable local container tests only, set
 require_external_store=false in the fixture options JSON and bind a
 private fixture /data. This option is absent from the Supervisor schema;
-the fallback is refused if the media mapping exists. The production
-AppArmor policy also denies legacy /data/cache access.
+the fallback is refused if the media mapping exists. The mapped production app refuses this fallback.
 
 2026-12-06 regression evidence: 15 host unit tests and shell syntax
 passed. The final profile compiled on jLap with apparmor_parser
@@ -251,6 +252,21 @@ passed private-store signed publication and fresh SSH substitution
 0b8251c7e4814f6dbfe0f0444361402dcca9d46197db23e1824905b26b7dc1d9).
 The disposable network and container were confirmed absent after teardown.
 A separate native --check-store probe refused the noncustom profile.
-This is not evidence that the custom enforcing profile permits the
-real external store or denies sibling access; the enforced fixture
-tests remain mandatory before deployment.
+These were tests of the earlier custom-profile implementation, superseded
+by the operator decision on 2026-12-07 to rely on standard protection
+and a distinct unprivileged UID/GID. Custom-policy testing is no longer
+a prerequisite. The actual HDD mount, quota and ordinary write permissions
+still require validation.
+
+2026-12-07 standard-protection regression: all 15 unit tests passed.
+Rebuilt image 9b4e1b8e52544b72263cf6ee759336388bedc2514b308fece1a4bbcab3292573
+published both signed fixture outputs and substituted both over SSH into a
+fresh store, with equal hashes (op-4593-9nkv8g, exit 0, log SHA256
+1db26d8d3966e2f9f53dce789e05c96bb8d29d79e05815b97ae8e97a676bc175).
+Verified test server/network absent after teardown. A disposable native
+permissions fixture confirmed UID, GID and sole group 10578; cache write
+succeeds, world-readable sibling content is readable, archive/library-style
+group 10001 and media-stack group 2100 directories are not writable, and
+root-only backup directory is unreadable. Missing production mounts
+refused without a custom profile. These fixture checks are not proof of
+permissions throughout the actual household media tree or quota enforcement.

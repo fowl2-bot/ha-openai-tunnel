@@ -16,7 +16,7 @@ RUN = Path("/run/nix-cache")
 MEDIA = Path("/cache-media")
 HDD = MEDIA / "dawnha_storage"
 STORE = HDD / "@nix-cache"
-UID = 10001
+UID = 10578
 KEY = re.compile(r"ssh-ed25519 ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]*)?")
 
 
@@ -95,25 +95,17 @@ def verify_external_store(mountinfo, data, media=MEDIA):
     if (not stat.S_ISDIR(info.st_mode) or info.st_ino != 256
             or info.st_uid != UID or info.st_gid != UID
             or stat.S_IMODE(info.st_mode) != 0o700):
-        raise ValueError("Provision @nix-cache as a real Btrfs subvolume, UID/GID 10001, mode 0700")
+        raise ValueError("Provision @nix-cache as a real Btrfs subvolume, UID/GID 10578, mode 0700")
     return store
 
 
-def verify_profile(label):
-    if not re.fullmatch(r"(?:[A-Za-z0-9]+_)?nix_cache \(enforce\)", label.strip()):
-        raise ValueError("Nix cache requires its own enforcing AppArmor profile")
-
-
-def prepare_store(options, data=DATA, mountinfo=None, media=MEDIA, profile=None):
+def prepare_store(options, data=DATA, mountinfo=None, media=MEDIA):
     required = options.get("require_external_store", True)
     if type(required) is not bool:
         raise ValueError("require_external_store must be boolean")
     if mountinfo is None:
         mountinfo = Path("/proc/self/mountinfo").read_text()
     if required:
-        if profile is None:
-            profile = Path("/proc/self/attr/current").read_text()
-        verify_profile(profile)
         return verify_external_store(mountinfo, data, media)
     # Test-only escape hatch: never allow an SSD fallback in a mapped app.
     # Not exposed in Supervisor's options schema.

@@ -7,7 +7,7 @@ import tempfile
 from unittest.mock import Mock, patch
 import unittest
 
-from entrypoint import render, canonical_key, verify_external_store, prepare_store, allow_store_traversal, verify_profile
+from entrypoint import render, canonical_key, verify_external_store, prepare_store, allow_store_traversal
 
 
 def key(byte):
@@ -51,12 +51,18 @@ class StorageTests(unittest.TestCase):
 
     def test_dedicated_subvolume(self):
         parent = Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
-        subvolume = Mock(st_mode=stat.S_IFDIR | 0o700, st_uid=10001,
-                         st_gid=10001, st_ino=256)
+        subvolume = Mock(st_mode=stat.S_IFDIR | 0o700, st_uid=10578,
+                         st_gid=10578, st_ino=256)
         with patch("entrypoint.Path.lstat", side_effect=[parent, parent, subvolume]):
             self.assertEqual(self.verify(self.DATA_MOUNT, self.MEDIA_MOUNT,
                                          self.AUTOFS, self.HDD_MOUNT),
                              Path("/cache-media/dawnha_storage/@nix-cache"))
+
+    def test_external_preparation_uses_mount_guard_without_profile(self):
+        with patch("entrypoint.verify_external_store", return_value=Path("/cache-media/dawnha_storage/@nix-cache")) as verify:
+            store = prepare_store({}, Path("/data"), "fixture mountinfo")
+            verify.assert_called_once_with("fixture mountinfo", Path("/data"), Path("/cache-media"))
+            self.assertEqual(store, Path("/cache-media/dawnha_storage/@nix-cache"))
 
     def test_missing_or_wrong_mount_rejected(self):
         for mount in ("", self.HDD_MOUNT.replace(" / /cache-media", " /@library /cache-media"),
@@ -74,34 +80,25 @@ class StorageTests(unittest.TestCase):
         for props in ({"st_ino": 257}, {"st_uid": 0}, {"st_gid": 0},
                       {"st_mode": stat.S_IFDIR | 0o777},
                       {"st_mode": stat.S_IFLNK | 0o777}):
-            fields = dict(st_mode=stat.S_IFDIR | 0o700, st_uid=10001,
-                          st_gid=10001, st_ino=256)
+            fields = dict(st_mode=stat.S_IFDIR | 0o700, st_uid=10578,
+                          st_gid=10578, st_ino=256)
             fields.update(props)
             with patch("entrypoint.Path.lstat", side_effect=[parent, parent, Mock(**fields)]):
                 with self.subTest(props=props), self.assertRaises(ValueError):
                     self.verify(self.DATA_MOUNT, self.MEDIA_MOUNT, self.HDD_MOUNT)
         for bad in (Mock(st_mode=stat.S_IFDIR | 0o777, st_uid=0),
-                    Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=10001),
+                    Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=10578),
                     Mock(st_mode=stat.S_IFLNK | 0o777, st_uid=0)):
             with patch("entrypoint.Path.lstat", side_effect=[bad]):
                 with self.assertRaises(ValueError):
                     self.verify(self.DATA_MOUNT, self.MEDIA_MOUNT, self.HDD_MOUNT)
-
-    def test_profile_must_be_specific_and_enforcing(self):
-        for good in ("local_nix_cache (enforce)", "abcd1234_nix_cache (enforce)",
-                     "nix_cache (enforce)"):
-            verify_profile(good)
-        for bad in ("unconfined", "docker-default (enforce)", "local_nix_cache (complain)",
-                    "local_nix_cache (kill)", "local_other (enforce)"):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                verify_profile(bad)
 
     def test_missing_external_mount_does_not_create_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp)
             with patch("entrypoint.os.chown") as chown:
                 with self.assertRaises(ValueError):
-                    prepare_store({}, data, "", profile="local_nix_cache (enforce)")
+                    prepare_store({}, data, "")
                 chown.assert_not_called()
                 self.assertFalse((data / "cache").exists())
 
@@ -152,7 +149,7 @@ class DataTraversalTests(unittest.TestCase):
 
     def test_wrong_owner_or_symlink_fails(self):
         import stat
-        for mode, uid in ((stat.S_IFDIR | 0o700, 10001), (stat.S_IFLNK | 0o777, 0)):
+        for mode, uid in ((stat.S_IFDIR | 0o700, 10578), (stat.S_IFLNK | 0o777, 0)):
             data = Mock()
             data.lstat.return_value = Mock(st_mode=mode, st_uid=uid)
             with self.assertRaises(ValueError):
