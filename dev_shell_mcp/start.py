@@ -140,7 +140,7 @@ def read_options() -> dict[str, str]:
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
-    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART"):
+    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART", "ORCH_T3_WAKE_ENABLE"):
         value = content.get(key, False)
         if isinstance(value, bool):
             options[key] = str(value).lower()
@@ -150,6 +150,9 @@ def read_options() -> dict[str, str]:
             raise RuntimeError(f"{key} must be true or false")
     if options["T3_NETWORK"] == "true" and options["T3_AUTOSTART"] != "true":
         raise RuntimeError("T3_NETWORK requires T3_AUTOSTART")
+    for key in ("ORCH_T3_WAKE_ENVIRONMENT_ID", "ORCH_T3_PROVIDER_BINDINGS"):
+        value = content.get(key, "")
+        options[key] = value if isinstance(value, str) else ""
     value = content.get("ORCH_WEB_AUTOSTART", False)
     options["ORCH_WEB_AUTOSTART"] = "true" if value is True or isinstance(value, str) and value.lower() == "true" else "false"
     for key in ("ORCH_WEB_TAILSCALE_PEER", "ORCH_WEB_TAILSCALE_LOGINS"):
@@ -1686,6 +1689,54 @@ class OrchWebSupervisor:
 
 
 
+class OrchWatchSupervisor:
+    """Opt-in independent watcher, restarted on release/credential change."""
+
+    def __init__(self, options, env):
+        self.enabled = options.get("ORCH_T3_WAKE_ENABLE") == "true" and options.get("T3_AUTOSTART") == "true"
+        self.env = {k: v for k, v in env.items() if k in {"HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"}}
+        for key in ("ORCH_T3_WAKE_ENVIRONMENT_ID", "ORCH_T3_PROVIDER_BINDINGS"):
+            self.env[key] = options.get(key, "")
+        self.process = None
+        self.retry_at = 0.0
+        self.release_id = None
+
+    def tick(self, now, t3):
+        from orch_web_runtime import active_release_id
+        if not self.enabled or t3.maintenance_stopped or t3._maintenance_held() or t3.process is None or _leader_exited(t3.process):
+            self.stop()
+            return
+        try:
+            selected = active_release_id()
+        except (OSError, ValueError):
+            selected = None
+        if self.process is not None:
+            if _leader_exited(self.process):
+                _sweep_crashed_group(self.process, "Orch Watch")
+                self.process = None
+                self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+                log("Orch Watch exited; renewal or retry scheduled")
+            elif selected is not None and selected == self.release_id:
+                return
+            else:
+                self.stop()
+        if selected is None or now < self.retry_at:
+            return
+        self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+        try:
+            self.process = subprocess.Popen(["/usr/sbin/gosu", "devshell", "/opt/devshell/venv/bin/python", "-I", "-B", "/usr/local/bin/orch_watch_runtime.py"], cwd="/", env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.release_id = selected
+            log("Orch Watch worker started (delivery still gated by Orch)")
+        except OSError as exc:
+            log(f"Orch Watch launch failed ({type(exc).__name__}); retry scheduled")
+
+    def stop(self):
+        if self.process is not None:
+            terminate([self.process])
+            self.process = None
+            self.release_id = None
+
+
 TUNNEL_RETRY_SECONDS = 15
 
 
@@ -1967,6 +2018,7 @@ def main() -> int:
     children: list[subprocess.Popen[bytes]] = []
     t3 = T3Supervisor(options, shell_env)
     web = OrchWebSupervisor(options, shell_env)
+    watch = OrchWatchSupervisor(options, shell_env)
     tunnel = TunnelSupervisor(tunnel_env)
     cron = CronSupervisor(options, shell_env)
     relay = RelayShellSupervisor(shell_env)
@@ -1989,6 +2041,7 @@ def main() -> int:
         while not STOP:
             now = time.monotonic()
             t3.tick(now)
+            watch.tick(now, t3)
             web.tick(now)
             tunnel.tick(now)
             cron.tick(now)
@@ -2013,7 +2066,10 @@ def main() -> int:
                 web.stop()
             finally:
                 try:
-                    t3.stop()
+                    try:
+                        watch.stop()
+                    finally:
+                        t3.stop()
                 finally:
                     try:
                         cron.stop()
