@@ -6,6 +6,7 @@
 - Harden process-group shutdown and crash recovery across T3, relay-shell, tunnel and Orch Web: sweep surviving descendants, guard against PID reuse, preserve escalation across hold changes, and bound post-SIGKILL waits.
 - Capture direct relay-shell signal provenance at the receiver, preserving normal signal semantics and redacting sensitive data.
 - Verify relay listener ownership before declaring readiness, avoiding false success from an orphaned listener.
+- Add an opt-in supervised Orch T3 urgent-notice watcher with renewable scoped credentials and explicit environment binding; disabled by default.
 - Expand isolated supervisor, shutdown-budget, readiness and runtime regression coverage. Retain existing wheel and legacy runtime support; no Orch database migration is performed by this app update.
 
 ## 0.1.15 - 2026-12-06
