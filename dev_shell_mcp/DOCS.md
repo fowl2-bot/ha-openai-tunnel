@@ -613,3 +613,9 @@ supervision. The agent user does not have write access to the root-owned
 /data directory. This is an explicit stop request, not a T3 drain API or
 proof that external provider processes are idle. It does not disable the
 shell, web or tunnel services.
+
+## Optional Orch urgent T3 wake watcher
+
+Requires a released Orch with native stop/hold enforcement (#349), a valid existing shared candidate hold store, and supervised T3 (`T3_AUTOSTART: true`). Leave `ORCH_T3_WAKE_ENABLE` off until the exact local T3 environment and provider bindings have been checked. Set `ORCH_T3_WAKE_ENVIRONMENT_ID` to the operator-pinned UUID returned by the local protocol-2 environment descriptor and `ORCH_T3_PROVIDER_BINDINGS` to the JSON mapping of native namespaces to verified provider instance/driver pairs. For example, an installation using the matching instance and driver may use `{"opencode":{"instance":"opencode","driver":"opencode"}}`. Do not guess provider IDs. Enable using the HA app configuration, not by modifying the running container.
+
+The existing Dev Shell supervisor runs an isolated watcher worker as `devshell`. It obtains separate read and operate scoped T3 sessions (15-minute TTL), validates returned scopes and expiration, writes private per-run token files and recycles the watcher before expiry; revocation is best effort and TTL bounds crashes. Tokens are never logged or passed as process arguments. The persistent private `meta-orchestrator-state/t3-watch` directory retains the index and deduplication receipts across rotation, release and app restarts. Preserve that directory; do not discard the ledger. T3 maintenance stops the watcher; release changes recycle it. Missing or invalid credentials, pin, bindings, store or lifecycle evidence fail closed. This does not start the autonomous dispatcher or clear operator holds. Disable the option to roll back delivery while retaining receipts.

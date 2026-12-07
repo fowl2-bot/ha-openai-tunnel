@@ -123,10 +123,11 @@ RUN groupadd --gid 10001 devshell \
 COPY ha-lock /usr/local/bin/ha-lock
 COPY cron-job-run /usr/local/bin/cron-job-run
 COPY orch_web_runtime.py /usr/local/bin/orch_web_runtime.py
+COPY orch_watch_runtime.py /usr/local/bin/orch_watch_runtime.py
 COPY start.py /usr/local/bin/dev-shell-start.py
 RUN chmod 0755 /usr/local/bin/ha-lock \
     && chmod 0755 /usr/local/bin/cron-job-run \
-    && chmod 0644 /usr/local/bin/orch_web_runtime.py /usr/local/bin/dev-shell-start.py
+    && chmod 0644 /usr/local/bin/orch_web_runtime.py /usr/local/bin/orch_watch_runtime.py /usr/local/bin/dev-shell-start.py
 
 # Leave working directory independent of the initially empty /data volume.
 WORKDIR /
