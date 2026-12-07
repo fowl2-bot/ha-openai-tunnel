@@ -4,7 +4,7 @@
 
 - Support a persistent root-owned T3 maintenance hold and explicit resume; ignore untrusted markers. Allow up to 60 seconds for graceful T3 shutdown within the 120-second app stop timeout.
 - Harden process-group shutdown and crash recovery across T3, relay-shell, tunnel and Orch Web: sweep surviving descendants, guard against PID reuse, preserve escalation across hold changes, and bound post-SIGKILL waits.
-- Capture direct relay-shell signal provenance at the receiver, preserving normal signal semantics and redacting sensitive data.
+- Clarify relay-shell signal-provenance limits and add regression coverage. Sender attribution is recorded only when observed by the wrapper; signals sent directly to the child may have unknown senders.
 - Verify relay listener ownership before declaring readiness, avoiding false success from an orphaned listener.
 - Add an opt-in supervised Orch T3 urgent-notice watcher with renewable scoped credentials and explicit environment binding; disabled by default.
 - Expand isolated supervisor, shutdown-budget, readiness and runtime regression coverage. Retain existing wheel and legacy runtime support; no Orch database migration is performed by this app update.
