@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.16 - 2026-12-07
+
+- Support a persistent root-owned T3 maintenance hold and explicit resume; ignore untrusted markers. Allow up to 60 seconds for graceful T3 shutdown within the 120-second app stop timeout.
+- Harden process-group shutdown and crash recovery across T3, relay-shell, tunnel and Orch Web: sweep surviving descendants, guard against PID reuse, preserve escalation across hold changes, and bound post-SIGKILL waits.
+- Capture direct relay-shell signal provenance at the receiver, preserving normal signal semantics and redacting sensitive data.
+- Verify relay listener ownership before declaring readiness, avoiding false success from an orphaned listener.
+- Expand isolated supervisor, shutdown-budget, readiness and runtime regression coverage. Retain existing wheel and legacy runtime support; no Orch database migration is performed by this app update.
+
 ## 0.1.15 - 2026-12-06
 
 - Relay-shell is now an independently supervised child after startup: a relay-shell runtime crash or external signal no longer exits the whole process tree. The launcher records the event and keeps the outbound tunnel, T3, cron and Orch Web running, so the HA watchdog is no longer triggered by a relay-shell-only failure. (`--check-config` still runs before supervision starts and can abort startup on a config error.)
