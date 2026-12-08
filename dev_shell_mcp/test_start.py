@@ -78,7 +78,7 @@ class EnvironmentsTests(unittest.TestCase):
 
     def test_watcher_configuration_is_not_inherited_by_shared_children(self):
         with mock.patch.dict(os.environ, self.env(ORCH_T3_PROVIDER_BINDINGS="{fixture}",
-                             ORCH_T3_WAKE_ENABLE="true", ORCH_T3_API_ORIGIN="fixture",
+                             ORCH_T3_WAKE_ENABLE="true", ORCH_T3_ROUTINE_WAKE_ENABLE="1", ORCH_T3_API_ORIGIN="fixture",
                              ORCH_T3_TOKEN_FILE="fixture", ORCH_T3_LOCAL_AUTH="1",
                              ORCH_T3_INDEX_FILE="fixture"), clear=True):
             shell, tunnel = START.environments(options())

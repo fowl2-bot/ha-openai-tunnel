@@ -140,7 +140,7 @@ def read_options() -> dict[str, str]:
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
-    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART", "ORCH_T3_WAKE_ENABLE", "ORCH_T3_NATIVE_VERIFY_ENABLE"):
+    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART", "ORCH_T3_WAKE_ENABLE", "ORCH_T3_ROUTINE_WAKE_ENABLE", "ORCH_T3_NATIVE_VERIFY_ENABLE"):
         value = content.get(key, False)
         if isinstance(value, bool):
             options[key] = str(value).lower()
@@ -1736,6 +1736,7 @@ class OrchWatchSupervisor:
         self.env = {k: v for k, v in env.items() if k in {"HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"}}
         for key in ("ORCH_T3_WAKE_ENVIRONMENT_ID", "ORCH_T3_PROVIDER_BINDINGS"):
             self.env[key] = options.get(key, "")
+        self.env["ORCH_T3_ROUTINE_WAKE_ENABLE"] = "1" if self.enabled and options.get("ORCH_T3_ROUTINE_WAKE_ENABLE") == "true" else "0"
         self.process = None
         self.retry_at = 0.0
         self.release_id = None

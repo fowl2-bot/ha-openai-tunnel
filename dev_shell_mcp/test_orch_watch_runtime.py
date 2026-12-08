@@ -74,21 +74,24 @@ class WatchRuntimeTests(unittest.TestCase):
                 W.private_dir(link)
 
     def test_renewal_stops_child_and_revokes_pair(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
-            "HOME":"/data/home", "ORCH_T3_WAKE_ENVIRONMENT_ID":PIN, "ORCH_T3_PROVIDER_BINDINGS":BINDINGS,
-            "SUPERVISOR_TOKEN":"not-for-child", "ORCH_T3_TOKEN_FILE":"not-for-child",
-        }, clear=True), mock.patch.object(W, "STOP", False), mock.patch.object(W, "STATE", Path(directory)/"state"), mock.patch.object(W, "verify_environment"), mock.patch.object(W.signal, "signal"), mock.patch.object(W, "mint", side_effect=[("read-id","read-secret",1000), ("operate-id","operate-secret",1000)]), mock.patch.object(W.time, "monotonic", side_effect=[1, 900]), mock.patch.object(W, "revoke") as revoke, mock.patch.object(W.subprocess, "Popen") as popen:
-            process = popen.return_value
-            process.poll.return_value = None
-            self.assertEqual(W.main(), 0)
-            process.terminate.assert_called_once()
-            self.assertEqual([call.args[1] for call in revoke.call_args_list], ["read-id", "operate-id"])
-            child_env = popen.call_args.kwargs["env"]
-            self.assertNotIn("SUPERVISOR_TOKEN", child_env)
-            self.assertEqual(child_env["ORCH_T3_WAKE_ENABLE"], "1")
-            self.assertNotIn("read-secret", str(popen.call_args))
-            self.assertFalse(Path(child_env["ORCH_T3_TOKEN_FILE"]).exists())
-            self.assertTrue((Path(directory)/"state").is_dir())
+        for routine, expected in [("0","0"), ("1","1"), ("true","0")]:
+            with self.subTest(routine=routine):
+                with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
+                    "HOME":"/data/home", "ORCH_T3_WAKE_ENVIRONMENT_ID":PIN, "ORCH_T3_PROVIDER_BINDINGS":BINDINGS,
+                    "ORCH_T3_ROUTINE_WAKE_ENABLE":routine, "SUPERVISOR_TOKEN":"not-for-child", "ORCH_T3_TOKEN_FILE":"not-for-child",
+                }, clear=True), mock.patch.object(W, "STOP", False), mock.patch.object(W, "STATE", Path(directory)/"state"), mock.patch.object(W, "verify_environment"), mock.patch.object(W.signal, "signal"), mock.patch.object(W, "mint", side_effect=[("read-id","read-secret",1000), ("operate-id","operate-secret",1000)]), mock.patch.object(W.time, "monotonic", side_effect=[1, 900]), mock.patch.object(W, "revoke") as revoke, mock.patch.object(W.subprocess, "Popen") as popen:
+                    process = popen.return_value
+                    process.poll.return_value = None
+                    self.assertEqual(W.main(), 0)
+                    process.terminate.assert_called_once()
+                    self.assertEqual([call.args[1] for call in revoke.call_args_list], ["read-id", "operate-id"])
+                    child_env = popen.call_args.kwargs["env"]
+                    self.assertNotIn("SUPERVISOR_TOKEN", child_env)
+                    self.assertEqual(child_env["ORCH_T3_WAKE_ENABLE"], "1")
+                    self.assertEqual(child_env["ORCH_T3_ROUTINE_WAKE_ENABLE"], expected)
+                    self.assertNotIn("read-secret", str(popen.call_args))
+                    self.assertFalse(Path(child_env["ORCH_T3_TOKEN_FILE"]).exists())
+                    self.assertTrue((Path(directory)/"state").is_dir())
 
     def test_second_mint_failure_revokes_first_without_launch(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"ORCH_T3_WAKE_ENVIRONMENT_ID":PIN,"ORCH_T3_PROVIDER_BINDINGS":BINDINGS}, clear=True), mock.patch.object(W, "STOP", False), mock.patch.object(W, "STATE", Path(directory)/"state"), mock.patch.object(W.signal, "signal"), mock.patch.object(W, "verify_environment"), mock.patch.object(W, "mint", side_effect=[("read-id","secret",1000),ValueError("failed")]), mock.patch.object(W, "revoke") as revoke, mock.patch.object(W.subprocess, "Popen") as popen:
@@ -108,6 +111,10 @@ class WatchSupervisorTests(unittest.TestCase):
             watch = S.OrchWatchSupervisor({**opts,"ORCH_T3_WAKE_ENABLE":"true"}, {"HOME":"/data/home","SUPERVISOR_TOKEN":"secret"})
             watch.tick(1, t3)
             self.assertEqual(popen.call_count, 1)
+            self.assertEqual(popen.call_args.kwargs["env"]["ORCH_T3_ROUTINE_WAKE_ENABLE"], "0")
+            for urgent, routine, autostart, expected in [("true", "true", "true", "1"), ("false", "true", "true", "0"), ("true", "true", "false", "0"), ("true", "false", "true", "0")]:
+                candidate = S.OrchWatchSupervisor({**opts, "ORCH_T3_WAKE_ENABLE": urgent, "ORCH_T3_ROUTINE_WAKE_ENABLE": routine, "T3_AUTOSTART": autostart}, {"ORCH_T3_ROUTINE_WAKE_ENABLE":"1"})
+                self.assertEqual(candidate.env["ORCH_T3_ROUTINE_WAKE_ENABLE"], expected)
             self.assertNotIn("SUPERVISOR_TOKEN", popen.call_args.kwargs["env"])
             watch.tick(2, t3)
             self.assertEqual(popen.call_count, 1)

@@ -145,7 +145,8 @@ def main():
                 "ORCH_T3_API_ORIGIN": ORIGIN, "ORCH_T3_PROVIDER_BINDINGS": provider_bindings,
                 "ORCH_T3_INDEX_FILE": str(STATE / "index.json"),
                 "ORCH_T3_TOKEN_FILE": files[0], "ORCH_T3_WAKE_TOKEN_FILE": files[1],
-                "ORCH_T3_WAKE_ENVIRONMENT_ID": expected, "ORCH_T3_WAKE_ENABLE": "1"},
+                "ORCH_T3_WAKE_ENVIRONMENT_ID": expected, "ORCH_T3_WAKE_ENABLE": "1",
+                "ORCH_T3_ROUTINE_WAKE_ENABLE": "1" if os.environ.get("ORCH_T3_ROUTINE_WAKE_ENABLE") == "1" else "0"},
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 while not STOP and time.monotonic() < min(deadlines) - RENEW_MARGIN:
