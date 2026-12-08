@@ -140,7 +140,7 @@ def read_options() -> dict[str, str]:
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
-    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART", "ORCH_T3_WAKE_ENABLE"):
+    for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART", "ORCH_T3_WAKE_ENABLE", "ORCH_T3_NATIVE_VERIFY_ENABLE"):
         value = content.get(key, False)
         if isinstance(value, bool):
             options[key] = str(value).lower()
@@ -482,7 +482,8 @@ def seed_baked_uv_pythons(image_python_dir: Path, user_python_dir: Path) -> None
 
 
 def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
-    base = {key: value for key, value in os.environ.items() if key not in {
+    # Watcher configuration belongs to the watcher, not every shell or MCP.
+    base = {key: value for key, value in os.environ.items() if not key.startswith("ORCH_T3_") and key not in {
         "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
         "CONTROL_PLANE_API_KEY", "CONTROL_PLANE_TUNNEL_ID",
         "ORCH_WEB_PASSWORD", "ORCH_WEB_TAILSCALE_PEER", "ORCH_WEB_TAILSCALE_LOGINS",
@@ -1349,7 +1350,21 @@ class T3Supervisor:
         self.host = "0.0.0.0" if options.get("T3_NETWORK") == "true" else "127.0.0.1"
         local_bin = "/data/home/.local/bin"
         path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-        self.env = {**env, "PATH": ":".join([local_bin, *(p for p in path.split(":") if p != local_bin and path)])}
+        self.env = {**{k: v for k, v in env.items() if not k.startswith("ORCH_T3_")},
+                    "PATH": ":".join([local_bin, *(p for p in path.split(":") if p != local_bin and path)])}
+        # Explicit T3-only route. The shared shell remains native/standalone.
+        # Orch still verifies per-request native metadata and logical binding;
+        # these settings select the verifier but do not assert an identity.
+        if self.enabled and options.get("ORCH_T3_NATIVE_VERIFY_ENABLE") == "true":
+            try:
+                from orch_watch_runtime import bindings
+                mapping = bindings(options.get("ORCH_T3_PROVIDER_BINDINGS", ""))
+            except (ImportError, ValueError, TypeError):
+                log("T3 native verifier configuration invalid; refusing T3 startup")
+                self.enabled = False
+            else:
+                self.env.update(ORCH_T3_API_ORIGIN=f"http://127.0.0.1:{T3_PORT}",
+                                ORCH_T3_LOCAL_AUTH="1", ORCH_T3_PROVIDER_BINDINGS=mapping)
         self.process = None
         self.retry_at = 0.0
         self.maintenance_stopped = False

@@ -24,6 +24,30 @@ class T3Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(app, "OPTIONS_FILE", Path(d) / "absent"), patch.dict(os.environ, {"CONTROL_PLANE_TUNNEL_ID":"id", "CONTROL_PLANE_API_KEY":"key", **kwargs}, clear=True):
             return app.read_options()
 
+    def test_native_verifier_is_explicit_and_t3_scoped(self):
+        import json
+        mapping = '{"opencode":{"instance":"opencode","driver":"opencode"}}'
+        opts = self.options(T3_AUTOSTART="true", ORCH_T3_PROVIDER_BINDINGS=mapping)
+        inherited = {"PATH":"/usr/bin", "ORCH_T3_PROVIDER_BINDINGS":"wrong", "ORCH_T3_TOKEN_FILE":"fixture"}
+        self.assertEqual(opts["ORCH_T3_NATIVE_VERIFY_ENABLE"], "false")
+        self.assertFalse(any(k.startswith("ORCH_T3_") for k in app.T3Supervisor(opts, inherited).env))
+        t3 = app.T3Supervisor({**opts, "ORCH_T3_NATIVE_VERIFY_ENABLE":"true"}, inherited)
+        self.assertTrue(t3.enabled)
+        self.assertEqual(t3.env["ORCH_T3_API_ORIGIN"], "http://127.0.0.1:3773")
+        self.assertEqual(t3.env["ORCH_T3_LOCAL_AUTH"], "1")
+        self.assertEqual(json.loads(t3.env["ORCH_T3_PROVIDER_BINDINGS"]), json.loads(mapping))
+        self.assertNotIn("ORCH_T3_TOKEN_FILE", t3.env)
+        self.assertEqual(inherited["ORCH_T3_PROVIDER_BINDINGS"], "wrong")
+
+    def test_native_verifier_invalid_mapping_does_not_start_t3(self):
+        for value in ("", "{", '{"opencode":{}}'):
+            with self.subTest(value=value):
+                opts = self.options(T3_AUTOSTART="true", ORCH_T3_NATIVE_VERIFY_ENABLE="true",
+                                    ORCH_T3_PROVIDER_BINDINGS=value)
+                t3 = app.T3Supervisor(opts, {})
+                self.assertFalse(t3.enabled)
+                self.assertNotIn("ORCH_T3_API_ORIGIN", t3.env)
+
     def test_default_disabled(self):
         opts = self.options()
         self.assertEqual(opts["T3_AUTOSTART"], "false")

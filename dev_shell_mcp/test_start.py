@@ -76,6 +76,15 @@ class EnvironmentsTests(unittest.TestCase):
         self.assertEqual(tunnel["PATH"], path)
         self.assertNotEqual(shell["PATH"], tunnel["PATH"])
 
+    def test_watcher_configuration_is_not_inherited_by_shared_children(self):
+        with mock.patch.dict(os.environ, self.env(ORCH_T3_PROVIDER_BINDINGS="{fixture}",
+                             ORCH_T3_WAKE_ENABLE="true", ORCH_T3_API_ORIGIN="fixture",
+                             ORCH_T3_TOKEN_FILE="fixture", ORCH_T3_LOCAL_AUTH="1",
+                             ORCH_T3_INDEX_FILE="fixture"), clear=True):
+            shell, tunnel = START.environments(options())
+        for env in (shell, tunnel):
+            self.assertFalse(any(k.startswith("ORCH_T3_") for k in env))
+
     def test_tunnel_keeps_credential_isolation(self):
         with mock.patch.dict(os.environ, self.env(), clear=True):
             shell, tunnel = START.environments(options())
