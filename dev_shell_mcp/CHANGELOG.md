@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.18 - 2026-12-09
+
+- Isolate watcher settings from shared shell and tunnel environments and introduce explicit opt-in native T3 verifier configuration (#861).
+- Retain the deployed 0.1.17 relay UID listener ownership fix (#854).
+
 ## 0.1.17 - 2026-12-08
 
 - Fix relay-shell startup readiness on protected HAOS: perform socket ownership inspection under the relay UID, retaining exact session checks and fail-closed behavior.
