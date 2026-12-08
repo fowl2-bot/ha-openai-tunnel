@@ -55,6 +55,19 @@ class WatchRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 W.verify_environment("00000000-0000-0000-0000-000000000000")
 
+    def test_junie_binding_is_exact_and_unambiguous(self):
+        raw = json.loads(BINDINGS)
+        raw["junie"] = {"instance": "junie", "driver": "acpRegistry"}
+        self.assertEqual(json.loads(W.bindings(json.dumps(raw))), raw)
+        for binding in ({"instance": "mistral-vibe", "driver": "acpRegistry"},
+                        {"instance": "junie", "driver": "opencode"},
+                        {"instance": "junie", "driver": "acpRegistry", "extra": "x"}):
+            with self.subTest(binding=binding), self.assertRaises(ValueError):
+                W.bindings(json.dumps({"junie": binding}))
+        raw["codex"] = raw["junie"]
+        with self.assertRaises(ValueError):
+            W.bindings(json.dumps(raw))
+
     def test_private_state_and_token_files(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state"

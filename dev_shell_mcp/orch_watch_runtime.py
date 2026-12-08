@@ -85,9 +85,14 @@ def bindings(raw):
         raise ValueError("provider bindings required")
     seen = set()
     for namespace, row in data.items():
-        if namespace not in {"codex", "opencode", "antigravity"} or not isinstance(row, dict) or set(row) != {"instance", "driver"} or not all(valid_id(v) for v in row.values()):
+        if not isinstance(row, dict) or set(row) != {"instance", "driver"} or not all(valid_id(v) for v in row.values()):
             raise ValueError("invalid provider bindings")
         pair = (row["instance"], row["driver"])
+        if namespace == "junie":
+            if pair != ("junie", "acpRegistry"):
+                raise ValueError("invalid Junie provider binding")
+        elif namespace not in {"codex", "opencode", "antigravity"}:
+            raise ValueError("invalid provider bindings")
         if pair in seen:
             raise ValueError("ambiguous provider binding")
         seen.add(pair)
