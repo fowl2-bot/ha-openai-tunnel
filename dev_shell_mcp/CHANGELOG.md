@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19 - 2026-12-09
+
+- Add separate default-off routine historical review notice wake configuration (#863), scoped exclusively to the supervised Orch watcher. Requires urgent wakes and supervised T3; Orch retains free-model, hold and rate gates.
+
 ## 0.1.18 - 2026-12-09
 
 - Isolate watcher settings from shared shell and tunnel environments and introduce explicit opt-in native T3 verifier configuration (#861).
