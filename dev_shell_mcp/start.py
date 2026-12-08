@@ -691,6 +691,30 @@ def listener_ownership(port: int, session_id: int,
     return False, f"port {port} listener is not in supervised session {session_id}: {holders}"
 
 
+
+def supervised_listener_ownership(port: int, session_id: int) -> tuple[bool, str]:
+    """Scan as the relay UID: HAOS root lacks CAP_SYS_PTRACE for devshell fds."""
+    if os.geteuid() != 0:
+        return listener_ownership(port, session_id)
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/gosu", "devshell", "/opt/devshell/venv/bin/python",
+             "-I", "-B", os.path.abspath(__file__), "--relay-listener-owner",
+             str(port), str(session_id)],
+            env=_sanitized_helper_env(), cwd="/", stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=RELAY_OWNERSHIP_SCAN_SECONDS + 2,
+            check=False,
+        )
+        if result.returncode != 0:
+            return False, "relay UID ownership helper failed"
+        answer = json.loads(result.stdout.splitlines()[-1])
+        if not isinstance(answer, list) or len(answer) != 2 or type(answer[0]) is not bool or not isinstance(answer[1], str):
+            return False, "invalid relay UID ownership helper receipt"
+        return answer[0], answer[1]
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return False, "relay UID ownership unverifiable"
+
+
 def signal_name(signo: int) -> str:
     try:
         return signal.Signals(signo).name
@@ -1827,7 +1851,7 @@ class RelayShellSupervisor:
         if not is_listening():
             self.listener_note = None
             return False
-        owned, why = listener_ownership(PORT, self.process.pid)
+        owned, why = supervised_listener_ownership(PORT, self.process.pid)
         if owned:
             self.listener_note = None
             return True
@@ -2098,6 +2122,9 @@ def main() -> int:
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "--prepare-devshell-home":
         prepare_devshell_home(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.exit(0)
+    if len(sys.argv) == 4 and sys.argv[1] == "--relay-listener-owner":
+        print(json.dumps(listener_ownership(int(sys.argv[2]), int(sys.argv[3]))))
         sys.exit(0)
     if len(sys.argv) >= 2 and sys.argv[1] == "--relay-wrapper":
         args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

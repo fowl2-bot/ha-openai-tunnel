@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17 - 2026-12-08
+
+- Fix relay-shell startup readiness on protected HAOS: perform socket ownership inspection under the relay UID, retaining exact session checks and fail-closed behavior.
+
 ## 0.1.16 - 2026-12-07
 
 - Support a persistent root-owned T3 maintenance hold and explicit resume; ignore untrusted markers. Allow up to 60 seconds for graceful T3 shutdown within the 120-second app stop timeout.

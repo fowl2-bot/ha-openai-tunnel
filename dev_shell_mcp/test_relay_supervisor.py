@@ -238,7 +238,7 @@ class CrashLoopBackoffTests(RelaySupervisorCase):
         with patch.object(app.subprocess, "Popen", return_value=running):
             sup.tick(0)
         with patch.object(app, "is_listening", return_value=True), \
-                patch.object(app, "listener_ownership", return_value=(True, "")):
+                patch.object(app, "supervised_listener_ownership", return_value=(True, "")):
             sup.tick(1)
         running.poll.return_value = 1
         sup.tick(601)
@@ -254,7 +254,7 @@ class CrashLoopBackoffTests(RelaySupervisorCase):
             with patch.object(app.subprocess, "Popen", return_value=running):
                 sup.tick(now)
             with patch.object(app, "is_listening", return_value=True), \
-                    patch.object(app, "listener_ownership", return_value=(True, "")):
+                    patch.object(app, "supervised_listener_ownership", return_value=(True, "")):
                 sup.tick(now + 1)
             self.assertTrue(sup.ready)
             running.poll.return_value = 0
@@ -388,7 +388,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
                 patch.object(app, "T3Supervisor", lambda *a, **k: FakeWorker("t3")), \
                 patch.object(app, "CronSupervisor", lambda *a, **k: FakeWorker("cron")), \
                 patch.object(app, "is_listening", return_value=True), \
-                patch.object(app, "listener_ownership", return_value=(True, "")), \
+                patch.object(app, "supervised_listener_ownership", return_value=(True, "")), \
                 patch.object(app.subprocess, "Popen", side_effect=[first, later, later]), \
                 patch.object(app, "time") as fake_time:
             values = iter(float(i) / 2 for i in range(400))
@@ -446,7 +446,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
                 patch.object(app, "T3Supervisor", FakeWorker), \
                 patch.object(app, "CronSupervisor", FakeWorker), \
                 patch.object(app, "is_listening", return_value=True), \
-                patch.object(app, "listener_ownership", return_value=(True, "")), \
+                patch.object(app, "supervised_listener_ownership", return_value=(True, "")), \
                 patch.object(app.subprocess, "Popen", side_effect=[first, later]), \
                 patch.object(app, "time") as fake_time:
             values = iter(float(i) / 2 for i in range(400))
@@ -494,7 +494,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
                 patch.object(app, "T3Supervisor", FakeWorker), \
                 patch.object(app, "CronSupervisor", FakeWorker), \
                 patch.object(app, "is_listening", return_value=True), \
-                patch.object(app, "listener_ownership", return_value=(True, "")), \
+                patch.object(app, "supervised_listener_ownership", return_value=(True, "")), \
                 patch.object(app.subprocess, "Popen", return_value=running), \
                 patch.object(app, "time") as fake_time:
             values = iter(float(i) / 2 for i in range(400))
@@ -1482,6 +1482,25 @@ class RealListenerOwnershipTests(unittest.TestCase):
         with patch.object(app, "_open_pidfd", return_value=None):
             self.assertEqual(app._inspect_pid(victim.pid, inodes, victim.pid), (victim.pid, inodes))
         self.assertIsNone(app._inspect_pid(victim.pid, inodes, os.getsid(0)))
+
+
+
+
+class SupervisedOwnershipHelperTests(unittest.TestCase):
+    def test_same_uid_helper_contract(self):
+        with patch.object(app.os, "geteuid", return_value=0), patch.object(app.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '[true, ""]\n', "")
+            self.assertEqual(app.supervised_listener_ownership(8098, 42), (True, ""))
+            self.assertEqual(run.call_args.args[0][:3], ["/usr/sbin/gosu", "devshell", "/opt/devshell/venv/bin/python"])
+            self.assertEqual(run.call_args.args[0][-3:], ["--relay-listener-owner", "8098", "42"])
+            run.return_value = subprocess.CompletedProcess([], 0, '[false, "foreign"]\n', "")
+            self.assertEqual(app.supervised_listener_ownership(8098, 42), (False, "foreign"))
+            run.return_value = subprocess.CompletedProcess([], 0, '{"bad":true}\n', "")
+            self.assertFalse(app.supervised_listener_ownership(8098, 42)[0])
+            run.return_value = subprocess.CompletedProcess([], 1, "", "")
+            self.assertFalse(app.supervised_listener_ownership(8098, 42)[0])
+            run.side_effect = subprocess.TimeoutExpired([], 3)
+            self.assertFalse(app.supervised_listener_ownership(8098, 42)[0])
 
 
 if __name__ == "__main__":
