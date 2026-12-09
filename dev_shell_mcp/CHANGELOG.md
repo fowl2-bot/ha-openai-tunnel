@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21 - 2026-12-09
+
+- Launch the release-owned Orch watcher with reloadable private settings. Requires a compatible Orch release; subsequent watcher changes no longer require a DevShell rebuild. Retain the separate native T3 verifier bootstrap and maintenance gate.
+
 ## 0.1.20 - 2026-12-09
 
 - Accept the exact opt-in Junie ACP watcher binding (PR #482). Requires compatible Orch routine-recovery policy; all cost, identity and lifecycle safeguards remain in place.

@@ -1736,6 +1736,7 @@ class OrchWatchSupervisor:
         self.env = {k: v for k, v in env.items() if k in {"HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"}}
         for key in ("ORCH_T3_WAKE_ENVIRONMENT_ID", "ORCH_T3_PROVIDER_BINDINGS"):
             self.env[key] = options.get(key, "")
+        self.env["ORCH_T3_WAKE_ENABLE"] = "1" if self.enabled else "0"
         self.env["ORCH_T3_ROUTINE_WAKE_ENABLE"] = "1" if self.enabled and options.get("ORCH_T3_ROUTINE_WAKE_ENABLE") == "true" else "0"
         self.process = None
         self.retry_at = 0.0
@@ -1764,7 +1765,7 @@ class OrchWatchSupervisor:
             return
         self.retry_at = now + ORCH_WEB_RETRY_SECONDS
         try:
-            self.process = subprocess.Popen(["/usr/sbin/gosu", "devshell", "/opt/devshell/venv/bin/python", "-I", "-B", "/usr/local/bin/orch_watch_runtime.py"], cwd="/", env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.process = subprocess.Popen(["/usr/sbin/gosu", "devshell", "/data/home/.local/bin/orch", "t3-watch", "--supervised"], cwd="/", env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             self.release_id = selected
             log("Orch Watch worker started (delivery still gated by Orch)")
         except OSError as exc:
