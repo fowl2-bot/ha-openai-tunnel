@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.20 - 2026-12-09
+
+- Accept the exact opt-in Junie ACP watcher binding (PR #482). Requires compatible Orch routine-recovery policy; all cost, identity and lifecycle safeguards remain in place.
+
 ## 0.1.19 - 2026-12-09
 
 - Add separate default-off routine historical review notice wake configuration (#863), scoped exclusively to the supervised Orch watcher. Requires urgent wakes and supervised T3; Orch retains free-model, hold and rate gates.
