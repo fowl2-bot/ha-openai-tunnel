@@ -1,5 +1,30 @@
 # Dev Shell MCP for HAOS
 
+## Optional separate Orch MCP tunnel (candidate configuration)
+
+The optional `ORCH_TUNNEL_AUTOSTART` setting is disabled by default. After the
+native Orch build with Unix-socket MCP support is installed, an operator may
+configure a separately provisioned tunnel ID and API key in `ORCH_TUNNEL_ID`
+and `ORCH_TUNNEL_API_KEY`. This starts a second instance of the existing
+`TunnelSupervisor`; the current relay-shell tunnel keeps its existing ID,
+process, URL, and environment.
+
+The Orch MCP HTTP endpoint runs under `devshell` and binds only the local Unix
+socket `/data/orch-mcp/orch.sock`. Its parent directory is owned by
+`devshell:orch-mcp` with mode `0750`; the socket is mode `0660` and group
+`orch-mcp`. A dedicated `orch-tunnel` UID connects through that group and has
+its own mode-`0700` home. It does not share a UID with the existing tunnel
+client, and it cannot traverse `/data/home`. The tunnel API key remains in the
+tunnel client's environment and is not passed to the Orch MCP process.
+
+Socket permissions restrict which local processes can connect; they are not
+Orch authorization. Requests still use the native MCP dispatcher and its
+existing identity checks. MCP Apps `visibility` metadata is a client hint; the
+host's enforcement must be verified before relying on app-only visibility.
+This candidate adds no TCP listener, gateway, auth layer, tunnel registration,
+or credential provisioning. Enabling it requires a separately provisioned
+tunnel and explicit operator configuration; this change does not enable it.
+
 An isolated, persistent development shell with GitHub CLI, accessible to ChatGPT through the [OpenAI Secure MCP Tunnel](https://github.com/openai/tunnel-client). Uses the existing [relay-shell MCP server](https://github.com/rmednitzer/relay-shell) v0.5.3.
 
 This is a shell **inside the app container**, not a shell on the Home Assistant host. No privileged mode, Supervisor API, host networking or Docker socket. The local HA app source directory (`/local_apps`) and HA media directory (`/media`) are mapped writable; normal filesystem permissions still apply.

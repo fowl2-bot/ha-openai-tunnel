@@ -1294,6 +1294,9 @@ options:
   ORCH_WEB_TAILSCALE_PEER: ""
   ORCH_WEB_TAILSCALE_LOGINS: ""
   CONTROL_PLANE_TUNNEL_ID: null
+  ORCH_TUNNEL_AUTOSTART: false
+  ORCH_TUNNEL_ID: null
+  ORCH_TUNNEL_API_KEY: null
   LOG_LEVEL: info
   LOG_FORMAT: struct-text
 schema:
@@ -1310,5 +1313,8 @@ schema:
   ORCH_WEB_TAILSCALE_LOGINS: str?
   CONTROL_PLANE_TUNNEL_ID: str
   CONTROL_PLANE_API_KEY: password
+  ORCH_TUNNEL_AUTOSTART: bool
+  ORCH_TUNNEL_ID: str?
+  ORCH_TUNNEL_API_KEY: password?
   LOG_LEVEL: list(debug|info|warn|error)
   LOG_FORMAT: list(struct-text|json)

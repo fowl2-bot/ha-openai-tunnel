@@ -140,6 +140,19 @@ def read_options() -> dict[str, str]:
         options[key] = value.strip()
     options["LOG_LEVEL"] = str(content.get("LOG_LEVEL", "info"))
     options["LOG_FORMAT"] = str(content.get("LOG_FORMAT", "struct-text"))
+    value = content.get("ORCH_TUNNEL_AUTOSTART", False)
+    if isinstance(value, bool):
+        options["ORCH_TUNNEL_AUTOSTART"] = str(value).lower()
+    elif isinstance(value, str) and value.lower() in ("true", "false"):
+        options["ORCH_TUNNEL_AUTOSTART"] = value.lower()
+    else:
+        raise RuntimeError("ORCH_TUNNEL_AUTOSTART must be true or false")
+    options["ORCH_TUNNEL_ID"] = str(content.get("ORCH_TUNNEL_ID", "")).strip()
+    options["ORCH_TUNNEL_API_KEY"] = str(content.get("ORCH_TUNNEL_API_KEY", "")).strip()
+    if options["ORCH_TUNNEL_AUTOSTART"] == "true" and not all(
+        options[key] for key in ("ORCH_TUNNEL_ID", "ORCH_TUNNEL_API_KEY")
+    ):
+        raise RuntimeError("ORCH_TUNNEL_ID and ORCH_TUNNEL_API_KEY are required when ORCH_TUNNEL_AUTOSTART is true")
     for key in ("T3_AUTOSTART", "T3_NETWORK", "CRON_AUTOSTART", "ORCH_T3_WAKE_ENABLE", "ORCH_T3_ROUTINE_WAKE_ENABLE", "ORCH_T3_NATIVE_VERIFY_ENABLE"):
         value = content.get(key, False)
         if isinstance(value, bool):
@@ -325,6 +338,8 @@ def setup_folders() -> None:
         ("workspace", 10001, 10001, 0o750),
         ("audit", 10001, 10001, 0o700),
         ("tunnel-home", 10002, 10002, 0o700),
+        ("orch-tunnel-home", 10003, 10002, 0o700),
+        ("orch-mcp", 10001, 10003, 0o750),
     ):
         _trusted_dir(DATA_DIR / relative, uid, gid, mode)
     # Ensure /data/home exists as a non-symlink directory (direct child of /data).
@@ -481,11 +496,12 @@ def seed_baked_uv_pythons(image_python_dir: Path, user_python_dir: Path) -> None
         _seed_uv_entry(child, target, user_python_dir)
 
 
-def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str], dict[str, str] | None]:
     # Watcher configuration belongs to the watcher, not every shell or MCP.
     base = {key: value for key, value in os.environ.items() if not key.startswith("ORCH_T3_") and key not in {
         "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
         "CONTROL_PLANE_API_KEY", "CONTROL_PLANE_TUNNEL_ID",
+        "ORCH_TUNNEL_API_KEY", "ORCH_TUNNEL_ID", "ORCH_TUNNEL_AUTOSTART",
         "ORCH_WEB_PASSWORD", "ORCH_WEB_TAILSCALE_PEER", "ORCH_WEB_TAILSCALE_LOGINS",
     }}
     local_bin = "/data/home/.local/bin"
@@ -520,7 +536,22 @@ def environments(options: dict[str, str]) -> tuple[dict[str, str], dict[str, str
         "LOG_LEVEL": options["LOG_LEVEL"],
         "LOG_FORMAT": options["LOG_FORMAT"],
     }
-    return shell, tunnel
+    orch_tunnel = None
+    if options.get("ORCH_TUNNEL_AUTOSTART") == "true":
+        orch_tunnel = {
+            **base,
+            "HOME": "/data/orch-tunnel-home",
+            "XDG_CONFIG_HOME": "/data/orch-tunnel-home/.config",
+            "CONTROL_PLANE_TUNNEL_ID": options["ORCH_TUNNEL_ID"],
+            "CONTROL_PLANE_API_KEY": options["ORCH_TUNNEL_API_KEY"],
+            "MCP_SERVER_URL": "channel=main,url=http://orch-mcp/mcp,unix-socket=/data/orch-mcp/orch.sock",
+            "MCP_OAUTH_DISCOVERY": "disabled",
+            "HEALTH_LISTEN_ADDR": "127.0.0.1:8081",
+            "ALLOW_REMOTE_UI": "false",
+            "LOG_LEVEL": options["LOG_LEVEL"],
+            "LOG_FORMAT": options["LOG_FORMAT"],
+        }
+    return shell, tunnel, orch_tunnel
 
 
 def is_listening() -> bool:
@@ -1784,8 +1815,10 @@ TUNNEL_RETRY_SECONDS = 15
 class TunnelSupervisor:
     """Outbound tunnel is recovery-adjacent; keep shell up and retry on failure."""
 
-    def __init__(self, env: dict[str, str]):
+    def __init__(self, env: dict[str, str], *, user: str = "tunnel", args: tuple[str, ...] = ()):
         self.env = env
+        self.user = user
+        self.args = args
         self.process = None
         self.retry_at = 0.0
 
@@ -1807,7 +1840,7 @@ class TunnelSupervisor:
             # Own session/process group so stop() can signal tunnel-client and
             # any descendants without touching the launcher's group.
             self.process = subprocess.Popen(
-                ["gosu", "tunnel", "/usr/local/bin/tunnel-client", "run"],
+                ["gosu", self.user, "/usr/local/bin/tunnel-client", "run", *self.args],
                 env=self.env, cwd="/", start_new_session=True,
             )
             log("starting outbound MCP tunnel")
@@ -1819,6 +1852,65 @@ class TunnelSupervisor:
             return
         terminate([self.process])
         self.process = None
+
+
+ORCH_MCP_RETRY_SECONDS = 15
+
+
+class OrchMcpSupervisor:
+    """Optional native Orch Streamable HTTP endpoint for the independent tunnel."""
+
+    def __init__(self, enabled: bool, env: dict[str, str]):
+        self.enabled = enabled
+        self.env = env
+        self.process = None
+        self.retry_at = 0.0
+        self.release_id = None
+
+    def tick(self, now: float) -> None:
+        if not self.enabled:
+            return
+        from orch_web_runtime import active_release_id
+        try:
+            selected = active_release_id()
+        except (OSError, ValueError):
+            selected = None
+        if self.process is not None:
+            if _leader_exited(self.process):
+                _sweep_crashed_group(self.process, "orch-mcp")
+                code = _exit_status_text(self.process)
+                self.process = None
+                self.release_id = None
+                log(f"Orch MCP endpoint exited ({code}); retry scheduled")
+                self.retry_at = now + ORCH_MCP_RETRY_SECONDS
+            elif selected == self.release_id:
+                return
+            else:
+                self.stop()
+                self.retry_at = now
+                log("Orch MCP endpoint: activated release changed")
+        if now < self.retry_at:
+            return
+        self.retry_at = now + ORCH_MCP_RETRY_SECONDS
+        if selected is None:
+            log("Orch MCP endpoint: no valid activated release; retry scheduled")
+            return
+        try:
+            self.process = subprocess.Popen(
+                ["gosu", "devshell", "/data/home/.local/bin/orch", "mcp",
+                 "--unix-socket", "/data/orch-mcp/orch.sock", "--socket-group", "orch-mcp"],
+                env=self.env, cwd="/", start_new_session=True,
+            )
+            self.release_id = selected
+            log("starting optional native Orch MCP endpoint")
+        except OSError as exc:
+            log(f"Orch MCP endpoint launch failed ({type(exc).__name__}); retry scheduled")
+
+    def stop(self) -> None:
+        if self.process is not None:
+            terminate([self.process])
+            self.process = None
+            self.release_id = None
 
 
 class RelayShellSupervisor:
@@ -2055,12 +2147,15 @@ def main() -> int:
         log("relay-shell diagnostics: /data/diag (events, outage record, signal provenance)")
     else:
         log("relay-shell diagnostics unavailable; supervision continues without audit log")
-    shell_env, tunnel_env = environments(options)
+    shell_env, tunnel_env, orch_tunnel_env = environments(options)
     children: list[subprocess.Popen[bytes]] = []
     t3 = T3Supervisor(options, shell_env)
     web = OrchWebSupervisor(options, shell_env)
     watch = OrchWatchSupervisor(options, shell_env)
     tunnel = TunnelSupervisor(tunnel_env)
+    orch_mcp = OrchMcpSupervisor(orch_tunnel_env is not None, shell_env)
+    orch_tunnel = (None if orch_tunnel_env is None else
+                   TunnelSupervisor(orch_tunnel_env, user="orch-tunnel"))
     cron = CronSupervisor(options, shell_env)
     relay = RelayShellSupervisor(shell_env)
     try:
@@ -2084,6 +2179,9 @@ def main() -> int:
             t3.tick(now)
             watch.tick(now, t3)
             web.tick(now)
+            orch_mcp.tick(now)
+            if orch_tunnel is not None:
+                orch_tunnel.tick(now)
             tunnel.tick(now)
             cron.tick(now)
             relay.tick(now)
@@ -2101,24 +2199,31 @@ def main() -> int:
             # Covers STOP set without on_signal; keeps an earlier stamp.
             begin_shutdown()
         try:
-            tunnel.stop()
+            if orch_tunnel is not None:
+                orch_tunnel.stop()
         finally:
             try:
-                web.stop()
+                orch_mcp.stop()
             finally:
                 try:
-                    try:
-                        watch.stop()
-                    finally:
-                        t3.stop()
+                    tunnel.stop()
                 finally:
                     try:
-                        cron.stop()
+                        web.stop()
                     finally:
                         try:
-                            relay.stop()
+                            watch.stop()
                         finally:
-                            terminate(children)
+                            try:
+                                t3.stop()
+                            finally:
+                                try:
+                                    cron.stop()
+                                finally:
+                                    try:
+                                        relay.stop()
+                                    finally:
+                                        terminate(children)
 
 
 if __name__ == "__main__":

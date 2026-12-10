@@ -30,6 +30,9 @@ def options():
         "CONTROL_PLANE_API_KEY": "key",
         "LOG_LEVEL": "info",
         "LOG_FORMAT": "struct-text",
+        "ORCH_TUNNEL_AUTOSTART": "false",
+        "ORCH_TUNNEL_ID": "",
+        "ORCH_TUNNEL_API_KEY": "",
     }
 
 
@@ -44,7 +47,7 @@ class EnvironmentsTests(unittest.TestCase):
 
     def test_prepends_local_bin_to_shell_path(self):
         with mock.patch.dict(os.environ, self.env(), clear=True):
-            shell, tunnel = START.environments(options())
+            shell, tunnel, _ = START.environments(options())
         self.assertEqual(
             shell["PATH"],
             f"{LOCAL_BIN}:/usr/local/bin:/usr/bin:/bin",
@@ -53,26 +56,26 @@ class EnvironmentsTests(unittest.TestCase):
     def test_preserves_existing_path_entries(self):
         path = "/custom/bin:/usr/local/bin:/usr/bin:/bin"
         with mock.patch.dict(os.environ, self.env(PATH=path), clear=True):
-            shell, _ = START.environments(options())
+            shell, _, _ = START.environments(options())
         self.assertEqual(shell["PATH"], f"{LOCAL_BIN}:{path}")
 
     def test_avoids_duplicate_when_already_present(self):
         path = f"/usr/local/bin:{LOCAL_BIN}:/usr/bin:/bin"
         with mock.patch.dict(os.environ, self.env(PATH=path), clear=True):
-            shell, _ = START.environments(options())
+            shell, _, _ = START.environments(options())
         self.assertEqual(shell["PATH"].split(":").count(LOCAL_BIN), 1)
         self.assertTrue(shell["PATH"].startswith(f"{LOCAL_BIN}:"))
 
     def test_avoids_duplicate_when_already_first(self):
         path = f"{LOCAL_BIN}:/usr/local/bin:/usr/bin:/bin"
         with mock.patch.dict(os.environ, self.env(PATH=path), clear=True):
-            shell, _ = START.environments(options())
+            shell, _, _ = START.environments(options())
         self.assertEqual(shell["PATH"], path)
 
     def test_tunnel_path_unchanged(self):
         path = "/usr/local/bin:/usr/bin:/bin"
         with mock.patch.dict(os.environ, self.env(PATH=path), clear=True):
-            shell, tunnel = START.environments(options())
+            shell, tunnel, _ = START.environments(options())
         self.assertEqual(tunnel["PATH"], path)
         self.assertNotEqual(shell["PATH"], tunnel["PATH"])
 
@@ -81,17 +84,75 @@ class EnvironmentsTests(unittest.TestCase):
                              ORCH_T3_WAKE_ENABLE="true", ORCH_T3_ROUTINE_WAKE_ENABLE="1", ORCH_T3_API_ORIGIN="fixture",
                              ORCH_T3_TOKEN_FILE="fixture", ORCH_T3_LOCAL_AUTH="1",
                              ORCH_T3_INDEX_FILE="fixture"), clear=True):
-            shell, tunnel = START.environments(options())
+            shell, tunnel, _ = START.environments(options())
         for env in (shell, tunnel):
             self.assertFalse(any(k.startswith("ORCH_T3_") for k in env))
 
     def test_tunnel_keeps_credential_isolation(self):
         with mock.patch.dict(os.environ, self.env(), clear=True):
-            shell, tunnel = START.environments(options())
+            shell, tunnel, _ = START.environments(options())
         self.assertNotIn("CONTROL_PLANE_API_KEY", shell)
         self.assertNotIn("CONTROL_PLANE_TUNNEL_ID", shell)
         self.assertEqual(tunnel["CONTROL_PLANE_API_KEY"], "key")
         self.assertEqual(tunnel["CONTROL_PLANE_TUNNEL_ID"], "id")
+        self.assertIsNone(START.environments(options())[2])
+
+    def test_optional_orch_tunnel_has_separate_identity_and_unix_socket_url(self):
+        configured = {**options(), "ORCH_TUNNEL_AUTOSTART": "true",
+                      "ORCH_TUNNEL_ID": "orch-id", "ORCH_TUNNEL_API_KEY": "orch-key"}
+        with mock.patch.dict(os.environ, self.env(ORCH_TUNNEL_API_KEY="host-secret",
+                                                  ORCH_TUNNEL_ID="host-id"), clear=True):
+            shell, tunnel, orch_tunnel = START.environments(configured)
+        self.assertIsNotNone(orch_tunnel)
+        self.assertNotIn("ORCH_TUNNEL_API_KEY", shell)
+        self.assertEqual(tunnel["CONTROL_PLANE_API_KEY"], "key")
+        self.assertEqual(orch_tunnel["CONTROL_PLANE_TUNNEL_ID"], "orch-id")
+        self.assertEqual(orch_tunnel["CONTROL_PLANE_API_KEY"], "orch-key")
+        self.assertEqual(orch_tunnel["HOME"], "/data/orch-tunnel-home")
+        self.assertEqual(orch_tunnel["MCP_SERVER_URL"],
+                         "channel=main,url=http://orch-mcp/mcp,unix-socket=/data/orch-mcp/orch.sock")
+
+    def test_orch_tunnel_requires_both_credentials_only_when_enabled(self):
+        content = {"CONTROL_PLANE_TUNNEL_ID": "shell", "CONTROL_PLANE_API_KEY": "shell-key",
+                   "ORCH_TUNNEL_AUTOSTART": "true"}
+        with mock.patch.object(START, "OPTIONS_FILE", Path("/tmp/nonexistent-devshell-options")), \
+             mock.patch.dict(os.environ, content, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "ORCH_TUNNEL_ID and ORCH_TUNNEL_API_KEY"):
+                START.read_options()
+
+
+class OptionalSupervisorTests(unittest.TestCase):
+    def test_tunnel_supervisor_uses_requested_user_and_args(self):
+        supervisor = START.TunnelSupervisor({"safe": "env"}, user="orch-tunnel",
+                                            args=("--mcp.server-url=channel=main,url=http://orch-mcp/mcp,unix-socket=/data/orch-mcp/orch.sock",))
+        popen = mock.Mock()
+        with mock.patch.object(START.subprocess, "Popen", return_value=popen) as launch:
+            supervisor.tick(100)
+        self.assertEqual(launch.call_args.args[0][1], "orch-tunnel")
+        self.assertIn("--mcp.server-url=channel=main,url=http://orch-mcp/mcp,unix-socket=/data/orch-mcp/orch.sock",
+                      launch.call_args.args[0])
+
+    def test_orch_mcp_supervisor_does_not_start_when_disabled(self):
+        supervisor = START.OrchMcpSupervisor(False, {"safe": "env"})
+        with mock.patch.object(START.subprocess, "Popen") as launch:
+            supervisor.tick(100)
+        launch.assert_not_called()
+
+    def test_orch_mcp_supervisor_restarts_only_on_release_change(self):
+        selected = ["a" * 64]
+        runtime = types.SimpleNamespace(active_release_id=lambda: selected[0])
+        process = mock.Mock(pid=0, poll=lambda: None, returncode=None)
+        supervisor = START.OrchMcpSupervisor(True, {"safe": "env"})
+        with mock.patch.dict(START.sys.modules, {"orch_web_runtime": runtime}), \
+             mock.patch.object(START.subprocess, "Popen", return_value=process) as launch, \
+             mock.patch.object(START, "terminate") as stop:
+            supervisor.tick(100)
+            supervisor.tick(101)
+            self.assertEqual(launch.call_count, 1)
+            selected[0] = "b" * 64
+            supervisor.tick(102)
+        self.assertEqual(launch.call_count, 2)
+        stop.assert_called_once_with([process])
 
 
 class SetupFoldersTests(unittest.TestCase):
@@ -292,7 +353,7 @@ class MainCleanupTests(unittest.TestCase):
             def tick(self, now): pass
         with mock.patch.object(start, "read_options", return_value=options), \
              mock.patch.object(start, "setup_folders"), \
-             mock.patch.object(start, "environments", return_value=({}, {})), \
+             mock.patch.object(start, "environments", return_value=({}, {}, None)), \
              mock.patch.object(start, "TunnelSupervisor", FakeTunnel), \
              mock.patch.object(start, "T3Supervisor", FakeT3), \
              mock.patch.object(start, "OrchWebSupervisor", FakeWeb), \

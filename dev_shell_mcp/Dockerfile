@@ -117,6 +117,9 @@ RUN groupadd --gid 10001 devshell \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /data/home --shell /bin/bash devshell \
     && groupadd --gid 10002 tunnel \
     && useradd --uid 10002 --gid 10002 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin tunnel \
+    && groupadd --gid 10003 orch-mcp \
+    && usermod --append --groups orch-mcp devshell \
+    && useradd --uid 10003 --gid 10002 --groups orch-mcp --no-create-home --home-dir /data/orch-tunnel-home --shell /usr/sbin/nologin orch-tunnel \
     && mkdir -p /data \
     && chmod 0755 /usr/local/bin/tunnel-client
 
