@@ -230,7 +230,7 @@ class T3Tests(unittest.TestCase):
 
     def test_no_tunnel_credentials_in_t3_env(self):
         with patch.dict(os.environ, {"CONTROL_PLANE_API_KEY":"secret","SUPERVISOR_TOKEN":"secret"}, clear=True):
-            shell, tunnel = app.environments(self.options())
+            shell, tunnel, _ = app.environments(self.options())
         self.assertNotIn("CONTROL_PLANE_API_KEY", shell)
         self.assertNotIn("SUPERVISOR_TOKEN", shell)
         self.assertEqual(shell["RELAY_SHELL_HTTP_HOST"], "127.0.0.1")

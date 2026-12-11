@@ -381,7 +381,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
         later.poll.return_value = None
         with patch.object(app, "read_options", return_value=options), \
                 patch.object(app, "setup_folders"), \
-                patch.object(app, "environments", return_value=({}, {})), \
+                patch.object(app, "environments", return_value=({}, {}, None)), \
                 patch.object(app.subprocess, "run"), \
                 patch.object(app, "TunnelSupervisor", lambda env: FakeWorker("tunnel")), \
                 patch.object(app, "OrchWebSupervisor", lambda *a, **k: FakeWorker("web")), \
@@ -439,7 +439,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
 
         with patch.object(app, "read_options", return_value=options), \
                 patch.object(app, "setup_folders"), \
-                patch.object(app, "environments", return_value=({}, {})), \
+                patch.object(app, "environments", return_value=({}, {}, None)), \
                 patch.object(app.subprocess, "run"), \
                 patch.object(app, "TunnelSupervisor", FakeWorker), \
                 patch.object(app, "OrchWebSupervisor", FakeWorker), \
@@ -487,7 +487,7 @@ class MainLoopIsolationTests(RelaySupervisorCase):
 
         with patch.object(app, "read_options", return_value=options), \
                 patch.object(app, "setup_folders"), \
-                patch.object(app, "environments", return_value=({}, {})), \
+                patch.object(app, "environments", return_value=({}, {}, None)), \
                 patch.object(app.subprocess, "run"), \
                 patch.object(app, "TunnelSupervisor", FakeWorker), \
                 patch.object(app, "OrchWebSupervisor", FakeWorker), \

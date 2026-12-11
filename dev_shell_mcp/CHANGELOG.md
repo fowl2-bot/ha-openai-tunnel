@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.22 - 2026-12-12
+
+- Refresh immutable uv/uvx to 0.13.14 and GitHub CLI to 2.107.0 using verified release checksums for both architectures.
+- Include the previously merged optional independent Orch tunnel, disabled by default.
+
 ## 0.1.21 - 2026-12-09
 
 - Launch the release-owned Orch watcher with reloadable private settings. Requires a compatible Orch release; subsequent watcher changes no longer require a DevShell rebuild. Retain the separate native T3 verifier bootstrap and maintenance gate.

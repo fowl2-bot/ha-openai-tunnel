@@ -57,12 +57,12 @@ RUN set -eu; \
     rm -f /tmp/devshell-openssl-smoke
 
 # Pinned GitHub CLI release, checksum-verified.
-ARG GH_VERSION=2.106.0
+ARG GH_VERSION=2.107.0
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) checksum=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033 ;; \
-        arm64) checksum=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67 ;; \
+        amd64) checksum=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 ;; \
+        arm64) checksum=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f ;; \
         *) echo "Unsupported GitHub CLI architecture: $arch" >&2; exit 1 ;; \
     esac; \
     asset="gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
@@ -75,12 +75,12 @@ RUN set -eu; \
     gh --version
 
 # Pinned uv/uvx, checksum-verified. Keep them in the immutable image.
-ARG UV_VERSION=0.13.13
+ARG UV_VERSION=0.13.14
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) uv_target=x86_64-unknown-linux-gnu; checksum=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9 ;; \
-        arm64) uv_target=aarch64-unknown-linux-gnu; checksum=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e ;; \
+        amd64) uv_target=x86_64-unknown-linux-gnu; checksum=7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595 ;; \
+        arm64) uv_target=aarch64-unknown-linux-gnu; checksum=491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc ;; \
         *) echo "Unsupported uv architecture: $arch" >&2; exit 1 ;; \
     esac; \
     asset="uv-${uv_target}.tar.gz"; \

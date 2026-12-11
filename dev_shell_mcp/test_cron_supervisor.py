@@ -183,7 +183,7 @@ class CronSupervisorTests(unittest.TestCase):
 
     def test_default_enabled_from_option(self):
         with patch.dict(os.environ, {"CONTROL_PLANE_API_KEY": "secret"}, clear=True):
-            shell, _ = app.environments(options())
+            shell, _, _ = app.environments(options())
             cron = app.CronSupervisor(options(), shell)
         self.assertTrue(cron.enabled)
         self.assertNotIn("CONTROL_PLANE_API_KEY", cron.env)
