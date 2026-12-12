@@ -178,17 +178,46 @@ def proxy_authenticate(tailnet_peer=None, allowed_logins=frozenset()):
     return authenticate
 
 
+_INGRESS_PREFIX_RE = re.compile(r"/api/hassio_ingress/[A-Za-z0-9_-]{1,512}/?")
+
+
+def _valid_ingress_prefix(value):
+    return isinstance(value, str) and bool(_INGRESS_PREFIX_RE.fullmatch(value))
+
+
 def ingress_mount(app, authenticate):
     """Only a peer-authenticated Supervisor request may set the HA mount."""
     def wrapped(env, start_response):
         env = dict(env)
         env["SCRIPT_NAME"] = ""
-        if env.get("REQUEST_METHOD", "GET").upper() in ("GET", "HEAD") and env.get("REMOTE_ADDR") == SUPERVISOR_PEER and authenticate(env):
-            prefix = env.get("HTTP_X_INGRESS_PATH", "")
-            if not isinstance(prefix, str) or not re.fullmatch(r"/api/hassio_ingress/[A-Za-z0-9_-]{1,512}/?", prefix):
+        if (env.get("REQUEST_METHOD", "GET").upper() in ("GET", "HEAD")
+                and env.get("REMOTE_ADDR") == SUPERVISOR_PEER
+                and authenticate(env)):
+            forwarded = env.get("HTTP_X_FORWARDED_PREFIX")
+            legacy = env.get("HTTP_X_INGRESS_PATH")
+            # HA >= 2026.12.0 sets/sanitizes X-Forwarded-Prefix (manifest minimum).
+            # Prefer the standard header; accept X-Ingress-Path only as a narrowly
+            # scoped fallback when the standard header is absent. Never weaken
+            # validation, never fall back on malformed/conflicting new header, and
+            # never apply a prefix twice.
+            if forwarded is not None:
+                if not _valid_ingress_prefix(forwarded):
+                    start_response("400 Bad Request", [("Content-Length", "0")])
+                    return [b""]
+                prefix = forwarded.rstrip("/")
+                if legacy is not None and (not _valid_ingress_prefix(legacy)
+                                           or legacy.rstrip("/") != prefix):
+                    start_response("400 Bad Request", [("Content-Length", "0")])
+                    return [b""]
+            elif legacy is not None:
+                if not _valid_ingress_prefix(legacy):
+                    start_response("400 Bad Request", [("Content-Length", "0")])
+                    return [b""]
+                prefix = legacy.rstrip("/")
+            else:
                 start_response("400 Bad Request", [("Content-Length", "0")])
                 return [b""]
-            env["SCRIPT_NAME"] = prefix.rstrip("/")
+            env["SCRIPT_NAME"] = prefix
         return app(env, start_response)
     return wrapped
 

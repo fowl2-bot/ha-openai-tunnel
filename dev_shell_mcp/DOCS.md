@@ -606,13 +606,17 @@ or rollback restarts only the web worker. A missing or invalid activation
 fails closed; it never falls back to the mutable checkout or system Python.
 Set ORCH_WEB_AUTOSTART only after confirming HA Supervisor ingress admin
 authorization and trusted peer identity. The internal 8097 listener is not
-mapped to the host. HA Ingress uses its validated X-Ingress-Path from the
-authenticated Supervisor peer; direct Tailscale access requires the independently
-verified proxy peer and explicit login allowlist. Do not trust forwarded IPs
-or publish the listener. Stop the previous temporary tmux dashboard before
-enabling the supervised listener. Test admin/non-admin and unauthenticated
-access, navigation, and restart recovery on the actual HA instance before
-accepting rollout. Selective backup and durable-directory migration are separate.
+mapped to the host. HA Ingress uses the validated `X-Forwarded-Prefix` from the
+authenticated Supervisor peer (HA >= 2026.12.0 manifest minimum; Supervisor
+sanitizes it). When the standard header is absent, the runtime accepts a
+validated legacy `X-Ingress-Path` fallback only; malformed or conflicting
+prefix headers are rejected and never fall back. Direct Tailscale access
+requires the independently verified proxy peer and explicit login allowlist.
+Do not trust forwarded IPs or publish the listener. Stop the previous
+temporary tmux dashboard before enabling the supervised listener. Test
+admin/non-admin and unauthenticated access, navigation, and restart recovery on
+the actual HA instance before accepting rollout. Selective backup and
+durable-directory migration are separate.
 
 
 ## Historical validation

@@ -221,6 +221,8 @@ class WebRuntimeTests(unittest.TestCase):
         self.assertRegex(config, r"(?m)^panel_admin: true$")
         self.assertRegex(config, r"(?m)^ingress: true$")
         self.assertRegex(config, r"(?m)^ingress_port: 8097$")
+        # X-Forwarded-Prefix is only trustworthy from HA >= 2026.12.0.
+        self.assertRegex(config, r'(?m)^homeassistant: "2026\.12\.0"$')
 
 
     def test_failure_backoff(self):
@@ -305,6 +307,88 @@ class WebRuntimeTests(unittest.TestCase):
 
 
 
+    def test_waitress_real_socket_ingress_prefix_and_identity(self):
+        import http.client
+        import threading
+        try:
+            from waitress import create_server
+        except ImportError:
+            self.skipTest("Waitress not installed in offline test environment")
+        with patch.object(runtime, "SUPERVISOR_PEER", "127.0.0.2"):
+            auth = runtime.proxy_authenticate("127.0.0.3", {LOGIN})
+
+            def app(env, start_response):
+                identity = auth(env)
+                if identity is None:
+                    start_response("401 Unauthorized", [("Content-Length", "0")])
+                    return [b""]
+                body = json.dumps({
+                    "id": identity,
+                    "script": env.get("SCRIPT_NAME", ""),
+                    "path": env.get("PATH_INFO", ""),
+                }).encode()
+                start_response("200 OK", [("Content-Type", "application/json"),
+                                          ("Content-Length", str(len(body)))])
+                return [body]
+
+            mounted = runtime.ingress_mount(app, auth)
+            server = create_server(mounted, host="127.0.0.1", port=0, threads=2,
+                clear_untrusted_proxy_headers=True, channel_timeout=5,
+                max_request_header_size=8192, max_request_body_size=1024,
+                connection_limit=32, expose_tracebacks=False)
+            thread = threading.Thread(target=server.run, daemon=True)
+            thread.start()
+            try:
+                prefix = "/api/hassio_ingress/test-token"
+                cases = [
+                    ("127.0.0.2", [("X-Remote-User-Id", HA),
+                        ("X-Forwarded-Prefix", prefix)], 200,
+                        {"id": "ha:" + HA, "script": prefix, "path": "/"}),
+                    # Legacy header fallback still works when standard header is absent.
+                    ("127.0.0.2", [("X-Remote-User-Id", HA),
+                        ("X-Ingress-Path", prefix)], 200,
+                        {"id": "ha:" + HA, "script": prefix, "path": "/"}),
+                    # Both present and matching: mounted once.
+                    ("127.0.0.2", [("X-Remote-User-Id", HA),
+                        ("X-Forwarded-Prefix", prefix), ("X-Ingress-Path", prefix)],
+                        200, {"id": "ha:" + HA, "script": prefix, "path": "/"}),
+                    # Conflicting headers are rejected, not silently downgraded.
+                    ("127.0.0.2", [("X-Remote-User-Id", HA),
+                        ("X-Forwarded-Prefix", "/api/hassio_ingress/other"),
+                        ("X-Ingress-Path", prefix)], 400, None),
+                    # Malformed standard header is rejected even with valid legacy.
+                    ("127.0.0.2", [("X-Remote-User-Id", HA),
+                        ("X-Forwarded-Prefix", "//evil.example"),
+                        ("X-Ingress-Path", prefix)], 400, None),
+                    # Spoofed/non-supervisor peer never gets ingress mount or HA identity.
+                    ("127.0.0.1", [("X-Remote-User-Id", HA),
+                        ("X-Forwarded-Prefix", prefix)], 401, None),
+                    # Tailnet peer keeps its own auth and no ingress mount.
+                    ("127.0.0.3", [("Tailscale-User-Login", LOGIN)], 200,
+                        {"id": "tailscale:" + LOGIN, "script": "", "path": "/"}),
+                ]
+                for peer, headers, expected, payload in cases:
+                    with self.subTest(peer=peer, headers=headers):
+                        conn = http.client.HTTPConnection("127.0.0.1",
+                            server.effective_port, timeout=5, source_address=(peer, 0))
+                        try:
+                            conn.putrequest("GET", "/")
+                            for k, v in headers:
+                                conn.putheader(k, v)
+                            conn.endheaders()
+                            response = conn.getresponse()
+                            body = response.read()
+                            self.assertEqual(response.status, expected)
+                            if payload is not None:
+                                self.assertEqual(json.loads(body), payload)
+                        finally:
+                            conn.close()
+            finally:
+                server.close()
+                server.task_dispatcher.shutdown()
+                thread.join(timeout=5)
+
+
     def test_ingress_mount_peer_binding(self):
         calls = []
         def app(env, start_response):
@@ -314,16 +398,88 @@ class WebRuntimeTests(unittest.TestCase):
         mounted = runtime.ingress_mount(app, self.auth)
         prefix = "/api/hassio_ingress/test-token"
         for env, expected in [
-            ({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA, "HTTP_X_INGRESS_PATH": prefix}, prefix),
-            ({"REMOTE_ADDR": TAIL, "HTTP_TAILSCALE_USER_LOGIN": LOGIN, "HTTP_X_INGRESS_PATH": prefix}, ""),
-            ({"REMOTE_ADDR": "127.0.0.1", "HTTP_X_REMOTE_USER_ID": HA, "HTTP_X_INGRESS_PATH": prefix, "SCRIPT_NAME": prefix}, ""),
+            # Standard header (HA >= 2026.12.0) is preferred.
+            ({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+              "HTTP_X_FORWARDED_PREFIX": prefix}, prefix),
+            # Legacy header remains a narrow fallback when the standard header is absent.
+            ({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+              "HTTP_X_INGRESS_PATH": prefix}, prefix),
+            # Both present and matching: use standard header, do not apply twice.
+            ({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+              "HTTP_X_FORWARDED_PREFIX": prefix, "HTTP_X_INGRESS_PATH": prefix}, prefix),
+            # Trailing slash normalizes the same way for both headers.
+            ({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+              "HTTP_X_FORWARDED_PREFIX": prefix + "/", "HTTP_X_INGRESS_PATH": prefix}, prefix),
+            # Non-supervisor peers never get a mount, regardless of headers.
+            ({"REMOTE_ADDR": TAIL, "HTTP_TAILSCALE_USER_LOGIN": LOGIN,
+              "HTTP_X_FORWARDED_PREFIX": prefix}, ""),
+            ({"REMOTE_ADDR": "127.0.0.1", "HTTP_X_REMOTE_USER_ID": HA,
+              "HTTP_X_FORWARDED_PREFIX": prefix, "SCRIPT_NAME": prefix}, ""),
         ]:
             mounted(env, lambda *_: None)
             self.assertEqual(calls[-1], expected)
-        for bad in ("", "//evil.example", "/api/hassio_ingress/../x", "/api/hassio_ingress/x?y"):
-            statuses = []
-            mounted({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA, "HTTP_X_INGRESS_PATH": bad}, lambda status, _: statuses.append(status))
-            self.assertEqual(statuses, ["400 Bad Request"])
+
+        bad = ("", "//evil.example", "/api/hassio_ingress/../x", "/api/hassio_ingress/x?y")
+        for value in bad:
+            with self.subTest(header="X-Forwarded-Prefix", value=value):
+                statuses = []
+                mounted({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+                    "HTTP_X_FORWARDED_PREFIX": value}, lambda status, _: statuses.append(status))
+                self.assertEqual(statuses, ["400 Bad Request"])
+            with self.subTest(header="X-Ingress-Path", value=value):
+                statuses = []
+                mounted({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+                    "HTTP_X_INGRESS_PATH": value}, lambda status, _: statuses.append(status))
+                self.assertEqual(statuses, ["400 Bad Request"])
+
+        # Malformed or conflicting new header must not fall back to legacy.
+        conflict_cases = [
+            {"HTTP_X_FORWARDED_PREFIX": "/api/hassio_ingress/other",
+             "HTTP_X_INGRESS_PATH": prefix},
+            {"HTTP_X_FORWARDED_PREFIX": "//evil.example",
+             "HTTP_X_INGRESS_PATH": prefix},
+            {"HTTP_X_FORWARDED_PREFIX": "",
+             "HTTP_X_INGRESS_PATH": prefix},
+            {"HTTP_X_FORWARDED_PREFIX": prefix,
+             "HTTP_X_INGRESS_PATH": "/api/hassio_ingress/other"},
+            {"HTTP_X_FORWARDED_PREFIX": prefix,
+             "HTTP_X_INGRESS_PATH": "//evil.example"},
+        ]
+        for headers in conflict_cases:
+            with self.subTest(conflict=headers):
+                statuses = []
+                mounted({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+                    **headers}, lambda status, _: statuses.append(status))
+                self.assertEqual(statuses, ["400 Bad Request"])
+
+        # Authenticated Supervisor request with no recognized prefix header is invalid.
+        statuses = []
+        mounted({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA},
+            lambda status, _: statuses.append(status))
+        self.assertEqual(statuses, ["400 Bad Request"])
+
+    def test_ingress_mount_requires_authenticated_supervisor_get_head(self):
+        calls = []
+        def app(env, start_response):
+            calls.append((env.get("SCRIPT_NAME"), env.get("PATH_INFO")))
+            start_response("200 OK", [("Content-Length", "0")])
+            return [b""]
+        mounted = runtime.ingress_mount(app, self.auth)
+        prefix = "/api/hassio_ingress/test-token"
+        # POST is not ingress-mounted (read-only mount gate) even with valid auth/header.
+        statuses = []
+        mounted({"REQUEST_METHOD": "POST", "PATH_INFO": "/",
+            "REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+            "HTTP_X_FORWARDED_PREFIX": prefix}, lambda status, _: statuses.append(status))
+        self.assertEqual(statuses, ["200 OK"])
+        self.assertEqual(calls[-1][0], "")
+        # Unauthenticated supervisor peer never gets mount.
+        statuses = []
+        mounted({"REQUEST_METHOD": "GET", "PATH_INFO": "/",
+            "REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": "garbage",
+            "HTTP_X_FORWARDED_PREFIX": prefix}, lambda status, _: statuses.append(status))
+        self.assertEqual(statuses, ["200 OK"])
+        self.assertEqual(calls[-1][0], "")
 
     def test_real_v3_application(self):
         import os
@@ -355,12 +511,19 @@ class WebRuntimeTests(unittest.TestCase):
                 status = []
                 body = b"".join(app({"REQUEST_METHOD": "GET", "PATH_INFO": path,
                     "REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
-                    "HTTP_X_INGRESS_PATH": prefix}, lambda s, h: status.append(s)))
+                    "HTTP_X_FORWARDED_PREFIX": prefix}, lambda s, h: status.append(s)))
                 self.assertEqual(status, ["200 OK"])
                 self.assertIn(('href="' + prefix + '/issues"').encode(), body)
+            # Legacy X-Ingress-Path fallback still works when standard header is absent.
+            status = []
+            body = b"".join(app({"REQUEST_METHOD": "GET", "PATH_INFO": "/",
+                "REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA,
+                "HTTP_X_INGRESS_PATH": prefix}, lambda s, h: status.append(s)))
+            self.assertEqual(status, ["200 OK"])
+            self.assertIn(('href="' + prefix + '/issues"').encode(), body)
             for env, expected in [
-                ({"REMOTE_ADDR": TAIL, "HTTP_TAILSCALE_USER_LOGIN": LOGIN, "HTTP_X_INGRESS_PATH": prefix}, "200 OK"),
-                ({"REMOTE_ADDR": "127.0.0.1", "HTTP_X_REMOTE_USER_ID": HA, "HTTP_X_INGRESS_PATH": prefix}, "401 Unauthorized"),
+                ({"REMOTE_ADDR": TAIL, "HTTP_TAILSCALE_USER_LOGIN": LOGIN, "HTTP_X_FORWARDED_PREFIX": prefix}, "200 OK"),
+                ({"REMOTE_ADDR": "127.0.0.1", "HTTP_X_REMOTE_USER_ID": HA, "HTTP_X_FORWARDED_PREFIX": prefix}, "401 Unauthorized"),
                 ({"REMOTE_ADDR": runtime.SUPERVISOR_PEER, "HTTP_X_REMOTE_USER_ID": HA, "REQUEST_METHOD": "POST"}, "405 Method Not Allowed"),
             ]:
                 status = []
