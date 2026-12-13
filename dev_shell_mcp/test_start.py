@@ -1,6 +1,7 @@
 """Focused tests for dev_shell_mcp.start.environments."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -119,6 +120,145 @@ class EnvironmentsTests(unittest.TestCase):
              mock.patch.dict(os.environ, content, clear=True):
             with self.assertRaisesRegex(RuntimeError, "ORCH_TUNNEL_ID and ORCH_TUNNEL_API_KEY"):
                 START.read_options()
+
+
+class OrchTunnelCredentialNormalizationTests(unittest.TestCase):
+    def _read_env(self, content):
+        with mock.patch.object(START, "OPTIONS_FILE", Path("/tmp/nonexistent-devshell-options")), \
+             mock.patch.dict(os.environ, content, clear=True):
+            return START.read_options()
+
+    def _read_file(self, content):
+        with tempfile.TemporaryDirectory() as td:
+            options = Path(td) / "options.json"
+            options.write_text(json.dumps(content), encoding="utf-8")
+            with mock.patch.object(START, "OPTIONS_FILE", options):
+                return START.read_options()
+
+    def test_absent_credentials_disabled_default(self):
+        # Upgrade/prior option set: no ORCH_TUNNEL_* keys at all.
+        opts = self._read_env({
+            "CONTROL_PLANE_TUNNEL_ID": "shell",
+            "CONTROL_PLANE_API_KEY": "shell-key",
+        })
+        self.assertEqual(opts["ORCH_TUNNEL_AUTOSTART"], "false")
+        self.assertEqual(opts["ORCH_TUNNEL_ID"], "")
+        self.assertEqual(opts["ORCH_TUNNEL_API_KEY"], "")
+
+    def test_null_credentials_disabled_via_options_file(self):
+        opts = self._read_file({
+            "CONTROL_PLANE_TUNNEL_ID": "shell",
+            "CONTROL_PLANE_API_KEY": "shell-key",
+            "ORCH_TUNNEL_AUTOSTART": False,
+            "ORCH_TUNNEL_ID": None,
+            "ORCH_TUNNEL_API_KEY": None,
+        })
+        self.assertEqual(opts["ORCH_TUNNEL_AUTOSTART"], "false")
+        self.assertEqual(opts["ORCH_TUNNEL_ID"], "")
+        self.assertEqual(opts["ORCH_TUNNEL_API_KEY"], "")
+
+    def test_empty_credentials_disabled(self):
+        opts = self._read_env({
+            "CONTROL_PLANE_TUNNEL_ID": "shell",
+            "CONTROL_PLANE_API_KEY": "shell-key",
+            "ORCH_TUNNEL_AUTOSTART": "false",
+            "ORCH_TUNNEL_ID": "",
+            "ORCH_TUNNEL_API_KEY": "",
+        })
+        self.assertEqual(opts["ORCH_TUNNEL_ID"], "")
+        self.assertEqual(opts["ORCH_TUNNEL_API_KEY"], "")
+
+    def test_missing_credentials_enabled_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "ORCH_TUNNEL_ID and ORCH_TUNNEL_API_KEY"):
+            self._read_env({
+                "CONTROL_PLANE_TUNNEL_ID": "shell",
+                "CONTROL_PLANE_API_KEY": "shell-key",
+                "ORCH_TUNNEL_AUTOSTART": "true",
+            })
+
+    def test_null_credentials_enabled_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "ORCH_TUNNEL_ID and ORCH_TUNNEL_API_KEY"):
+            self._read_file({
+                "CONTROL_PLANE_TUNNEL_ID": "shell",
+                "CONTROL_PLANE_API_KEY": "shell-key",
+                "ORCH_TUNNEL_AUTOSTART": True,
+                "ORCH_TUNNEL_ID": None,
+                "ORCH_TUNNEL_API_KEY": None,
+            })
+
+    def test_empty_credentials_enabled_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "ORCH_TUNNEL_ID and ORCH_TUNNEL_API_KEY"):
+            self._read_env({
+                "CONTROL_PLANE_TUNNEL_ID": "shell",
+                "CONTROL_PLANE_API_KEY": "shell-key",
+                "ORCH_TUNNEL_AUTOSTART": "true",
+                "ORCH_TUNNEL_ID": "",
+                "ORCH_TUNNEL_API_KEY": "",
+            })
+
+    def test_valid_credentials_disabled_preserved(self):
+        opts = self._read_env({
+            "CONTROL_PLANE_TUNNEL_ID": "shell",
+            "CONTROL_PLANE_API_KEY": "shell-key",
+            "ORCH_TUNNEL_AUTOSTART": "false",
+            "ORCH_TUNNEL_ID": " orch-id ",
+            "ORCH_TUNNEL_API_KEY": " orch-key ",
+        })
+        self.assertEqual(opts["ORCH_TUNNEL_AUTOSTART"], "false")
+        self.assertEqual(opts["ORCH_TUNNEL_ID"], "orch-id")
+        self.assertEqual(opts["ORCH_TUNNEL_API_KEY"], "orch-key")
+
+    def test_valid_credentials_enabled_preserved(self):
+        opts = self._read_env({
+            "CONTROL_PLANE_TUNNEL_ID": "shell",
+            "CONTROL_PLANE_API_KEY": "shell-key",
+            "ORCH_TUNNEL_AUTOSTART": "true",
+            "ORCH_TUNNEL_ID": "orch-id",
+            "ORCH_TUNNEL_API_KEY": "orch-key",
+        })
+        self.assertEqual(opts["ORCH_TUNNEL_AUTOSTART"], "true")
+        self.assertEqual(opts["ORCH_TUNNEL_ID"], "orch-id")
+        self.assertEqual(opts["ORCH_TUNNEL_API_KEY"], "orch-key")
+
+    def test_control_plane_credentials_unchanged(self):
+        opts = self._read_env({
+            "CONTROL_PLANE_TUNNEL_ID": " shell-id ",
+            "CONTROL_PLANE_API_KEY": " shell-key ",
+            "ORCH_TUNNEL_AUTOSTART": "false",
+            "ORCH_TUNNEL_ID": None if False else "",
+            "ORCH_TUNNEL_API_KEY": "",
+        })
+        self.assertEqual(opts["CONTROL_PLANE_TUNNEL_ID"], "shell-id")
+        self.assertEqual(opts["CONTROL_PLANE_API_KEY"], "shell-key")
+
+
+class DevShellManifestTests(unittest.TestCase):
+    def _manifest(self):
+        try:
+            import yaml
+        except ModuleNotFoundError as exc:
+            self.skipTest(f"PyYAML unavailable: {exc}")
+        manifest = Path(__file__).with_name("config.yaml")
+        return yaml.safe_load(manifest.read_text(encoding="utf-8"))
+
+    def test_optional_orch_tunnel_defaults_are_empty_strings(self):
+        manifest = self._manifest()
+        options = manifest["options"]
+        schema = manifest["schema"]
+        self.assertFalse(options["ORCH_TUNNEL_AUTOSTART"])
+        self.assertEqual(options["ORCH_TUNNEL_ID"], "")
+        self.assertEqual(options["ORCH_TUNNEL_API_KEY"], "")
+        self.assertIsInstance(options["ORCH_TUNNEL_ID"], str)
+        self.assertIsInstance(options["ORCH_TUNNEL_API_KEY"], str)
+        self.assertEqual(schema["ORCH_TUNNEL_ID"], "str?")
+        self.assertEqual(schema["ORCH_TUNNEL_API_KEY"], "password?")
+
+    def test_control_plane_credentials_remain_required(self):
+        manifest = self._manifest()
+        self.assertIsNone(manifest["options"]["CONTROL_PLANE_TUNNEL_ID"])
+        self.assertEqual(manifest["schema"]["CONTROL_PLANE_TUNNEL_ID"], "str")
+        self.assertEqual(manifest["schema"]["CONTROL_PLANE_API_KEY"], "password")
+        self.assertNotIn("CONTROL_PLANE_API_KEY", manifest["options"])
 
 
 class OptionalSupervisorTests(unittest.TestCase):

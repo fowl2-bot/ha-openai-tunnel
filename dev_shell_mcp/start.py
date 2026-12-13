@@ -147,8 +147,9 @@ def read_options() -> dict[str, str]:
         options["ORCH_TUNNEL_AUTOSTART"] = value.lower()
     else:
         raise RuntimeError("ORCH_TUNNEL_AUTOSTART must be true or false")
-    options["ORCH_TUNNEL_ID"] = str(content.get("ORCH_TUNNEL_ID", "")).strip()
-    options["ORCH_TUNNEL_API_KEY"] = str(content.get("ORCH_TUNNEL_API_KEY", "")).strip()
+    for key in ("ORCH_TUNNEL_ID", "ORCH_TUNNEL_API_KEY"):
+        value = content.get(key)
+        options[key] = value.strip() if isinstance(value, str) else ""
     if options["ORCH_TUNNEL_AUTOSTART"] == "true" and not all(
         options[key] for key in ("ORCH_TUNNEL_ID", "ORCH_TUNNEL_API_KEY")
     ):
