@@ -507,7 +507,17 @@ signal numbers, PIDs, UIDs, timestamps and exit codes. Credentials, tokens,
 environment values and command lines are never written to the audit area,
 and provenance files are read back through a strict field whitelist. A
 `process-wide-shutdown` event is recorded when the launcher itself receives
-SIGTERM/SIGINT. Tracing was investigated read-only and deliberately not used:
+SIGTERM/SIGINT.
+
+`/data/diag` is root-owned with mode 0700. Run the diagnostics command as
+root through authorized maintenance access; do not loosen the directory
+permissions. A non-root run reports `permission denied` for each unreadable
+audit file, says `diagnostics incomplete`, and exits 1 instead of misleadingly
+printing `no outage record on disk`. Missing files on a fresh install still
+exit 0, while unreadable or corrupt files exit 1; malformed event-log lines
+are counted and skipped without hiding valid events.
+
+Tracing was investigated read-only and deliberately not used:
 the implementation depends only on `signalfd` and normal wait/kill APIs, so
 it does not require ptrace, CAP_SYS_PTRACE, `strace`, or a kernel tracing
 facility. On the dev-shell host observed read-only (2026-12-06, HAOS 6.18

@@ -727,6 +727,55 @@ class DiagnosticsTests(RelaySupervisorCase):
         self.assertIn("no outage record on disk", buffer.getvalue())
         self.assertIn("launcher/process-wide signal: none (unknown)", buffer.getvalue())
 
+    def test_diagnostics_reports_permission_denied_instead_of_missing(self):
+        denied_paths = {self.events, self.outage, self.provenance}
+        original_read_text = Path.read_text
+
+        def denied(path, *args, **kwargs):
+            if path in denied_paths:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original_read_text(path, *args, **kwargs)
+
+        buffer = io.StringIO()
+        with patch.object(Path, "read_text", denied), redirect_stdout(buffer):
+            code = app.print_relay_diagnostics()
+        output = buffer.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("signal provenance unavailable: permission denied", output)
+        self.assertIn("outage record unavailable: permission denied", output)
+        self.assertIn("supervisor event log unavailable: permission denied", output)
+        self.assertIn("diagnostics incomplete", output)
+        self.assertNotIn("no signal provenance captured", output)
+        self.assertNotIn("no outage record on disk", output)
+
+    def test_diagnostics_reports_corrupt_audit_files(self):
+        self.provenance.write_text("not json", encoding="utf-8")
+        self.outage.write_text("[1, 2]", encoding="utf-8")
+        self.events.write_text(
+            "{broken}\n" + json.dumps({"event": "spawn", "pid": 5}) + "\n",
+            encoding="utf-8")
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = app.print_relay_diagnostics()
+        output = buffer.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("signal provenance unavailable: invalid JSON", output)
+        self.assertIn("outage record unavailable: invalid JSON object", output)
+        self.assertIn("note: skipped 1 malformed supervisor event line(s)", output)
+        self.assertIn('"event": "spawn"', output)
+
+    def test_diagnostics_notes_malformed_event_lines_without_failing(self):
+        self.events.write_text(
+            "bad\n" + json.dumps({"event": "spawn", "pid": 5}) + "\n",
+            encoding="utf-8")
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = app.print_relay_diagnostics()
+        output = buffer.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("note: skipped 1 malformed supervisor event line(s)", output)
+        self.assertIn('"event": "spawn"', output)
+
     def test_diagnostics_reports_process_wide_shutdown_from_audit_log(self):
         app.append_relay_event({"event": "process-wide-shutdown",
                                 "signal_number": signal.SIGTERM, "signal": "SIGTERM"})
