@@ -68,6 +68,13 @@ T3_STOP_FILE = DATA_DIR / "t3-maintenance.stop"
 # ignored (logged) so an unprivileged writer cannot force a maintenance hold.
 T3_STOP_MARKER_OWNER_UID = 0
 ORCH_WEB_RETRY_SECONDS = 15
+# The opt-in Orch watcher restarts with bounded exponential backoff so a
+# crash loop cannot spawn a short-lived watcher every 15 s forever. The
+# counter resets after sustained uptime, a deliberate stop or a release
+# change (see OrchWatchSupervisor).
+ORCH_WATCH_RETRY_SECONDS = 15
+ORCH_WATCH_MAX_BACKOFF_SECONDS = 300
+ORCH_WATCH_BACKOFF_RESET_SECONDS = 600
 CRON_JOBS_FILE = Path("/data/cron/jobs.crontab")
 CRON_LOCKS_DIR = Path("/data/cron/locks")
 CRON_RETRY_SECONDS = 15
@@ -1773,6 +1780,9 @@ class OrchWatchSupervisor:
         self.process = None
         self.retry_at = 0.0
         self.release_id = None
+        self.started_at = None
+        self.backoff = ORCH_WATCH_RETRY_SECONDS
+        self.failures = 0
 
     def tick(self, now, t3):
         from orch_web_runtime import active_release_id
@@ -1786,28 +1796,47 @@ class OrchWatchSupervisor:
         if self.process is not None:
             if _leader_exited(self.process):
                 _sweep_crashed_group(self.process, "Orch Watch")
+                uptime = now - self.started_at if self.started_at is not None else None
                 self.process = None
-                self.retry_at = now + ORCH_WEB_RETRY_SECONDS
-                log("Orch Watch exited; renewal or retry scheduled")
+                self.started_at = None
+                self.backoff = self._next_backoff(uptime)
+                self.retry_at = now + self.backoff
+                log(f"Orch Watch exited; restart in {self.backoff}s (bounded backoff)")
             elif selected is not None and selected == self.release_id:
                 return
             else:
+                # A release change (including rollback) recycles only this
+                # worker and starts the next one immediately and fresh.
                 self.stop()
+                self.retry_at = now
         if selected is None or now < self.retry_at:
             return
-        self.retry_at = now + ORCH_WEB_RETRY_SECONDS
+        self.retry_at = now + self.backoff
         try:
             self.process = subprocess.Popen(["/usr/sbin/gosu", "devshell", "/data/home/.local/bin/orch", "t3-watch", "--supervised"], cwd="/", env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.started_at = now
             self.release_id = selected
             log("Orch Watch worker started (delivery still gated by Orch)")
         except OSError as exc:
-            log(f"Orch Watch launch failed ({type(exc).__name__}); retry scheduled")
+            self.backoff = self._next_backoff(None)
+            self.retry_at = now + self.backoff
+            log(f"Orch Watch launch failed ({type(exc).__name__}); retry in {self.backoff}s")
+
+    def _next_backoff(self, uptime):
+        if uptime is not None and uptime >= ORCH_WATCH_BACKOFF_RESET_SECONDS:
+            self.failures = 0
+        delay = min(ORCH_WATCH_RETRY_SECONDS * (2 ** min(self.failures, 5)), ORCH_WATCH_MAX_BACKOFF_SECONDS)
+        self.failures = min(self.failures + 1, 5)
+        return delay
 
     def stop(self):
         if self.process is not None:
             terminate([self.process])
-            self.process = None
-            self.release_id = None
+        self.process = None
+        self.release_id = None
+        self.started_at = None
+        self.backoff = ORCH_WATCH_RETRY_SECONDS
+        self.failures = 0
 
 
 TUNNEL_RETRY_SECONDS = 15

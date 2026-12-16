@@ -1,4 +1,5 @@
 """Offline watcher supervision, scope and renewal regressions."""
+from contextlib import ExitStack
 import importlib.util
 import json
 from pathlib import Path
@@ -63,6 +64,83 @@ class WatchSupervisorTests(unittest.TestCase):
             watch.tick(21, t3)
             self.assertIsNone(watch.process)
             self.assertEqual(terminate.call_count, 2)
+
+
+class WatchBackoffTests(unittest.TestCase):
+    OPTS = {"T3_AUTOSTART": "true", "ORCH_T3_WAKE_ENABLE": "true",
+            "ORCH_T3_WAKE_ENVIRONMENT_ID": PIN, "ORCH_T3_PROVIDER_BINDINGS": BINDINGS}
+
+    def setUp(self):
+        self.t3 = types.SimpleNamespace(process=object(), maintenance_stopped=False,
+                                       _maintenance_held=lambda: False)
+        self.runtime = types.SimpleNamespace(active_release_id=lambda: "release1")
+        self.exited = []
+        self.procs = []
+
+    def popen(self, *args, **kwargs):
+        proc = types.SimpleNamespace(pid=100 + len(self.procs))
+        self.procs.append(proc)
+        return proc
+
+    def patches(self, popen):
+        stack = ExitStack()
+        stack.enter_context(mock.patch.dict("sys.modules", {"orch_web_runtime": self.runtime}))
+        stack.enter_context(mock.patch.object(S, "_leader_exited", side_effect=lambda p: any(p is e for e in self.exited)))
+        stack.enter_context(mock.patch.object(S, "_sweep_crashed_group"))
+        stack.enter_context(mock.patch.object(S.subprocess, "Popen", side_effect=popen))
+        self.terminate = stack.enter_context(mock.patch.object(S, "terminate"))
+        return stack
+
+    def test_crash_loop_backoff_is_bounded(self):
+        watch = S.OrchWatchSupervisor(self.OPTS, {})
+        delays = []
+        with self.patches(self.popen):
+            now = 0.0
+            for _ in range(7):
+                watch.tick(now, self.t3)
+                self.assertIsNotNone(watch.process)
+                self.exited.append(watch.process)
+                watch.tick(now + 0.1, self.t3)
+                delays.append(watch.backoff)
+                now = watch.retry_at
+        self.assertEqual(delays, [15, 30, 60, 120, 240, 300, 300])
+        self.assertEqual(watch.failures, 5)
+
+    def test_launch_failure_backs_off(self):
+        watch = S.OrchWatchSupervisor(self.OPTS, {})
+        with self.patches(mock.Mock(side_effect=OSError("boom"))):
+            watch.tick(0, self.t3)
+            self.assertEqual(watch.backoff, 15)
+            watch.tick(15, self.t3)
+            self.assertEqual(watch.backoff, 30)
+            watch.tick(45, self.t3)
+            self.assertEqual(watch.backoff, 60)
+
+    def test_sustained_uptime_resets_backoff(self):
+        watch = S.OrchWatchSupervisor(self.OPTS, {})
+        watch.failures = 4
+        watch.backoff = 240
+        with self.patches(self.popen):
+            watch.tick(0, self.t3)
+            self.exited.append(watch.process)
+            watch.tick(600, self.t3)
+        self.assertEqual(watch.backoff, 15)
+        self.assertEqual(watch.failures, 1)
+
+    def test_release_change_resets_backoff_and_restarts_now(self):
+        watch = S.OrchWatchSupervisor(self.OPTS, {})
+        watch.failures = 4
+        watch.backoff = 240
+        with self.patches(self.popen):
+            watch.tick(0, self.t3)
+            self.assertEqual(len(self.procs), 1)
+            self.runtime.active_release_id = lambda: "release2"
+            watch.tick(1, self.t3)
+        self.assertEqual(len(self.procs), 2)
+        self.assertEqual(watch.backoff, 15)
+        self.assertEqual(watch.failures, 0)
+        self.assertEqual(self.terminate.call_count, 1)
+        self.assertEqual(watch.release_id, "release2")
 
 
 if __name__ == "__main__":
