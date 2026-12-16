@@ -188,6 +188,12 @@ build time for both amd64 and aarch64, and the amd64 smoke test
   isolated scratch context. Do not install packages on the jLap host
   itself; the host intentionally has no toolchain and no sudo usage.
   CI (GitHub Actions) remains the primary build route.
+- **Verification proof (Orch #652):** `pkg-config --exists openssl` plus
+  the compile-and-link smoke check above pass in the built image, and a
+  real CatPlay `cargo check -p catplay_carplay --offline` resolves
+  `openssl-sys` against the image's `libssl-dev` (exit 0, warnings only).
+  The aarch64 image build is exercised by CI buildx and is not proven
+  locally.
 
 ### Upstream pins
 

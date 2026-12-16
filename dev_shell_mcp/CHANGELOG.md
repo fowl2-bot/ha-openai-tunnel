@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23 - 2026-12-17
+
+- Record verification proof for Orch #652: the native OpenSSL build dependencies baked into the image (`libssl-dev`) resolve via `pkg-config` and link a trivial program, and `cargo check -p catplay_carplay --offline` succeeds against them (CatPlay side), closing the remaining CatPlay openssl-sys verification. aarch64 image build remains CI-only.
+
 ## 0.1.22 - 2026-12-12
 
 - Refresh immutable uv/uvx to 0.13.14 and GitHub CLI to 2.107.0 using verified release checksums for both architectures.
