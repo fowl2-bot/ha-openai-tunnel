@@ -107,12 +107,14 @@ class ExternalSignalTests(RelaySupervisorCase):
         self.assertEqual(event["signal"], label)
         self.assertEqual(event["sender_pid"], 999)
         self.assertEqual(event["sender_uid"], 0)
+        self.assertEqual(event["si_code"], 0)
         self.assertTrue(event["siginfo_available"])
         outage = json.loads(self.outage.read_text(encoding="utf-8"))
         self.assertEqual(outage["signal_number"], signo)
         self.assertFalse(outage["supervisor_request"])
         self.assertTrue(outage["ready_before_exit"])
         self.assertEqual(outage["sender_pid"], 999)
+        self.assertEqual(outage["si_code"], 0)
         self.assertEqual(outage["pid"], 4242)
 
     def test_external_sigterm_recorded_and_retried(self):
@@ -564,11 +566,11 @@ class ProvenanceFormatterTests(RelaySupervisorCase):
         record = app.build_relay_outage_record(
             pid=4242, signal_number=15,
             provenance={"sender_pid": 1234, "sender_uid": 0,
-                        "siginfo_available": True},
+                        "siginfo_available": True, "si_code": 0},
             ended_at_unix=1700000024.0, ready=True, retry_in_seconds=15)
         text = app.format_relay_outage_text(record)
         self.assertIn("external signal SIGTERM (15)", text)
-        self.assertIn("sender: pid 1234 uid 0 (kernel siginfo)", text)
+        self.assertIn("sender: pid 1234 uid 0 (kernel siginfo, si_code 0)", text)
         self.assertIn("child pid: 4242", text)
         self.assertIn("ready before exit: yes", text)
         self.assertIn("restart scheduled in 15s", text)
@@ -587,6 +589,14 @@ class ProvenanceFormatterTests(RelaySupervisorCase):
             ended_at_unix=1700000000.0)
         text = app.format_relay_outage_text(record)
         self.assertIn("sender: unknown (siginfo unavailable)", text)
+
+    def test_format_unknown_sender_with_si_code_text(self):
+        record = app.build_relay_outage_record(
+            pid=10, signal_number=2,
+            provenance={"siginfo_available": False, "si_code": -6},
+            ended_at_unix=1700000000.0)
+        text = app.format_relay_outage_text(record)
+        self.assertIn("sender: unknown (siginfo unavailable, si_code -6)", text)
 
     def test_text_contains_no_secret_material(self):
         record = app.build_relay_outage_record(

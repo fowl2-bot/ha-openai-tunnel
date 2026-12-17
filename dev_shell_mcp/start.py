@@ -881,10 +881,15 @@ def format_relay_outage_text(record: dict) -> str:
     if record.get("startup_timeout"):
         pass  # The supervisor, not an external sender, initiated this stop.
     elif record.get("sender_pid") is not None:
-        lines.append(
-            f"sender: pid {record['sender_pid']} uid {record.get('sender_uid')} (kernel siginfo)")
+        sender = f"sender: pid {record['sender_pid']} uid {record.get('sender_uid')} (kernel siginfo"
+        if record.get("si_code") is not None:
+            sender += f", si_code {record['si_code']}"
+        lines.append(sender + ")")
     elif isinstance(signo, int) and signo > 0:
-        lines.append("sender: unknown (siginfo unavailable)")
+        unknown = "sender: unknown (siginfo unavailable)"
+        if record.get("si_code") is not None:
+            unknown = f"sender: unknown (siginfo unavailable, si_code {record['si_code']})"
+        lines.append(unknown)
     lines.append(
         f"child pid: {record.get('pid')}; "
         f"ready before exit: {'yes' if record.get('ready_before_exit') else 'no'}")
@@ -2181,7 +2186,7 @@ class RelayShellSupervisor:
             append_relay_event({"event": "external-signal", **{
                 key: record[key] for key in (
                     "pid", "signal_number", "signal", "sender_pid", "sender_uid",
-                    "siginfo_available", "retry_in_seconds")}})
+                    "si_code", "siginfo_available", "retry_in_seconds")}})
             write_relay_outage_record(record)
             log(
                 f"relay-shell killed by {record['signal']} (signal {signo}); "
