@@ -1,5 +1,5 @@
 name: Dev Shell MCP
-version: "0.1.23"
+version: "0.1.24"
 homeassistant: "2026.12.0"
 slug: dev_shell_mcp
 description: Persistent, isolated shell with git and gh via outbound OpenAI MCP tunnel

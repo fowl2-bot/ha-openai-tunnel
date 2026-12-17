@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24 - 2026-12-17
+
+- Add static regression guards for the native OpenSSL build dependencies (Orch #652): the Dockerfile package list and build-time assertion, the amd64 smoke test, the documented preflight/jLap guidance, and the amd64+aarch64 image targets are checked by `test_image_dependencies.py` without building an image.
+
 ## 0.1.23 - 2026-12-17
 
 - Record verification proof for Orch #652: the native OpenSSL build dependencies baked into the image (`libssl-dev`) resolve via `pkg-config` and link a trivial program, and `cargo check -p catplay_carplay --offline` succeeds against them (CatPlay side), closing the remaining CatPlay openssl-sys verification. aarch64 image build remains CI-only.
