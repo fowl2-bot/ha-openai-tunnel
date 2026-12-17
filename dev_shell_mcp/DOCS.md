@@ -181,6 +181,13 @@ build time for both amd64 and aarch64, and the amd64 smoke test
   linker are all usable. A failing `pkg-config --exists openssl` on a
   shared host is a missing `libssl-dev` (Debian/Ubuntu) or
   `openssl-devel` (Fedora/RHEL) package, not an image defect.
+- **Scripted preflight:** from a repository checkout run
+  `dev_shell_mcp/preflight-openssl.sh` (also linked from the repository
+  `AGENTS.md`). It performs the same checks and adds stable exit codes and
+  actionable diagnostics: `10` missing `pkg-config`, `11` missing `cc`,
+  `12` missing OpenSSL pkg-config metadata, `13` compile/link failure,
+  `14` compiled probe failed to run. It distinguishes host, cross-target
+  and Dev Shell image cases and never installs packages.
 - **jLap build container alternative:** for image or native builds outside
   Dev Shell, use the disposable jLap build container (rootless podman on
   the jLap host, acquired as `host:jlap-build` / run under
