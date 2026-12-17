@@ -192,8 +192,10 @@ build time for both amd64 and aarch64, and the amd64 smoke test
   the compile-and-link smoke check above pass in the built image, and a
   real CatPlay `cargo check -p catplay_carplay --offline` resolves
   `openssl-sys` against the image's `libssl-dev` (exit 0, warnings only).
-  The aarch64 image build is exercised by CI buildx and is not proven
-  locally.
+  `dev_shell_mcp/test_image_dependencies.py` statically guards this
+  provisioning (Dockerfile package list and assertion, smoke test, docs and
+  amd64+aarch64 targets) without building an image. The aarch64 image build
+  is exercised by CI buildx and is not proven locally.
 
 ### Upstream pins
 
