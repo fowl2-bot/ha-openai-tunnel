@@ -761,16 +761,44 @@ def signal_name(signo: int) -> str:
         return f"signal-{signo}"
 
 
+def _read_relay_diag_file(path: Path) -> tuple[dict | None, str | None]:
+    """Read one JSON object from the diagnostics area, keeping failures explicit.
+
+    Returns (content, None) when readable, (None, "missing") when absent, or
+    (None, reason) when present but unreadable or malformed. The reason is a
+    fixed label or exception type, never file contents.
+    """
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, "missing"
+    except PermissionError:
+        return None, "permission denied"
+    except UnicodeDecodeError:
+        return None, "invalid UTF-8"
+    except OSError as exc:
+        return None, f"unreadable ({type(exc).__name__})"
+    try:
+        content = json.loads(raw)
+    except ValueError:
+        return None, "invalid JSON"
+    if not isinstance(content, dict):
+        return None, "invalid JSON object"
+    return content, None
+
+
+def _read_signal_provenance_checked(path: Path | None = None) -> tuple[dict | None, str | None]:
+    path = RELAY_SIGNAL_PROVENANCE_FILE if path is None else path
+    content, problem = _read_relay_diag_file(path)
+    if content is None:
+        return None, problem
+    return {key: content[key] for key in RELAY_PROVENANCE_KEYS if key in content}, None
+
+
 def read_signal_provenance(path: Path | None = None) -> dict | None:
     """Read the wrapper-written provenance file, keeping only known fields."""
-    path = RELAY_SIGNAL_PROVENANCE_FILE if path is None else path
-    try:
-        content = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(content, dict):
-        return None
-    return {key: content[key] for key in RELAY_PROVENANCE_KEYS if key in content}
+    content, _problem = _read_signal_provenance_checked(path)
+    return content
 
 
 def build_relay_outage_record(
@@ -891,21 +919,40 @@ def append_relay_event(event: dict) -> bool:
         return False
 
 
-def read_recent_relay_events(limit: int = RELAY_DIAG_EVENTS_KEEP) -> list[dict]:
+def _read_recent_relay_events_checked(
+    limit: int = RELAY_DIAG_EVENTS_KEEP,
+) -> tuple[list[dict], str | None, int]:
+    """Read recent events, distinguishing missing from unreadable/corrupt."""
     path = RELAY_EVENTS_LOG
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return []
+    except FileNotFoundError:
+        return [], "missing", 0
+    except PermissionError:
+        return [], "permission denied", 0
+    except UnicodeDecodeError:
+        return [], "invalid UTF-8", 0
+    except OSError as exc:
+        return [], f"unreadable ({type(exc).__name__})", 0
     events = []
+    malformed = 0
     for line in lines:
         try:
             item = json.loads(line)
         except ValueError:
+            if line.strip():
+                malformed += 1
             continue
         if isinstance(item, dict):
             events.append(item)
-    return events[-limit:]
+        elif line.strip():
+            malformed += 1
+    return events[-limit:], None, malformed
+
+
+def read_recent_relay_events(limit: int = RELAY_DIAG_EVENTS_KEEP) -> list[dict]:
+    events, _problem, _malformed = _read_recent_relay_events_checked(limit)
+    return events
 
 
 def write_relay_outage_record(record: dict) -> bool:
@@ -1192,26 +1239,38 @@ def relay_wrapper_main(argv: list[str]) -> int:
 
 def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
     """Explain the last relay-shell outage without a restart."""
+    incomplete = False
     print("relay-shell diagnostics (redacted; no credentials, environment or command lines)")
-    provenance = read_signal_provenance()
-    if provenance:
+    provenance, p_problem = _read_signal_provenance_checked()
+    if provenance is not None:
         print("--- last captured relay-shell signal ---")
         print(json.dumps(provenance, indent=2, sort_keys=True))
-    else:
+    elif p_problem == "missing":
         print("no signal provenance captured (no wrapped signal observed)")
-    try:
-        outage = json.loads(RELAY_OUTAGE_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        outage = None
-    if isinstance(outage, dict):
+    else:
+        incomplete = True
+        print(f"signal provenance unavailable: {p_problem} reading {RELAY_SIGNAL_PROVENANCE_FILE}")
+    outage, o_problem = _read_relay_diag_file(RELAY_OUTAGE_FILE)
+    if outage is not None:
         print("--- last relay-shell outage ---")
         print(format_relay_outage_text(outage))
-    else:
+    elif o_problem == "missing":
         print("no outage record on disk")
-    events = read_recent_relay_events(limit)
-    print(f"--- last {len(events)} supervisor events ---")
-    for event in events:
-        print(json.dumps(event, sort_keys=True))
+    else:
+        incomplete = True
+        print(f"outage record unavailable: {o_problem} reading {RELAY_OUTAGE_FILE}")
+    events, e_problem, malformed = _read_recent_relay_events_checked(limit)
+    if e_problem == "missing":
+        print("no supervisor event log on disk")
+    elif e_problem is not None:
+        incomplete = True
+        print(f"supervisor event log unavailable: {e_problem} reading {RELAY_EVENTS_LOG}")
+    else:
+        print(f"--- last {len(events)} supervisor events ---")
+        for event in events:
+            print(json.dumps(event, sort_keys=True))
+        if malformed:
+            print(f"note: skipped {malformed} malformed supervisor event line(s)")
     last = LAST_SIGNAL_NUMBER
     if last is None:
         for event in reversed(events):
@@ -1223,6 +1282,10 @@ def print_relay_diagnostics(limit: int = RELAY_DIAG_EVENTS_KEEP) -> int:
     label = signal_name(last) if isinstance(last, int) else 'none'
     source = "this process" if LAST_SIGNAL_NUMBER is not None else ("audit log" if last is not None else "unknown")
     print(f"launcher/process-wide signal: {label} ({source})")
+    if incomplete:
+        print("diagnostics incomplete: some audit files could not be read; "
+              "run as root through authorized maintenance access (the /data/diag tree is root-owned 0700)")
+        return 1
     return 0
 
 
